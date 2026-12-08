@@ -1,0 +1,13 @@
+zui-kit Benchmark Suite (gui-bench)
+Copyright (c) 2026 Bintis@Xiryn
+
+Benchmark specification, layout geometry, color palette, CLI flags, and
+deterministic dataset generation in Benchmark/src/spec.zig are ported from
+apps/shared/dashboard.rs and apps/shared/cli.rs of gui-bench:
+  - https://github.com/zortax/gui-bench (Apache-2.0)
+  - https://github.com/huacnlee/gui-bench (Apache-2.0)
+
+Modifications in Benchmark/src/spec.zig (Zig port, static buffers, zui-kit
+integration, and 32-bit packed LSD radix sort) and all first-party zui-kit
+Wayland/Vulkan benchmark harness files in Benchmark/ are Copyright (c) 2026
+Bintis@Xiryn.

@@ -1,0 +1,145 @@
+name: Release
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      overwrite:
+        description: "Overwrite assets if release for build.zig.zon version already exists"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Read version from build.zig.zon
+        id: meta
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          OVERWRITE: ${{ inputs.overwrite }}
+        run: |
+          set -euo pipefail
+          version=$(sed -nE 's/^[[:space:]]*\.version[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' build.zig.zon | head -n1)
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Invalid or missing .version in build.zig.zon: '$version'"
+            exit 1
+          fi
+          tag="v${version}"
+
+          if [[ "${GITHUB_REF_TYPE:-}" == "tag" && "${GITHUB_REF_NAME:-}" != "$tag" ]]; then
+            echo "::error::Tag '${GITHUB_REF_NAME}' does not match build.zig.zon .version ('${tag}')"
+            exit 1
+          fi
+
+          exists="false"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            exists="true"
+          fi
+
+          should_publish="true"
+          if [[ "$exists" == "true" ]]; then
+            if [[ "${GITHUB_EVENT_NAME}" == "push" && "${GITHUB_REF_TYPE:-}" == "branch" ]]; then
+              echo "Release ${tag} already exists; skipping auto-release on branch push."
+              should_publish="false"
+            elif [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" && "${OVERWRITE:-}" != "true" ]]; then
+              echo "Release ${tag} already exists and overwrite=false; skipping."
+              should_publish="false"
+            fi
+          fi
+
+          {
+            echo "version=${version}"
+            echo "tag=${tag}"
+            echo "exists=${exists}"
+            echo "should_publish=${should_publish}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Package source archives
+        if: steps.meta.outputs.should_publish == 'true'
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          stage="dist/zui-kit-${VERSION}"
+          mkdir -p "$stage"
+          cp -R \
+            build.zig \
+            build.zig.zon \
+            build-support \
+            src \
+            LICENSE \
+            SPEC.md \
+            README.md \
+            README.ja.md \
+            README.zh-CN.md \
+            "$stage/"
+          tar -C dist -czf "zui-kit-${VERSION}.tar.gz" "zui-kit-${VERSION}"
+          (cd dist && zip -rq "../zui-kit-${VERSION}.zip" "zui-kit-${VERSION}")
+          sha256sum "zui-kit-${VERSION}.tar.gz" "zui-kit-${VERSION}.zip" > SHA256SUMS.txt
+          ls -lh "zui-kit-${VERSION}.tar.gz" "zui-kit-${VERSION}.zip" SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        if: steps.meta.outputs.should_publish == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          EXISTS: ${{ steps.meta.outputs.exists }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          assets=(
+            "zui-kit-${VERSION}.tar.gz"
+            "zui-kit-${VERSION}.zip"
+            "SHA256SUMS.txt"
+          )
+
+          if [[ "$EXISTS" == "true" ]]; then
+            gh release upload "$TAG" "${assets[@]}" --clobber
+            exit 0
+          fi
+
+          notes=$(cat <<EOF
+          Source release for **zui-kit ${TAG}** (MIT License; bundled Unicode/CLDR/ICU4X tables under Unicode-3.0).
+
+          > **Experimental**: APIs and behavior are unstable and subject to breaking changes.
+
+          ### zig fetch
+          \`\`\`sh
+          zig fetch --save https://github.com/${REPO}/releases/download/${TAG}/zui-kit-${VERSION}.tar.gz
+          \`\`\`
+          EOF
+          )
+
+          args=(
+            release create "$TAG"
+            "${assets[@]}"
+            --title "zui-kit ${TAG}"
+            --notes "$notes"
+            --generate-notes
+          )
+          if [[ "${GITHUB_REF_TYPE:-}" == "tag" ]]; then
+            args+=(--verify-tag)
+          else
+            args+=(--target "${GITHUB_SHA}")
+          fi
+          if [[ "$VERSION" == *-* ]]; then
+            args+=(--prerelease)
+          fi
+
+          gh "${args[@]}"

@@ -1,0 +1,10 @@
+.zig-cache/
+zig-out/
+zig-pkg/
+result
+result-*
+Benchmark/.zig-cache/
+Benchmark/zig-out/
+Benchmark/target/
+Benchmark/.env-cache.sh
+
