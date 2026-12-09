@@ -40,6 +40,10 @@ const FeatureFlags = struct {
     widgets_extra: bool,
     image_formats: bool,
     webview_multi: bool,
+    appearance: bool,
+    flex_shrink: bool,
+    borrowed_catalogs: bool = false,
+    release_fontconfig: bool = false,
 };
 
 fn resolveFeatures(b: *std.Build) *std.Build.Step.Options {
@@ -62,6 +66,8 @@ fn resolveFeatures(b: *std.Build) *std.Build.Step.Options {
             .widgets_extra = true,
             .image_formats = true,
             .webview_multi = true,
+            .appearance = true,
+            .flex_shrink = true,
         },
         .desktop => .{
             .glass = true,
@@ -76,6 +82,8 @@ fn resolveFeatures(b: *std.Build) *std.Build.Step.Options {
             .widgets_extra = true,
             .image_formats = true,
             .webview_multi = false,
+            .appearance = true,
+            .flex_shrink = true,
         },
         .core, .minimal => .{
             .glass = false,
@@ -90,10 +98,13 @@ fn resolveFeatures(b: *std.Build) *std.Build.Step.Options {
             .widgets_extra = false,
             .image_formats = false,
             .webview_multi = false,
+            .appearance = false,
+            .flex_shrink = false,
         },
     };
     const opts = b.addOptions();
     opts.addOption(bool, "lean", profile == .minimal);
+    opts.addOption(u32, "rest_ms", b.option(u32, "rest_ms", "Rest delay in ms") orelse 500);
     inline for (@typeInfo(FeatureFlags).@"struct".field_names) |name| {
         const val = b.option(bool, name, "Enable " ++ name ++ " component") orelse
             @field(base, name);
@@ -311,7 +322,7 @@ fn createBundle(
     const pictures = makeMod(
         b, export_modules, "pictures", b.path("src/paint/pictures.zig"), target, optimize, true,
     );
-    pictures.addImport("kit_options", kit_options);
+    for ([_]*std.Build.Module{ locale_mod, pictures }) |m| m.addImport("kit_options", kit_options);
     const pic_env = if (apple) "ZUI_MACOS_PICTURES" else "ZUI_WINDOWS_PICTURES";
     const own_pic = if (native) env.get(pic_env) else null;
     if (own_pic) |root| pictures.addLibraryPath(.{ .cwd_relative = b.pathJoin(&.{ root, "lib" }) });

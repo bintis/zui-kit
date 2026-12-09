@@ -113,6 +113,8 @@ pub const Fonts = struct {
     }
 
     fn releaseCaches() void {
+        if (lookup.config == .live) c.FcConfigDestroy(c.FcConfigGetCurrent());
+        if (lookup.config == .live) lookup.config = .freed;
         const linux = std.os.linux;
         const fd_rc = linux.open("/proc/self/maps", .{ .ACCMODE = .RDONLY, .CLOEXEC = true }, 0);
         if (linux.errno(fd_rc) != .SUCCESS) return;

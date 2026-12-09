@@ -430,7 +430,7 @@ pub const Painter = struct {
 
     pub fn symbol(p: *Painter, value: types.Symbol, rect: Rect, color: Color) void {
         const size = @min(rect.w, rect.h) * value.scale;
-        if (size <= 0 or value.ops.len == 0 or value.grid <= 0) return;
+        if (size * p.scale < 1 or value.ops.len == 0 or value.grid <= 0) return;
         const unit = size / value.grid;
         const left = rect.x + (rect.w - size) / 2;
         const upper = rect.y + (rect.h - size) / 2;
@@ -555,7 +555,7 @@ pub const Painter = struct {
             if (!(alpha > 0)) continue;
             const col: Color = .{ layer.color[0], layer.color[1], layer.color[2], alpha };
             const size = base_side * layer.scale;
-            if (size <= 0) continue;
+            if (size * p.scale < 1) continue;
             const unit = size / value.grid;
             const left = rect.x + (rect.w - size) / 2 + layer.offset[0] * unit;
             const upper = rect.y + (rect.h - size) / 2 + layer.offset[1] * unit;

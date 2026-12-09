@@ -18,6 +18,10 @@ const FeatureFlags = struct {
     widgets_extra: bool,
     image_formats: bool,
     webview_multi: bool,
+    appearance: bool,
+    flex_shrink: bool,
+    borrowed_catalogs: bool = false,
+    release_fontconfig: bool = false,
 };
 
 const wayland_specs = [_][2][]const u8{
@@ -64,6 +68,8 @@ fn resolveFeatures(b: *Build) *Build.Step.Options {
             .widgets_extra = true,
             .image_formats = true,
             .webview_multi = true,
+            .appearance = true,
+            .flex_shrink = true,
         },
         .desktop => .{
             .glass = true,
@@ -78,6 +84,8 @@ fn resolveFeatures(b: *Build) *Build.Step.Options {
             .widgets_extra = true,
             .image_formats = true,
             .webview_multi = false,
+            .appearance = true,
+            .flex_shrink = true,
         },
         .core, .minimal => .{
             .glass = false,
@@ -92,10 +100,13 @@ fn resolveFeatures(b: *Build) *Build.Step.Options {
             .widgets_extra = false,
             .image_formats = false,
             .webview_multi = false,
+            .appearance = false,
+            .flex_shrink = false,
         },
     };
     const opts = b.addOptions();
     opts.addOption(bool, "lean", profile == .minimal);
+    opts.addOption(u32, "rest_ms", b.option(u32, "rest_ms", "Rest delay in ms") orelse 500);
     inline for (@typeInfo(FeatureFlags).@"struct".field_names) |name| {
         const val = b.option(bool, name, "Enable " ++ name ++ " component") orelse
             @field(base, name);

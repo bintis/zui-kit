@@ -17,22 +17,19 @@ pub const Features = struct {
     widgets_extra: bool = true,
     image_formats: bool = true,
     webview_multi: bool = true,
+    appearance: bool = true,
+    flex_shrink: bool = true,
+    borrowed_catalogs: bool = false,
+    release_fontconfig: bool = false,
+    rest_ms: u32 = 500,
 };
 
-pub const active: Features = .{
-    .lean = opts.lean,
-    .glass = opts.glass,
-    .surfaces = opts.surfaces,
-    .rich_text = opts.rich_text,
-    .markdown = opts.markdown,
-    .code_view = opts.code_view,
-    .diff_view = opts.diff_view,
-    .terminal = opts.terminal,
-    .charts = opts.charts,
-    .overlays_extra = opts.overlays_extra,
-    .widgets_extra = opts.widgets_extra,
-    .image_formats = opts.image_formats,
-    .webview_multi = opts.webview_multi,
+pub const active: Features = blk: {
+    var out: Features = .{};
+    for (@typeInfo(Features).@"struct".field_names) |name| {
+        @field(out, name) = @field(opts, name);
+    }
+    break :blk out;
 };
 
 test "active feature struct matches build options" {

@@ -7,6 +7,8 @@ const Writer = std.Io.Writer;
 const testing = std.testing;
 const pattern_zig = @import("pattern.zig");
 const Pattern = pattern_zig.Pattern;
+const borrowed = @import("kit_options").borrowed_catalogs;
+const Kept = if (borrowed) []const u8 else Pattern;
 const Context = @import("context.zig").Context;
 const tag_zig = @import("tag.zig");
 const orderText = @import("cldr.zig").orderText;
@@ -124,9 +126,9 @@ pub const ResolvedText = struct {
 const Catalog = struct {
     locale: []const u8,
     keys: []const []const u8,
-    patterns: []const Pattern,
+    patterns: []const Kept,
 
-    fn find(catalog: Catalog, key: []const u8) ?Pattern {
+    fn find(catalog: Catalog, key: []const u8) ?Kept {
         const index = std.sort.binarySearch([]const u8, catalog.keys, key, orderText) orelse
             return null;
         return catalog.patterns[index];
@@ -156,15 +158,30 @@ const Owner = struct {
             return owner.messageFallback(arena, context, message, diagnostics);
         }
         const ui = Tag.of(context.ui_locale);
-        if (ui.isPseudoExpanded() or ui.isPseudoRtl())
-            return owner.resolvePseudo(arena, context, message, ui.isPseudoRtl());
+        const rtl = ui.isPseudoRtl();
+        const pseudo = rtl or ui.isPseudoExpanded();
+        const base = [_][]const u8{owner.source_locale};
 
-        const chain = try context.catalogFallbacks(arena, owner.source_locale);
+        const chain = if (pseudo) &base else try context.catalogFallbacks(arena, base[0]);
         var diagnostics: std.ArrayList(Diagnostic) = try .initCapacity(arena, chain.len + 1);
+        var buffer: [if (borrowed) 4096 else 0]u8 = undefined;
         for (chain) |locale| {
             const item = owner.catalog(locale) orelse continue;
-            const found = item.find(message.key) orelse continue;
-            if (try render(arena, found, item.locale, context, message.arguments)) |text| return .{
+            const kept = item.find(message.key) orelse continue;
+            const found = if (!borrowed) kept else compiled: {
+                var first: std.heap.BufferFirstAllocator = .init(&buffer, arena);
+                var failure: pattern_zig.Failure = .{};
+                break :compiled pattern_zig.compile(first.allocator(), kept, &failure) catch |err|
+                    if (err == error.OutOfMemory) return error.OutOfMemory else continue;
+            };
+            const text = try render(arena, found, item.locale, context, message.arguments) orelse {
+                diagnostics.appendAssumeCapacity(
+                    .{ .kind = .invalid_arguments, .key = message.key, .locale = item.locale },
+                );
+                continue;
+            };
+            if (pseudo) return pseudoResult(arena, context, text, rtl, locale, diagnostics.items);
+            return .{
                 .text = text,
                 .language = item.locale,
                 .direction = context.resolvedDirection(item.locale),
@@ -172,44 +189,11 @@ const Owner = struct {
                 .generation = context.generation,
                 .diagnostics = diagnostics.items,
             };
-            diagnostics.appendAssumeCapacity(
-                .{ .kind = .invalid_arguments, .key = message.key, .locale = item.locale },
-            );
         }
         diagnostics.appendAssumeCapacity(.{ .kind = .missing_key, .key = message.key });
+        if (pseudo)
+            return pseudoResult(arena, context, message.fallback, rtl, base[0], diagnostics.items);
         return owner.messageFallback(arena, context, message, diagnostics.items);
-    }
-
-    fn resolvePseudo(
-        owner: *const Owner,
-        arena: Allocator,
-        context: *const Context,
-        message: MessageRef,
-        rtl: bool,
-    ) Allocator.Error!ResolvedText {
-        var diagnostics: std.ArrayList(Diagnostic) = try .initCapacity(arena, 2);
-        const found = if (owner.catalog(owner.source_locale)) |item|
-            item.find(message.key)
-        else
-            null;
-        const rendered = if (found) |item|
-            try render(arena, item, owner.source_locale, context, message.arguments)
-        else
-            null;
-        if (found != null and rendered == null)
-            diagnostics.appendAssumeCapacity(
-                .{ .kind = .invalid_arguments, .key = message.key, .locale = owner.source_locale },
-            );
-        if (rendered == null)
-            diagnostics.appendAssumeCapacity(.{ .kind = .missing_key, .key = message.key });
-        return pseudoResult(
-            arena,
-            context,
-            rendered orelse message.fallback,
-            rtl,
-            owner.source_locale,
-            diagnostics.items,
-        );
     }
 
     fn messageFallback(
@@ -469,15 +453,19 @@ fn compileDocument(
     if (order.len == 0) return error.EmptyCatalog;
 
     const keys = try arena.alloc([]const u8, order.len);
-    const patterns = try arena.alloc(Pattern, order.len);
-    for (order, keys, patterns) |message, *key, *compiled| {
+    const patterns = try arena.alloc(Kept, order.len);
+    const store = if (borrowed) scratch else arena;
+    for (order, keys, patterns) |message, *key, *kept| {
         var detail: pattern_zig.Failure = .{};
-        compiled.* = pattern_zig.compile(arena, message.pattern, &detail) catch |err| {
+        const compiled = pattern_zig.compile(store, message.pattern, &detail) catch |err| {
             failure.key = message.key;
             failure.line = detail.line;
             failure.message = detail.message;
             return err;
         };
+        kept.* = if (borrowed) message.pattern else compiled;
+        key.* = message.key;
+        if (borrowed) continue;
         key.* = try arena.dupe(u8, message.key);
     }
     for (order) |message| {
@@ -778,6 +766,7 @@ fn expectResolved(
 }
 
 test "installOwner keeps the patterns after the caller frees the source" {
+    if (borrowed) return;
     const source = "{ \"[\" }{ $name }{ $kind ->\n [a] Ay\n *[other] Oh\n}";
     const messages = [_]CatalogEntry{.{ .key = "ui.mix", .pattern = source }};
     var kept: OwnerTextResolver = .init(testing.allocator);

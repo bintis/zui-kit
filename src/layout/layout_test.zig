@@ -731,6 +731,7 @@ test "min_width is enforced in measurement and flex row grow distribution" {
 }
 
 test "shrink zero preserves width and positive shrink scales overflow proportionally" {
+    if (!@import("../features.zig").active.flex_shrink) return;
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     var l: Layout = .{ .gpa = std.testing.allocator, .texts = undefined };

@@ -528,7 +528,7 @@ pub const Driver = struct {
         if (d.layout.due and !d.painter.moving()) d.stale = true;
         if (d.layout.busy) d.stale = true;
         const again = d.stale or d.interact.arrival or d.painter.moving();
-        if (d.painter.shown.drawn or late) d.events.arm(d.rest_timer, 500);
+        if (d.painter.shown.drawn or late) d.events.arm(d.rest_timer, features.active.rest_ms);
         if (again or d.retry()) {
             d.window.requestFrame(0);
         } else if (!drawn) d.window.requestFrame(1);

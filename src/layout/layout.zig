@@ -667,13 +667,14 @@ pub const Ctx = struct {
                     if (!(over > 0.001)) break;
                     const ks = c.all[k[at]].style;
                     const clipped = ks.clip and weights[at] == 0 and ks.width == null;
-                    if (!clipped or !(ks.shrink > 0)) continue;
-                    const room = @max(0, frames[at].w - ks.min_width);
+                    if (!clipped or (features.active.flex_shrink and !(ks.shrink > 0))) continue;
+                    const min_w: f32 = if (features.active.flex_shrink) ks.min_width else 0;
+                    const room = @max(0, frames[at].w - min_w);
                     const cut = std.math.clamp(over, 0, room);
                     frames[at].w -= cut;
                     over -= cut;
                 }
-                var iter: usize = 0;
+                var iter: usize = if (features.active.flex_shrink) 0 else count;
                 while (over > 0.001 and iter < count) : (iter += 1) {
                     var total_weight: f32 = 0;
                     for (spots[0..count]) |at| {
