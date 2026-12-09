@@ -117,8 +117,7 @@ pub const Fonts = struct {
         if (lookup.config == .live) lookup.config = .freed;
         const linux = std.os.linux;
         const fd_rc = linux.open("/proc/self/maps", .{ .ACCMODE = .RDONLY, .CLOEXEC = true }, 0);
-        if (linux.errno(fd_rc) != .SUCCESS) return;
-        const fd: i32 = @intCast(fd_rc);
+        const fd: i32 = if (linux.errno(fd_rc) == .SUCCESS) @intCast(fd_rc) else return;
         defer _ = linux.close(fd);
         var buf: [4096]u8 = undefined;
         var kept: usize = 0;
@@ -135,6 +134,7 @@ pub const Fonts = struct {
                 const lo = std.fmt.parseInt(usize, line[0..dash], 16) catch continue;
                 const hi = std.fmt.parseInt(usize, line[dash + 1 .. space], 16) catch continue;
                 if (hi > lo) _ = linux.madvise(@ptrFromInt(lo), hi - lo, linux.MADV.DONTNEED);
+                if (@import("text.zig").on_file_map) |hook| if (hi > lo) hook(lo, hi);
             }
             if (got == 0) break;
             kept = if (pos < end) end - pos else 0;
@@ -463,6 +463,7 @@ pub const Fonts = struct {
             c.hb_blob_destroy(blob);
             return null;
         });
+        if (@import("text.zig").on_file_map) |h| h(@intFromPtr(bytes), @intFromPtr(bytes) + length);
         var ft: c.FT_Face = null;
         if (c.FT_New_Memory_Face(f.library, bytes, @intCast(length), entry.index, &ft) != 0) {
             c.hb_blob_destroy(blob);
