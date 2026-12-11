@@ -151,7 +151,7 @@ pub const Driver = struct {
     zoom: f32 = 1,
     fit_content: bool = false,
     probe_timer: ?loop.Timer = null,
-    probe: [6]u32 = @splat(0),
+    probe: [4]u32 = @splat(0),
 
     pub fn open(
         d: *Driver,
@@ -204,11 +204,9 @@ pub const Driver = struct {
 
     fn probeFrames(d: *Driver) void {
         d.probe[3] += 1;
-        const line = "frames at {d} s: {d} events, {d} presented, {d} not presented, " ++
-            "{d} frame requests, {d} refused\n";
+        const line = "frames at {d} s: {d} events, {d} presented, {d} not presented\n";
         const at: u32 = if (d.probe[3] == 1) 5 else 20;
-        const counts = .{ at, d.probe[0], d.probe[1], d.probe[2], d.probe[4], d.probe[5] };
-        std.debug.print(line, counts);
+        std.debug.print(line, .{ at, d.probe[0], d.probe[1], d.probe[2] });
         if (d.probe[3] == 1) d.events.arm(d.probe_timer.?, 15_000);
     }
 
@@ -245,8 +243,6 @@ pub const Driver = struct {
     }
 
     pub fn requestFrame(d: *Driver) void {
-        d.probe[4] +%= 1;
-        d.probe[5] +%= @intFromBool(!d.ready or d.hidden or d.detached);
         if (d.ready and !d.hidden and !d.detached) {
             d.stale = true;
             d.window.requestFrame(0);
