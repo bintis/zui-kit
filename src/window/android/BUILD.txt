@@ -3,14 +3,14 @@ No Gradle. Run as user bintis. Rules: nice -n 19, at most 8 threads. Close Andro
 Steps 2 and 3 (javac, d8) were tested on 2026-12-11. The other steps follow android-env/COMMANDS.txt and are not tested.
 
 # 0. Variables
-E=/home/bintis/Code/ryn-ios/android-env
+E=${ZUI_ANDROID_ENV:?the directory that holds tools/androidsdk, tools/jdk, probe and debug.keystore}
 SDK=$E/tools/androidsdk/libexec/android-sdk
 BT=$SDK/build-tools/37.0.0
 JDK=$E/tools/jdk
 JAR=$SDK/platforms/android-37.0/android.jar
 ZIG=/nix/store/iml5knbr6gh5fy9bdcfcrv81480ip45z-zig-0.18.0-dev.1452+1261d08ff/bin/zig
 ADB=/usr/bin/adb
-K=/home/bintis/Code/ryn-ios/zui-kit
+K=$(git rev-parse --show-toplevel)
 O=$K/zig-out/android
 JAVA=$K/src/window/android/KitActivity.java
 
