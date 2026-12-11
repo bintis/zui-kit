@@ -750,25 +750,6 @@ pub const Driver = struct {
         return if (d.host.style(d.host.context)) |st| st.theme else null;
     }
 
-    fn probeShown(d: *Driver) void {
-        const p = d.painter;
-        const t = p.canvas.target;
-        const built = &p.scene.now;
-        const chain = if (t.frames.len > 0) t.frames[0] else t.canvas;
-        const line = "frames: presented {d}: scene {d} items {d} instances, drawn {d} instances " ++
-            "{d} draws {d} rects, layout {d}x{d} scale {d}, target {d}x{d}, " ++
-            "swapchain {d} images {d}x{d}, canvas {d}x{d}\n";
-        const counts = .{
-            d.probe[1],        built.items.items.len, built.instances.items.len,
-            p.shown.instances, p.shown.draws,         p.shown.rects.len,
-            p.area.w,          p.area.h,              p.scale,
-            t.width,           t.height,              t.frames.len,
-            chain.width,       chain.height,          t.canvas.width,
-            t.canvas.height,
-        };
-        std.debug.print(line, counts);
-    }
-
     fn retry(d: *Driver) bool {
         if (!d.painter.pending()) return false;
         if (!paint.decoder.enabled) return true;
@@ -781,7 +762,8 @@ pub const Driver = struct {
         _ = units.meter.enter(.submit);
         d.window.presented(d.painter.shown.drawn);
         d.probe[@as(u8, 2) - @intFromBool(d.painter.shown.drawn)] +%= 1;
-        if (builtin.os.tag == .ios and d.painter.shown.drawn and d.probe[1] <= 8) d.probeShown();
+        const first = d.painter.shown.drawn and d.probe[1] == 1;
+        if (builtin.os.tag == .ios and first) std.debug.print("frames: first presented\n", .{});
         if (d.trace and drawn) {
             _ = units.meter.enter(.trace);
             const cpu = units.meter.at_ns - begun;
