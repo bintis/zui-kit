@@ -413,7 +413,8 @@ pub const Window = struct {
         send(void, board, "setString:", .{value});
     }
 
-    pub fn readClipboardImage(w: *Window, _: std.mem.Allocator) ?api.ClipboardImage {
+    pub fn readClipboardImage(w: *Window, arena: std.mem.Allocator) ?api.ClipboardImage {
+        if (pthread_main_np() == 0) return onMain(readClipboardImage, .{ w, arena });
         const pool = w.shared.rt.objc_autoreleasePoolPush();
         defer w.shared.rt.objc_autoreleasePoolPop(pool);
         const board = send(Id, classOf("UIPasteboard"), "generalPasteboard", .{}) orelse
@@ -430,6 +431,7 @@ pub const Window = struct {
     }
 
     pub fn writeClipboardImage(w: *Window, img: api.ClipboardImage) bool {
+        if (pthread_main_np() == 0) return onMain(writeClipboardImage, .{ w, img });
         if (img.png.len == 0) return false;
         const pool = w.shared.rt.objc_autoreleasePoolPush();
         defer w.shared.rt.objc_autoreleasePoolPop(pool);
@@ -487,6 +489,7 @@ pub const Window = struct {
     }
 
     pub fn refreshAppearance(w: *Window) void {
+        if (pthread_main_np() == 0) return onMain(refreshAppearance, .{w});
         w.emit(.{ .appearance = w.detect() });
     }
 
@@ -584,6 +587,7 @@ pub const Window = struct {
     }
 
     fn readSize(w: *Window) api.Size {
+        if (pthread_main_np() == 0) return onMain(readSize, .{w});
         const bounds = objc.rect(w.view, "bounds");
         const screen = send(Id, classOf("UIScreen"), "mainScreen", .{});
         const factor = send(f64, screen, "scale", .{});
