@@ -244,7 +244,10 @@ pub const Driver = struct {
         };
         if (!d.detached) return;
         const target: zui.Surface = .{ .display = surface.connection, .window = surface.window };
-        d.painter.canvas.attach(target) catch return d.host.close(d.host.context, .failed);
+        d.painter.canvas.attach(target) catch |err| {
+            log.err("attach failed: {s}", .{@errorName(err)});
+            return d.host.close(d.host.context, .failed);
+        };
         d.detached = false;
         d.requestFrame();
     }
@@ -557,7 +560,10 @@ pub const Driver = struct {
         switch (event) {
             .frame => |ns| d.frame(ns),
             .resize => |size| {
-                if (!d.ready) d.openModules() catch return d.host.close(d.host.context, .failed);
+                if (!d.ready) d.openModules() catch |err| {
+                    log.err("open modules failed: {s}", .{@errorName(err)});
+                    return d.host.close(d.host.context, .failed);
+                };
                 d.painter.resize(size);
                 d.interact.event(d.event_arena.allocator(), event);
                 d.place();
@@ -681,7 +687,8 @@ pub const Driver = struct {
         const look = d.lookOf(style.look);
         d.layout.table = look.motion;
         var scenes: std.ArrayList(interact_module.Scene) = .empty;
-        d.host.compose(d.host.context, arena, area, ns, &scenes) catch {
+        d.host.compose(d.host.context, arena, area, ns, &scenes) catch |err| {
+            log.err("compose failed: {s}", .{@errorName(err)});
             return d.window.presented(false);
         };
         if (d.interact.close_asked) return d.host.close(d.host.context, .requested);
