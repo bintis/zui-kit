@@ -15,10 +15,24 @@ const InputQueue = opaque {};
 const InputEvent = opaque {};
 const Looper = opaque {};
 const Configuration = opaque {};
+const SensorManager = opaque {};
+const Sensor = opaque {};
+const SensorQueue = opaque {};
 const Table = [256]?*const anyopaque;
 const Env = *const *const Table;
 
 const Rect = extern struct { left: i32, top: i32, right: i32, bottom: i32 };
+const SensorEvent = extern struct {
+    version: i32,
+    sensor: i32,
+    kind: i32,
+    reserved0: i32,
+    timestamp: i64,
+    data: [16]f32,
+    flags: u32,
+    reserved1: [3]i32,
+};
+const Hinge = struct { queue: *SensorQueue, sensor: *const Sensor };
 
 const Hook = ?*const fn (*Activity) callconv(.c) void;
 const WindowHook = ?*const fn (*Activity, *NativeWindow) callconv(.c) void;
@@ -96,6 +110,22 @@ extern fn AConfiguration_fromAssetManager(config: *Configuration, assets: ?*anyo
 extern fn AConfiguration_getDensity(config: *Configuration) i32;
 extern fn AConfiguration_getUiModeNight(config: *Configuration) i32;
 extern fn __system_property_get(name: [*:0]const u8, value: [*]u8) c_int;
+extern fn ASensorManager_getInstanceForPackage(package: [*:0]const u8) ?*SensorManager;
+extern fn ASensorManager_getDefaultSensor(manager: *SensorManager, kind: c_int) ?*const Sensor;
+extern fn ASensorManager_createEventQueue(
+    manager: *SensorManager,
+    looper: ?*Looper,
+    ident: c_int,
+    callback: ?InputHandler,
+    data: ?*anyopaque,
+) ?*SensorQueue;
+extern fn ASensorEventQueue_enableSensor(queue: *SensorQueue, sensor: *const Sensor) c_int;
+extern fn ASensorEventQueue_disableSensor(queue: *SensorQueue, sensor: *const Sensor) c_int;
+extern fn ASensorEventQueue_getEvents(
+    queue: *SensorQueue,
+    events: [*]SensorEvent,
+    count: usize,
+) isize;
 
 const event_key = 1;
 const event_motion = 2;
@@ -103,6 +133,7 @@ const tool_mouse = 3;
 const axis_vscroll = 9;
 const axis_hscroll = 10;
 const night_yes = 2;
+const sensor_hinge = 36;
 const wheel_step: f32 = 15;
 const ack_wait_ms = 1000;
 const note_limit = 256;
@@ -139,6 +170,7 @@ const State = struct {
     rect: [4]i32 = @splat(0),
     density: i32 = input.base_density,
     device: api.DeviceKind = .phone,
+    hinge: ?f32 = null,
     night: bool = false,
     resumed: bool = false,
     focused: bool = false,
@@ -161,6 +193,7 @@ const Shared = struct {
 };
 
 var shared: Shared = .{};
+var hinge: ?Hinge = null;
 
 const Stream = struct {
     fd: linux.fd_t = -1,
@@ -485,7 +518,7 @@ pub const Window = struct {
             win.native = fresh;
         }
         win.density = now.density;
-        win.device = now.device;
+        win.device = input.kindOf(now.device, now.hinge);
         win.night = now.night;
         win.resumed = now.resumed;
         win.focused = now.focused;
@@ -539,7 +572,7 @@ pub const Window = struct {
         const old_device = win.device;
         win.measure();
         win.density = now.density;
-        win.device = now.device;
+        win.device = input.kindOf(now.device, now.hinge);
         win.rect = now.rect;
         win.resumed = now.resumed;
         if (renewed) win.emit(.{ .surface = win.surface() });
@@ -661,10 +694,25 @@ fn readConfig(activity: *Activity) void {
 
 fn onResume(_: *Activity) callconv(.c) void {
     change("resumed", true);
+    if (hinge) |known| _ = ASensorEventQueue_enableSensor(known.queue, known.sensor);
 }
 
 fn onPause(_: *Activity) callconv(.c) void {
     change("resumed", false);
+    if (hinge) |known| _ = ASensorEventQueue_disableSensor(known.queue, known.sensor);
+}
+
+fn onHinge(_: c_int, _: c_int, _: ?*anyopaque) callconv(.c) c_int {
+    const known = hinge orelse return 0;
+    var events: [8]SensorEvent = undefined;
+    var angle: ?f32 = null;
+    while (true) {
+        const count = ASensorEventQueue_getEvents(known.queue, &events, events.len);
+        if (count <= 0) break;
+        angle = events[@intCast(count - 1)].data[0];
+    }
+    if (angle != null) change("hinge", angle);
+    return 1;
 }
 
 fn onFocus(_: *Activity, focused: i32) callconv(.c) void {
@@ -1131,6 +1179,13 @@ fn onCreate(activity: *Activity, _: ?*anyopaque, _: usize) callconv(.c) void {
     cb.on_content_rect_changed = &onRect;
     cb.on_configuration_changed = &onConfig;
     cb.on_low_memory = &onLowMemory;
+    if (hinge == null) watch: {
+        const sensors = ASensorManager_getInstanceForPackage("") orelse break :watch;
+        const sensor = ASensorManager_getDefaultSensor(sensors, sensor_hinge) orelse break :watch;
+        const looper = ALooper_forThread();
+        const queue = ASensorManager_createEventQueue(sensors, looper, 2, &onHinge, null);
+        hinge = .{ .queue = queue orelse break :watch, .sensor = sensor };
+    }
     const s = hold();
     s.activity = activity;
     if (s.wake == null) s.wake = loop.Waker.create(std.heap.c_allocator) catch null;

@@ -6,6 +6,8 @@ const units = @import("../units.zig");
 
 pub const contact_limit = 16;
 pub const base_density = 160;
+const closed_limit: f32 = 30;
+const single_limit: f32 = 235;
 
 pub const Contacts = struct {
     pointers: [contact_limit]i32 = @splat(-1),
@@ -59,6 +61,11 @@ pub fn deviceOf(characteristics: []const u8) api.DeviceKind {
     var traits = std.mem.splitScalar(u8, characteristics, ',');
     while (traits.next()) |trait| if (std.mem.eql(u8, trait, "tablet")) return .tablet;
     return .phone;
+}
+
+pub fn kindOf(traits: api.DeviceKind, hinge: ?f32) api.DeviceKind {
+    const angle = hinge orelse return traits;
+    return if (angle >= closed_limit and angle <= single_limit) .tablet else .phone;
 }
 
 pub const Placement = struct { insets: [4]f32 = @splat(0), keyboard: units.Rect = .{} };
@@ -166,6 +173,18 @@ test "the device characteristics give the device kind, without a tablet trait it
     try std.testing.expectEqual(api.DeviceKind.phone, deviceOf("default"));
     try std.testing.expectEqual(api.DeviceKind.phone, deviceOf("emulator,tablets"));
     try std.testing.expectEqual(api.DeviceKind.phone, deviceOf(""));
+}
+
+test "a hinge angle gives a tablet while open and a phone while closed or folded back" {
+    try std.testing.expectEqual(api.DeviceKind.phone, kindOf(.phone, null));
+    try std.testing.expectEqual(api.DeviceKind.tablet, kindOf(.tablet, null));
+    try std.testing.expectEqual(api.DeviceKind.phone, kindOf(.tablet, 0));
+    try std.testing.expectEqual(api.DeviceKind.phone, kindOf(.phone, 29.9));
+    try std.testing.expectEqual(api.DeviceKind.tablet, kindOf(.phone, 30));
+    try std.testing.expectEqual(api.DeviceKind.tablet, kindOf(.phone, 180));
+    try std.testing.expectEqual(api.DeviceKind.tablet, kindOf(.phone, 235));
+    try std.testing.expectEqual(api.DeviceKind.phone, kindOf(.phone, 235.1));
+    try std.testing.expectEqual(api.DeviceKind.phone, kindOf(.phone, 360));
 }
 
 test "content rect becomes logical insets and a keyboard rect" {
