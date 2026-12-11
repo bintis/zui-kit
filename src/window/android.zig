@@ -142,8 +142,8 @@ const Shared = struct {
     lock: std.atomic.Mutex = .unlocked,
     activity: ?*Activity = null,
     state: State = .{},
-    wake: linux.fd_t = -1,
-    ack: linux.fd_t = -1,
+    wake: ?*loop.Waker = null,
+    ack: ?*loop.Waker = null,
     owned: bool = false,
     running: bool = false,
     notes: [note_limit]Note = undefined,
@@ -164,23 +164,14 @@ fn unhold(s: *Shared) void {
     s.lock.unlock();
 }
 
-fn signal(fd: linux.fd_t) void {
-    if (fd < 0) return;
-    const one: u64 = 1;
-    _ = linux.write(fd, std.mem.asBytes(&one), @sizeOf(u64));
+fn signal(waker: ?*loop.Waker) void {
+    if (waker) |known| known.wake();
 }
 
-fn drain(fd: linux.fd_t) void {
-    var counter: u64 = 0;
-    _ = linux.read(fd, std.mem.asBytes(&counter), @sizeOf(u64));
-}
-
-fn waitFd(fd: linux.fd_t, timeout_ms: i32) bool {
-    var fds = [1]linux.pollfd{.{ .fd = fd, .events = linux.POLL.IN, .revents = 0 }};
-    const rc = linux.poll(&fds, 1, timeout_ms);
-    if (linux.errno(rc) != .SUCCESS or rc == 0) return false;
-    drain(fd);
-    return true;
+fn waitFor(waker: *loop.Waker, timeout_ms: i32) void {
+    var fds = [1]linux.pollfd{.{ .fd = waker.fd, .events = linux.POLL.IN, .revents = 0 }};
+    _ = linux.poll(&fds, 1, timeout_ms);
+    _ = waker.drain();
 }
 
 fn push(note: Note) void {
@@ -203,15 +194,9 @@ fn pop() ?Note {
 
 fn poke() void {
     const s = hold();
-    const fd = s.wake;
+    const waker = s.wake;
     unhold(s);
-    signal(fd);
-}
-
-fn eventFd(flags: u32) ?linux.fd_t {
-    const rc = linux.eventfd(0, flags);
-    if (linux.errno(rc) != .SUCCESS) return null;
-    return @intCast(rc);
+    signal(waker);
 }
 
 pub const Window = struct {
@@ -238,7 +223,8 @@ pub const Window = struct {
     cursor_shape: api.CursorShape = .default,
     inside: bool = false,
     live: bool = true,
-    wake: linux.fd_t = -1,
+    sized: bool = false,
+    wake: *loop.Waker = undefined,
 
     pub fn open(
         gpa: std.mem.Allocator,
@@ -248,8 +234,8 @@ pub const Window = struct {
     ) api.Error!*Window {
         _ = options;
         const s = hold();
-        const ready_fd = s.wake;
-        const free = s.activity != null and ready_fd >= 0 and !s.owned;
+        const known = s.wake;
+        const free = s.activity != null and known != null and !s.owned;
         if (free) s.owned = true;
         unhold(s);
         if (!free) return error.Unavailable;
@@ -260,19 +246,20 @@ pub const Window = struct {
         }
         const win = try gpa.create(Window);
         errdefer gpa.destroy(win);
-        win.* = .{ .gpa = gpa, .events = events, .sink = sink, .wake = ready_fd };
+        const waker = known.?;
+        win.* = .{ .gpa = gpa, .events = events, .sink = sink, .wake = waker };
         win.timer = events.addTimer(.init(win, frameReady)) catch return error.Unavailable;
         errdefer events.removeTimer(win.timer.?);
         const cb = loop.SourceCallback.init(win, ready);
-        events.watch(&win.watcher, ready_fd, .read, cb) catch return error.Unavailable;
+        events.watch(&win.watcher, waker.fd, .read, cb) catch return error.Unavailable;
         while (true) {
             const now = snapshot();
             if (now.window != null) break;
             if (now.ack) win.acknowledge();
-            _ = waitFd(ready_fd, -1);
+            waitFor(waker, -1);
         }
         win.adopt(snapshot());
-        signal(ready_fd);
+        waker.wake();
         return win;
     }
 
@@ -287,9 +274,9 @@ pub const Window = struct {
         if (win.native) |native| ANativeWindow_release(native);
         const s = hold();
         s.owned = false;
-        const ack_fd = s.ack;
+        const ack = s.ack;
         unhold(s);
-        signal(ack_fd);
+        signal(ack);
         win.gpa.destroy(win);
     }
 
@@ -399,7 +386,7 @@ pub const Window = struct {
     }
 
     fn ready(win: *Window, readiness: loop.Readiness) void {
-        if (readiness.readable) drain(win.wake);
+        if (readiness.readable) _ = win.wake.drain();
         win.inside = true;
         win.sync();
         while (win.live) {
@@ -412,9 +399,9 @@ pub const Window = struct {
 
     fn acknowledge(_: *Window) void {
         const s = hold();
-        const ack_fd = s.ack;
+        const ack = s.ack;
         unhold(s);
-        signal(ack_fd);
+        signal(ack);
     }
 
     fn adopt(win: *Window, now: State) void {
@@ -467,8 +454,11 @@ pub const Window = struct {
         win.resumed = now.resumed;
         const shown = win.resumed and win.native != null;
         win.enter(if (shown) .foreground else .background);
-        const resized = old_density != win.density or !std.meta.eql(old_pixels, win.pixels);
-        if (resized and win.native != null) win.emit(.{ .resize = win.size() });
+        const moved = old_density != win.density or !std.meta.eql(old_pixels, win.pixels);
+        if ((moved or !win.sized) and win.native != null) {
+            win.sized = true;
+            win.emit(.{ .resize = win.size() });
+        }
         if (win.text_input == null) win.bar = input.barOf(win.rect, win.pixels);
         const next = input.place(win.rect, win.pixels, win.scale(), win.bar);
         if (!std.meta.eql(next.insets, win.placement.insets)) win.emit(.{ .insets = next.insets });
@@ -553,9 +543,9 @@ fn snapshot() State {
 fn change(comptime field: []const u8, value: anytype) void {
     const s = hold();
     @field(s.state, field) = value;
-    const fd = s.wake;
+    const waker = s.wake;
     unhold(s);
-    signal(fd);
+    signal(waker);
 }
 
 fn readConfig(activity: *Activity) void {
@@ -567,9 +557,9 @@ fn readConfig(activity: *Activity) void {
     const s = hold();
     s.state.density = density;
     s.state.night = night;
-    const fd = s.wake;
+    const waker = s.wake;
     unhold(s);
-    signal(fd);
+    signal(waker);
 }
 
 fn onResume(_: *Activity) callconv(.c) void {
@@ -588,9 +578,9 @@ fn onWindowCreated(_: *Activity, window: *NativeWindow) callconv(.c) void {
     const s = hold();
     s.state.window = window;
     s.state.serial +%= 1;
-    const fd = s.wake;
+    const waker = s.wake;
     unhold(s);
-    signal(fd);
+    signal(waker);
 }
 
 fn onWindowChanged(_: *Activity, _: *NativeWindow) callconv(.c) void {
@@ -603,11 +593,11 @@ fn onWindowDestroyed(_: *Activity, _: *NativeWindow) callconv(.c) void {
     s.state.serial +%= 1;
     s.state.ack = s.owned;
     const wait = s.owned;
-    const fd = s.wake;
-    const ack_fd = s.ack;
+    const waker = s.wake;
+    const ack = s.ack;
     unhold(s);
-    signal(fd);
-    if (wait) _ = waitFd(ack_fd, ack_wait_ms);
+    signal(waker);
+    if (wait) if (ack) |known| waitFor(known, ack_wait_ms);
 }
 
 fn onRect(_: *Activity, rect: *const Rect) callconv(.c) void {
@@ -626,12 +616,12 @@ fn onLowMemory(_: *Activity) callconv(.c) void {
 fn onDestroy(_: *Activity) callconv(.c) void {
     const s = hold();
     const wait = s.owned;
-    const ack_fd = s.ack;
+    const ack = s.ack;
     unhold(s);
     if (wait) {
         push(.close);
         poke();
-        _ = waitFd(ack_fd, ack_wait_ms);
+        if (ack) |known| waitFor(known, ack_wait_ms);
     }
     const back = hold();
     back.activity = null;
@@ -846,9 +836,9 @@ fn onCreate(activity: *Activity, _: ?*anyopaque, _: usize) callconv(.c) void {
     cb.on_low_memory = &onLowMemory;
     const s = hold();
     s.activity = activity;
-    if (s.wake < 0) s.wake = eventFd(linux.EFD.CLOEXEC | linux.EFD.NONBLOCK) orelse -1;
-    if (s.ack < 0) s.ack = eventFd(linux.EFD.CLOEXEC) orelse -1;
-    const spawn = !s.running and s.wake >= 0 and s.ack >= 0;
+    if (s.wake == null) s.wake = loop.Waker.create(std.heap.c_allocator) catch null;
+    if (s.ack == null) s.ack = loop.Waker.create(std.heap.c_allocator) catch null;
+    const spawn = !s.running and s.wake != null and s.ack != null;
     if (spawn) s.running = true;
     unhold(s);
     readConfig(activity);

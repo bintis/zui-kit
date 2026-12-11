@@ -74,7 +74,7 @@ const Smoke = struct {
 
 fn say(comptime format: []const u8, args: anytype) void {
     var buffer: [512]u8 = undefined;
-    const message = std.fmt.bufPrintZ(&buffer, format, args) catch return;
+    const message = std.fmt.bufPrintSentinel(&buffer, format, args, 0) catch return;
     _ = __android_log_write(info, "ZuiKitCheck", message.ptr);
 }
 
