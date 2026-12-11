@@ -5,6 +5,7 @@ const builtin = @import("builtin");
 const loop = @import("loop");
 const pictures = @import("pictures");
 const raster = @import("../text/raster.zig");
+const zui = @import("zui");
 
 pub const enabled = builtin.os.tag != .windows;
 pub const formats = pictures.formats;
@@ -31,6 +32,7 @@ pub const Queue = struct {
     lock: std.atomic.Mutex = .unlocked,
     items: std.ArrayList(Ask) = .empty,
     done: std.ArrayList(Ask) = .empty,
+    pipelines: ?[]u8 = null,
 
     pub fn push(q: *Queue, to: loop.WakerRef, url: []const u8, skip: usize) !?Ask {
         return q.pushFullRes(to, url, skip, false);
@@ -72,8 +74,22 @@ pub const Queue = struct {
         return null;
     }
 
+    pub fn storePipelines(q: *Queue, bytes: []u8) void {
+        while (!q.lock.tryLock()) std.atomic.spinLoopHint();
+        const old = q.pipelines;
+        q.pipelines = bytes;
+        q.lock.unlock();
+        if (old) |kept| zui.pipeline_cache.free(kept);
+        q.data.?.wake();
+    }
+
     pub fn serve(q: *Queue, _: loop.Readiness) void {
         _ = q.data.?.drain();
+        while (!q.lock.tryLock()) std.atomic.spinLoopHint();
+        const pipelines = q.pipelines;
+        q.pipelines = null;
+        q.lock.unlock();
+        if (pipelines) |bytes| zui.pipeline_cache.store(bytes);
         if (q.glyphs.serve(q.gpa, q.events, q)) return q.data.?.wake();
         var got = q.take(&q.items, null) orelse return;
         got.image = if (got.full_res)
