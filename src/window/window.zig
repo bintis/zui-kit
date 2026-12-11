@@ -128,3 +128,10 @@ pub const Window = switch (builtin.os.tag) {
     else
         @import("linux.zig").Window,
 };
+
+pub const launch = switch (builtin.os.tag) {
+    .ios => @import("uikit.zig").launch,
+    else => void,
+};
+
+pub const dataPath = if (builtin.abi.isAndroid()) @import("android.zig").dataPath else void;

@@ -165,6 +165,13 @@ fn unhold(s: *Shared) void {
     s.lock.unlock();
 }
 
+pub fn dataPath() ?[*:0]const u8 {
+    const s = hold();
+    defer unhold(s);
+    const activity = s.activity orelse return null;
+    return activity.internal_data_path;
+}
+
 fn signal(waker: ?*loop.Waker) void {
     if (waker) |known| known.wake();
 }

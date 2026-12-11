@@ -78,6 +78,10 @@ fn say(comptime format: []const u8, args: anytype) void {
     _ = __android_log_write(info, "ZuiKitCheck", message.ptr);
 }
 
+comptime {
+    _ = &main;
+}
+
 pub fn main(init: std.process.Init) u8 {
     var s: Smoke = .{};
     s.events = loop.Loop.init(init.gpa, .{}) catch return 2;
