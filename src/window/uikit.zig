@@ -246,6 +246,7 @@ pub const Window = struct {
     blur_asked: bool = false,
     blur_offered: bool = false,
     logical: [2]u32 = .{ 1, 1 },
+    screen: ?f32 = null,
     factor: f32 = 1,
     text_input: ?api.TextInput = null,
     text_data: Id = null,
@@ -344,7 +345,12 @@ pub const Window = struct {
     }
 
     pub fn size(w: *const Window) api.Size {
-        return .{ .width = w.logical[0], .height = w.logical[1], .scale = w.factor };
+        return .{
+            .width = w.logical[0],
+            .height = w.logical[1],
+            .scale = w.factor,
+            .screen = w.screen,
+        };
     }
 
     pub fn surface(w: *Window) api.Surface {
@@ -524,6 +530,7 @@ pub const Window = struct {
             .resize => |next| {
                 w.logical = .{ next.width, next.height };
                 w.factor = next.scale;
+                w.screen = next.screen;
                 if (!w.shown) return;
             },
             .insets => if (!w.shown) return,
@@ -578,6 +585,8 @@ pub const Window = struct {
         const bounds = objc.rect(w.view, "bounds");
         const screen = send(Id, classOf("UIScreen"), "mainScreen", .{});
         const factor = send(f64, screen, "scale", .{});
+        const sides = objc.rect(screen, "bounds").size;
+        const side: f32 = @floatCast(@min(sides.x, sides.y));
         const least: @Vector(2, f64) = @splat(1);
         const points: @Vector(2, f64) = .{ bounds.size.x, bounds.size.y };
         const whole: @Vector(2, u32) = @intFromFloat(@max(least, @round(points)));
@@ -585,7 +594,7 @@ pub const Window = struct {
         send(void, w.layer, "setContentsScale:", .{factor});
         const pixels: Point = .{ .x = bounds.size.x * factor, .y = bounds.size.y * factor };
         send(void, w.layer, "setDrawableSize:", .{pixels});
-        return .{ .width = whole[0], .height = whole[1], .scale = @floatCast(factor) };
+        return .{ .width = whole[0], .height = whole[1], .scale = @floatCast(factor), .screen = side };
     }
 
     fn frameReady(w: *Window) void {

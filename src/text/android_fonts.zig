@@ -8,6 +8,7 @@ const xml = @import("fonts_xml.zig");
 const Allocator = std.mem.Allocator;
 const linux = std.os.linux;
 const heap = std.heap.c_allocator;
+const log = std.log.scoped(.fonts);
 
 pub const font_list = "/system/etc/fonts.xml";
 pub const font_dir = "/system/fonts/";
@@ -81,6 +82,10 @@ pub const System = struct {
             }
         }
         if (found.entries.items.len > 0) return found;
+        const family = if (families.len > 0) families[0] else "sans-serif";
+        const empty = s.catalog.families.items.len == 0;
+        const reason = if (empty) font_list ++ " gives no family" else font_dir ++ " opens no font";
+        log.warn("no system font for family {s}: {s}", .{ family, reason });
         found.entries.deinit(gpa);
         return null;
     }

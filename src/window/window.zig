@@ -49,6 +49,7 @@ pub const Size = struct {
     width: u32,
     height: u32,
     scale: f32,
+    screen: ?f32 = null,
     pub fn pixels(s: Size) Size {
         return .{
             .width = @intFromFloat(@round(@as(f32, @floatFromInt(s.width)) * s.scale)),
@@ -128,6 +129,8 @@ pub const Window = switch (builtin.os.tag) {
     else
         @import("linux.zig").Window,
 };
+
+pub const app_buttons = !(builtin.abi.isAndroid() or builtin.os.tag == .ios);
 
 pub const launch = switch (builtin.os.tag) {
     .ios => @import("uikit.zig").launch,

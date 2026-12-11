@@ -7,6 +7,10 @@ const units = @import("../units.zig");
 const zui = @import("zui");
 const packTag = @import("shape.zig").packTag;
 pub const windows = @import("builtin").os.tag == .windows;
+const page_advice = if (@import("builtin").abi.isAndroid())
+    .{std.posix.MADV.RANDOM}
+else
+    .{ std.posix.MADV.RANDOM, std.posix.MADV.DONTNEED };
 const lookup = switch (@import("builtin").os.tag) {
     .windows => @import("directwrite.zig"),
     .macos, .ios => @import("coretext.zig"),
@@ -168,7 +172,7 @@ pub const Fonts = struct {
         for (f.faces.items) |face| {
             const start = @constCast(face.data.ptr);
             if (face.data.len == 0 or @intFromPtr(start) % std.heap.pageSize() != 0) continue;
-            inline for (.{ std.posix.MADV.RANDOM, std.posix.MADV.DONTNEED }) |advice| {
+            inline for (page_advice) |advice| {
                 std.posix.madvise(@ptrCast(@alignCast(start)), face.data.len, advice) catch |err|
                     std.log.scoped(.fonts).warn("font pages stay resident: {t}", .{err});
             }
@@ -772,4 +776,9 @@ test "a traced start counts the FreeType heap and the HarfBuzz heap of a face op
         try std.testing.expect(f.libraryHeap()[1] > 0);
     }
     try std.testing.expectEqual(start, freetype_heap.bytes.load(.monotonic));
+}
+
+test "release on Android gives no advice that drops heap font bytes" {
+    if (!@import("builtin").abi.isAndroid()) return error.SkipZigTest;
+    inline for (page_advice) |advice| try std.testing.expect(advice != std.posix.MADV.DONTNEED);
 }
