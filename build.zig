@@ -324,10 +324,22 @@ fn createBundle(
 
     const loop_libc: ?bool = if (apple) true else null;
     const loop_mod = makeMod(
-        b, export_modules, "loop", b.path("src/loop/root.zig"), target, optimize, loop_libc,
+        b,
+        export_modules,
+        "loop",
+        b.path("src/loop/root.zig"),
+        target,
+        optimize,
+        loop_libc,
     );
     const unicode_mod = makeMod(
-        b, export_modules, "unicode", b.path("src/unicode/unicode.zig"), target, optimize, null,
+        b,
+        export_modules,
+        "unicode",
+        b.path("src/unicode/unicode.zig"),
+        target,
+        optimize,
+        null,
     );
     const values_mod = makeMod(
         b,
@@ -339,10 +351,22 @@ fn createBundle(
         null,
     );
     const locale_mod = makeMod(
-        b, export_modules, "locale", b.path("src/locale/root.zig"), target, optimize, null,
+        b,
+        export_modules,
+        "locale",
+        b.path("src/locale/root.zig"),
+        target,
+        optimize,
+        null,
     );
     const pictures = makeMod(
-        b, export_modules, "pictures", b.path("src/paint/pictures.zig"), target, optimize, true,
+        b,
+        export_modules,
+        "pictures",
+        b.path("src/paint/pictures.zig"),
+        target,
+        optimize,
+        true,
     );
     for ([_]*std.Build.Module{ locale_mod, pictures }) |m| m.addImport("kit_options", kit_options);
     const pic_env = if (apple) "ZUI_MACOS_PICTURES" else "ZUI_WINDOWS_PICTURES";
@@ -354,7 +378,13 @@ fn createBundle(
         pictures.linkSystemLibrary(name, .{ .use_pkg_config = if (native) .no else .yes });
     }
     const tui_mod = makeMod(
-        b, export_modules, "tui", b.path("src/tui/tui.zig"), target, optimize, true,
+        b,
+        export_modules,
+        "tui",
+        b.path("src/tui/tui.zig"),
+        target,
+        optimize,
+        true,
     );
     tui_mod.addImport("unicode", unicode_mod);
     tui_mod.addImport("pictures", pictures);

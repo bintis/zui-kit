@@ -88,10 +88,11 @@ pub const Ring = struct {
         return kept and job.font == font and job.id == id and job.size == size;
     }
 
-    pub fn take(r: *Ring, hint: u16, font: *c.hb_font_t, id: u32, size: u32) !?*const Job {
+    pub fn take(r: *Ring, hint: u16, font: *c.hb_font_t, id: u32, size: u32, own: bool) !?*Job {
         if (!r.holds(hint, font, id, size)) return null;
         const state = &r.states[hint - 1];
         var seen = state.load(.acquire);
+        if (seen == posted and !own) return error.Busy;
         while (true) seen = switch (seen) {
             posted => state.cmpxchgStrong(posted, free, .acq_rel, .acquire) orelse {
                 units.note("taken");
@@ -254,7 +255,7 @@ test "glyph jobs on the render thread, on the data thread and mixed equal the re
         for (hints, ids) |hint, id| {
             const box = want.raster(gpa, f.library, font, id, size26, &pixels);
             made += @intFromBool(box != null);
-            const job = (r.take(hint, font, id, size26) catch continue) orelse continue;
+            const job = (r.take(hint, font, id, size26, true) catch continue) orelse continue;
             defer r.finish(gpa, hint);
             taken += 1;
             try testing.expectEqual(box.?, job.box);
@@ -312,7 +313,7 @@ test "a frame sweep cancels the waiting jobs and keeps the finished ones until t
     r.close(gpa);
 }
 
-test "the render thread does not wait for a running glyph job and takes it when done" {
+test "the render thread waits for no glyph job, takes it when done and leaves a waiting job" {
     const gpa = testing.allocator;
     var f = try Fonts.init(gpa);
     defer f.deinit();
@@ -323,11 +324,14 @@ test "the render thread does not wait for a running glyph job and takes it when 
     defer gpa.destroy(r);
     r.* = .{};
     const hint = r.post(gpa, font, ids[0], size26).?;
+    try testing.expectError(error.Busy, r.take(hint, font, ids[0], size26, false));
+    try testing.expectEqual(posted, r.states[hint - 1].load(.acquire));
     r.states[hint - 1].store(running, .release);
-    try testing.expectError(error.Busy, r.take(hint, font, ids[0], size26));
+    try testing.expectError(error.Busy, r.take(hint, font, ids[0], size26, true));
+    try testing.expectError(error.Busy, r.take(hint, font, ids[0], size26, false));
     try testing.expectEqual(running, r.states[hint - 1].load(.acquire));
     r.run(gpa, hint - 1);
-    const job = try r.take(hint, font, ids[0], size26);
+    const job = try r.take(hint, font, ids[0], size26, false);
     try testing.expect(job != null);
     try testing.expectEqual(done, r.states[hint - 1].load(.acquire));
     try testing.expectEqual(@as(u64, 1), r.counts()[0]);

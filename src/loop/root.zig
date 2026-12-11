@@ -1160,7 +1160,6 @@ test "a closed wake descriptor ends run with WaitFailed before any callback" {
     try testing.expectEqual(0, tally.count);
 }
 
-
 test "no limit: 40 sources grow the pool, handles stay valid, all get readiness" {
     var loop: Loop = try .init(testing.allocator, .{});
     defer loop.deinit();

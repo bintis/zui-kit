@@ -26,8 +26,8 @@ pub const FramePacer = struct {
         const elapsed = now_ns -% p.at_ns;
         const gap_left_ns = p.gap_ns -| elapsed;
         const late_ns = elapsed -| p.gap_ns;
-        if (!urgent and gap_left_ns > 0) return gap_left_ns;
-        p.at_ns = @max(now_ns -| @min(late_ns, p.gap_ns), input_ns);
+        if (!urgent and gap_left_ns > std.time.ns_per_ms / 2) return gap_left_ns;
+        p.at_ns = @max(now_ns -| @min(late_ns, p.gap_ns), @min(input_ns, now_ns));
         return null;
     }
 };
@@ -287,4 +287,19 @@ test "FramePacer paces frames, locks phase on late ticks, and yields to urgent i
     const idle_ns: u64 = 50 * ms;
     try std.testing.expectEqual(@as(?u64, null), p.due(idle_ns, 0));
     try std.testing.expectEqual(idle_ns - gap, p.at_ns);
+    try std.testing.expectEqual(@as(?u64, null), p.due(idle_ns + 10 * ms, idle_ns + 11 * ms));
+    try std.testing.expectEqual(idle_ns + 10 * ms, p.at_ns);
+    p.setRate(240);
+    const period = p.gap_ns;
+    var tick = p.at_ns;
+    for (0..12) |i| {
+        tick += period;
+        const early_ns: u64 = if (i % 3 == 2) 400 * std.time.ns_per_us else 0;
+        try std.testing.expectEqual(@as(?u64, null), p.due(tick - early_ns, idle_ns + 11 * ms));
+    }
+    p.setRate(120);
+    p.at_ns = tick;
+    try std.testing.expectEqual(@as(?u64, p.gap_ns - period), p.due(tick + period, 0));
+    try std.testing.expectEqual(tick, p.at_ns);
+    try std.testing.expectEqual(@as(?u64, null), p.due(tick + 2 * period, 0));
 }

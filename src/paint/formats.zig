@@ -702,15 +702,16 @@ test "decodeGifFrames decodes multi-frame GIF89a with transparency and delays" {
     const gpa = std.testing.allocator;
     const gif = [_]u8{
         'G',  'I',  'F',  '8',  '9',  'a',
-        2,    0,    1,    0,    0x80, 0,    0,
-        255,  0,    0,    0,    255,  0,
-        0x21, 0xf9, 4,    0x00, 10,   0,    0,    0,
-        0x2c, 0,    0,    0,    0,    2,    0,    1,    0,    0,
-        2,    2,    0x44, 0x0a, 0,
-        0x21, 0xf9, 4,    0x01, 20,   0,    0,    0,
-        0x2c, 0,    0,    0,    0,    2,    0,    1,    0,    0,
-        2,    2,    0x44, 0x0a, 0,
-        0x3b,
+        2,    0,    1,    0,    0x80, 0,
+        0,    255,  0,    0,    0,    255,
+        0,    0x21, 0xf9, 4,    0x00, 10,
+        0,    0,    0,    0x2c, 0,    0,
+        0,    0,    2,    0,    1,    0,
+        0,    2,    2,    0x44, 0x0a, 0,
+        0x21, 0xf9, 4,    0x01, 20,   0,
+        0,    0,    0x2c, 0,    0,    0,
+        0,    2,    0,    1,    0,    0,
+        2,    2,    0x44, 0x0a, 0,    0x3b,
     };
     const frames = try decodeGifFrames(gpa, &gif);
     defer freeFrames(gpa, frames);
