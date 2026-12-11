@@ -62,6 +62,7 @@ extern fn ANativeWindow_getHeight(window: *NativeWindow) i32;
 extern fn ANativeWindow_acquire(window: *NativeWindow) void;
 extern fn ANativeWindow_release(window: *NativeWindow) void;
 extern fn ANativeActivity_finish(activity: *Activity) void;
+extern fn __android_log_write(priority: c_int, tag: [*:0]const u8, message: [*:0]const u8) c_int;
 extern fn ALooper_forThread() ?*Looper;
 extern fn AInputQueue_attachLooper(
     queue: *InputQueue,
@@ -103,6 +104,10 @@ const night_yes = 2;
 const wheel_step: f32 = 15;
 const ack_wait_ms = 1000;
 const note_limit = 256;
+const line_limit = 1000;
+const log_tag = "zui-kit";
+const log_info = 4;
+const log_warn = 5;
 
 const Key = struct {
     sym: u32,
@@ -155,6 +160,21 @@ const Shared = struct {
 };
 
 var shared: Shared = .{};
+
+const Stream = struct {
+    fd: linux.fd_t = -1,
+    priority: c_int,
+    len: usize = 0,
+    line: [line_limit + 1]u8 = undefined,
+};
+
+const Output = struct {
+    lock: std.atomic.Mutex = .unlocked,
+    started: bool = false,
+    streams: [2]Stream = .{ .{ .priority = log_info }, .{ .priority = log_warn } },
+};
+
+var output: Output = .{};
 
 fn hold() *Shared {
     while (!shared.lock.tryLock()) std.atomic.spinLoopHint();
@@ -962,16 +982,98 @@ fn setInt(env: Env, object: *anyopaque, class: *anyopaque, name: [*:0]const u8, 
     jni(env, 109, SetInt)(env, object, id, value);
 }
 
+fn routeOutput() void {
+    if (output.started) return;
+    var ends: [4]linux.fd_t = @splat(-1);
+    defer for (ends) |fd| {
+        if (fd >= 0) _ = linux.close(fd);
+    };
+    if (linux.errno(linux.pipe2(ends[0..2], .{ .CLOEXEC = true })) != .SUCCESS) return;
+    if (linux.errno(linux.pipe2(ends[2..4], .{ .CLOEXEC = true })) != .SUCCESS) return;
+    output.streams[0].fd = ends[0];
+    output.streams[1].fd = ends[2];
+    const thread = std.Thread.spawn(.{ .stack_size = 64 * 1024 }, pump, .{}) catch {
+        for (&output.streams) |*stream| stream.fd = -1;
+        return;
+    };
+    thread.detach();
+    for ([_]usize{ 1, 3 }, 1..) |end, target| {
+        _ = linux.dup3(ends[end], @intCast(target), 0);
+    }
+    ends[0] = -1;
+    ends[2] = -1;
+    output.started = true;
+}
+
+fn pump() void {
+    var next = drain(false);
+    while (next[0].fd >= 0 or next[1].fd >= 0) {
+        _ = linux.poll(&next, next.len, -1);
+        next = drain(false);
+    }
+}
+
+fn drain(cut: bool) [2]linux.pollfd {
+    while (!output.lock.tryLock()) std.atomic.spinLoopHint();
+    defer output.lock.unlock();
+    var next: [2]linux.pollfd = undefined;
+    for (&output.streams, &next) |*stream, *watch| {
+        while (stream.fd >= 0 and readable(stream.fd)) take(stream);
+        if (cut and stream.len > 0) emit(stream);
+        watch.* = .{ .fd = stream.fd, .events = linux.POLL.IN, .revents = 0 };
+    }
+    return next;
+}
+
+fn readable(fd: linux.fd_t) bool {
+    var probe = [1]linux.pollfd{.{ .fd = fd, .events = linux.POLL.IN, .revents = 0 }};
+    return linux.poll(&probe, 1, 0) == 1;
+}
+
+fn take(stream: *Stream) void {
+    var chunk: [512]u8 = undefined;
+    const got = linux.read(stream.fd, &chunk, chunk.len);
+    const failed = linux.errno(got);
+    if (failed == .INTR or failed == .AGAIN) return;
+    if (failed != .SUCCESS or got == 0) {
+        if (stream.len > 0) emit(stream);
+        _ = linux.close(stream.fd);
+        stream.fd = -1;
+        return;
+    }
+    for (chunk[0..got]) |byte| {
+        if (byte != '\n') {
+            stream.line[stream.len] = byte;
+            stream.len += 1;
+        }
+        if (byte == '\n' or stream.len == line_limit) emit(stream);
+    }
+}
+
+fn emit(stream: *Stream) void {
+    stream.line[stream.len] = 0;
+    _ = __android_log_write(stream.priority, log_tag, stream.line[0..stream.len :0].ptr);
+    stream.len = 0;
+}
+
 fn runMain() void {
-    const code = start();
+    routeOutput();
+    const result = start();
+    _ = drain(true);
+    var buffer: [128]u8 = undefined;
+    const ok = if (result) |code| code == 0 else |_| false;
+    const line = if (result) |code|
+        std.fmt.bufPrintSentinel(&buffer, "main returned {d}", .{code}, 0)
+    else |err|
+        std.fmt.bufPrintSentinel(&buffer, "main failed: {t}", .{err}, 0);
+    _ = __android_log_write(if (ok) log_info else log_warn, log_tag, (line catch "main ended").ptr);
     const s = hold();
     s.running = false;
     if (s.activity) |activity| ANativeActivity_finish(activity);
     unhold(s);
-    _ = code;
 }
 
-fn start() u8 {
+fn start() anyerror!u8 {
     const root = @import("root");
     const gpa = std.heap.c_allocator;
     const environ: std.process.Environ = .{ .block = .empty };
@@ -979,9 +1081,9 @@ fn start() u8 {
     defer threaded.deinit();
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
-    var environ_map = environ.createMap(gpa) catch return 1;
+    var environ_map = try environ.createMap(gpa);
     defer environ_map.deinit();
-    const preopens = std.process.Preopens.init(arena.allocator()) catch return 1;
+    const preopens = try std.process.Preopens.init(arena.allocator());
     return exitCode(root.main(.{
         .minimal = .{ .args = .{ .vector = &.{} }, .environ = environ },
         .arena = &arena,
@@ -992,11 +1094,11 @@ fn start() u8 {
     }));
 }
 
-fn exitCode(result: anytype) u8 {
+fn exitCode(result: anytype) anyerror!u8 {
     return switch (@typeInfo(@TypeOf(result))) {
         .int => result,
         .void => 0,
-        .error_union => if (result) |value| exitCode(value) else |_| 1,
+        .error_union => exitCode(try result),
         else => @compileError("main must return u8, void, or an error union of them"),
     };
 }
