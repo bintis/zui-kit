@@ -675,13 +675,21 @@ fn addIosChecks(b: *std.Build, optimize: std.builtin.OptimizeMode, kit: *std.Bui
         });
         const prefix = prefixOf(target);
         wireCheck(b, module, bundle, prefix);
-        const linked = b.graph.environ_map.get(b.fmt("{s}FREETYPE", .{prefix})) != null;
+        const env = &b.graph.environ_map;
+        const linked = env.get(b.fmt("{s}FREETYPE", .{prefix})) != null;
         const name = b.fmt("zui-kit-{s}", .{entry[0]});
+        const step = b.step(entry[0], b.fmt("Compile zui-kit for {s}", .{entry[1]}));
+        const libc_env = b.fmt("{s}LIBC", .{prefix});
+        const libc = env.get(libc_env) orelse {
+            const text = b.fmt("{s} needs {s}: the path of a libc file", .{ entry[0], libc_env });
+            step.dependOn(&b.addFail(text).step);
+            continue;
+        };
         const artifact = if (linked)
             b.addExecutable(.{ .name = name, .root_module = module })
         else
             b.addObject(.{ .name = name, .root_module = module });
-        const step = b.step(entry[0], b.fmt("Compile zui-kit for {s}", .{entry[1]}));
+        artifact.setLibCFile(.{ .cwd_relative = libc });
         step.dependOn(&artifact.step);
         if (!linked) continue;
         for (frameworks) |framework| module.linkFramework(framework, .{});

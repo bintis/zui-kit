@@ -122,5 +122,8 @@ pub const Window = switch (builtin.os.tag) {
     .windows => @import("windows.zig").Window,
     .macos => @import("macos.zig").Window,
     .ios => @import("uikit.zig").Window,
-    else => if (builtin.abi.isAndroid()) @import("android.zig").Window else @import("linux.zig").Window,
+    else => if (builtin.abi.isAndroid())
+        @import("android.zig").Window
+    else
+        @import("linux.zig").Window,
 };

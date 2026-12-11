@@ -3,8 +3,6 @@
 const std = @import("std");
 const loop = @import("loop");
 const tray = @import("tray.zig");
-const dialog = @import("dialog.zig");
-const window = @import("window.zig");
 
 const missing = "not supported on this platform";
 
@@ -34,7 +32,7 @@ pub const Dialog = struct {
 
     pub fn deinit(_: *Dialog) void {}
 
-    pub fn open(_: *Dialog, _: ?*window.Window, _: dialog.Request, cb: dialog.Callback) void {
+    pub fn open(_: *Dialog, _: anytype, _: anytype, cb: anytype) void {
         cb.done(cb.context, &.{});
     }
 };
