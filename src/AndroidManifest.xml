@@ -4,8 +4,8 @@
     android:versionCode="1"
     android:versionName="1">
     <uses-sdk android:minSdkVersion="30" android:targetSdkVersion="37" />
-    <application android:label="ZuiKitCheck" android:hasCode="false" android:extractNativeLibs="true">
-        <activity android:name="android.app.NativeActivity"
+    <application android:label="ZuiKitCheck" android:hasCode="true" android:extractNativeLibs="true">
+        <activity android:name="org.zui.kit.KitActivity"
             android:exported="true"
             android:windowSoftInputMode="adjustResize"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|keyboard|density|smallestScreenSize|uiMode">

@@ -1,0 +1,49 @@
+zui-kit Android check program with the KitActivity Java part (input method and keyboard frame).
+No Gradle. Run as user bintis. Rules: nice -n 19, at most 8 threads. Close Android windows when the check ends.
+Steps 2 and 3 (javac, d8) were tested on 2026-12-11. The other steps follow android-env/COMMANDS.txt and are not tested.
+
+# 0. Variables
+E=/home/bintis/Code/ryn-ios/android-env
+SDK=$E/tools/androidsdk/libexec/android-sdk
+BT=$SDK/build-tools/37.0.0
+JDK=$E/tools/jdk
+JAR=$SDK/platforms/android-37.0/android.jar
+ZIG=/nix/store/iml5knbr6gh5fy9bdcfcrv81480ip45z-zig-0.18.0-dev.1452+1261d08ff/bin/zig
+ADB=/usr/bin/adb
+K=/home/bintis/Code/ryn-ios/zui-kit
+O=$K/zig-out/android
+JAVA=$K/src/window/android/KitActivity.java
+
+# 1. Native library (arm64-v8a and x86_64). Output: $O/lib/<abi>/libzui-kit-check.so
+cd $K
+ZUI_ANDROID_LIBC=$E/probe/libc-aarch64-30.txt ZUI_ANDROID_X86_64_LIBC=$E/probe/libc-x86_64-30.txt nice -n 19 $ZIG build check-android check-android-x86_64 -j8
+
+# 2. Java class (javac against android.jar)
+rm -rf $O/classes $O/dex
+mkdir -p $O/classes $O/dex
+nice -n 19 $JDK/bin/javac --release 11 -Xlint:all -classpath $JAR -d $O/classes $JAVA
+
+# 3. Dex (d8 to classes.dex)
+JAVA_HOME=$JDK PATH=$JDK/bin:$PATH nice -n 19 $BT/d8 --release --min-api 30 --lib $JAR --output $O/dex $O/classes/org/zui/kit/*.class
+
+# 4. Package (the manifest names org.zui.kit.KitActivity and has hasCode true)
+rm -f $O/unaligned.apk $O/check.apk
+$BT/aapt2 link -o $O/unaligned.apk --manifest $K/src/AndroidManifest.xml -I $JAR
+(cd $O/dex && zip -q -0 $O/unaligned.apk classes.dex)
+(cd $O && zip -q -0 -r $O/unaligned.apk lib/arm64-v8a/libzui-kit-check.so lib/x86_64/libzui-kit-check.so)
+$BT/zipalign -f -P 16 4 $O/unaligned.apk $O/check.apk
+
+# 5. Sign (debug key: $E/debug.keystore, password android, alias androiddebugkey)
+JAVA_HOME=$JDK PATH=$JDK/bin:$PATH $BT/apksigner sign --ks $E/debug.keystore --ks-pass pass:android --key-pass pass:android $O/check.apk
+JAVA_HOME=$JDK PATH=$JDK/bin:$PATH $BT/apksigner verify $O/check.apk
+
+# 6. Install and launch (start the device first: android-env/COMMANDS.txt step 4)
+$ADB -s 10.177.0.2:5555 install -r $O/check.apk
+$ADB shell am start -n org.zui.kitcheck/org.zui.kit.KitActivity
+
+# 7. Log
+$ADB logcat -d -s ZuiKitCheck:I AndroidRuntime:E
+
+# 8. Stop
+$ADB shell am force-stop org.zui.kitcheck
+$ADB uninstall org.zui.kitcheck

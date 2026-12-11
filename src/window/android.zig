@@ -5,6 +5,7 @@ const builtin = @import("builtin");
 const loop = @import("loop");
 const api = @import("window.zig");
 const input = @import("android_input.zig");
+const ime = @import("android_ime.zig");
 
 const linux = std.os.linux;
 
@@ -61,8 +62,6 @@ extern fn ANativeWindow_getHeight(window: *NativeWindow) i32;
 extern fn ANativeWindow_acquire(window: *NativeWindow) void;
 extern fn ANativeWindow_release(window: *NativeWindow) void;
 extern fn ANativeActivity_finish(activity: *Activity) void;
-extern fn ANativeActivity_showSoftInput(activity: *Activity, flags: u32) void;
-extern fn ANativeActivity_hideSoftInput(activity: *Activity, flags: u32) void;
 extern fn ALooper_forThread() ?*Looper;
 extern fn AInputQueue_attachLooper(
     queue: *InputQueue,
@@ -136,6 +135,7 @@ const State = struct {
     resumed: bool = false,
     focused: bool = false,
     ack: bool = false,
+    ime: i32 = -1,
 };
 
 const Shared = struct {
@@ -151,6 +151,7 @@ const Shared = struct {
     len: usize = 0,
     contacts: input.Contacts = .{},
     buttons: i32 = 0,
+    field: ime.Field = .{},
 };
 
 var shared: Shared = .{};
@@ -225,6 +226,11 @@ pub const Window = struct {
     live: bool = true,
     sized: bool = false,
     wake: *loop.Waker = undefined,
+    ops: std.ArrayList(ime.Op) = .empty,
+    bytes: std.ArrayList(u8) = .empty,
+    flushing: bool = false,
+    vm: ?Vm = null,
+    env: ?Env = null,
 
     pub fn open(
         gpa: std.mem.Allocator,
@@ -277,6 +283,9 @@ pub const Window = struct {
         const ack = s.ack;
         unhold(s);
         signal(ack);
+        win.ops.deinit(std.heap.c_allocator);
+        win.bytes.deinit(std.heap.c_allocator);
+        if (win.vm) |vm| _ = invoke(vm, 5, Detach)(vm);
         win.gpa.destroy(win);
     }
 
@@ -342,16 +351,60 @@ pub const Window = struct {
     }
 
     pub fn setTextInput(win: *Window, state: ?api.TextInput) void {
-        const was = win.text_input != null;
         win.text_input = state;
-        if (was == (state != null)) return;
+        if (!win.flushing) win.publish();
+    }
+
+    fn publish(win: *Window) void {
         const s = hold();
+        const changed = s.field.publish(std.heap.c_allocator, win.text_input) catch false;
         const known = s.activity;
         unhold(s);
         const activity = known orelse return;
-        if (state != null) ANativeActivity_showSoftInput(activity, 1) else {
-            ANativeActivity_hideSoftInput(activity, 0);
+        if (changed) win.call(activity);
+    }
+
+    fn call(win: *Window, activity: *Activity) void {
+        const env = win.attach(activity) orelse return;
+        defer if (jni(env, 228, Check)(env) != 0) jni(env, 17, Clear)(env);
+        const class = jni(env, 31, Object)(env, activity.clazz) orelse return;
+        defer jni(env, 23, Drop)(env, class);
+        const method = jni(env, 33, Method)(env, class, "sync", "()V") orelse return;
+        jni(env, 63, CallVoid)(env, activity.clazz, method, &[_]Value{});
+    }
+
+    fn attach(win: *Window, activity: *Activity) ?Env {
+        if (win.env) |env| return env;
+        const vm: Vm = @ptrCast(@alignCast(activity.vm orelse return null));
+        var env: ?Env = null;
+        if (invoke(vm, 4, Attach)(vm, &env, null) != 0) return null;
+        win.vm = vm;
+        win.env = env;
+        return env;
+    }
+
+    fn flush(win: *Window) void {
+        const s = hold();
+        std.mem.swap(std.ArrayList(ime.Op), &s.field.ops, &win.ops);
+        std.mem.swap(std.ArrayList(u8), &s.field.bytes, &win.bytes);
+        unhold(s);
+        if (win.ops.items.len == 0) return;
+        win.flushing = true;
+        for (win.ops.items) |op| {
+            switch (op) {
+                .text => |r| win.emit(.{ .text = win.bytes.items[r[0]..r[1]] }),
+                .preedit => |r| win.emit(.{ .preedit = .{
+                    .text = win.bytes.items[r[0]..r[1]],
+                    .cursor = r[1] - r[0],
+                    .anchor = r[1] - r[0],
+                } }),
+                .delete => |around| win.emit(.{ .delete_text = around }),
+            }
         }
+        win.flushing = false;
+        win.ops.clearRetainingCapacity();
+        win.bytes.clearRetainingCapacity();
+        win.publish();
     }
 
     pub fn setCursor(win: *Window, shape: api.CursorShape) void {
@@ -393,6 +446,7 @@ pub const Window = struct {
             const note = pop() orelse break;
             win.deliver(note);
         }
+        if (win.live) win.flush();
         win.inside = false;
         if (!win.live) win.close();
     }
@@ -463,7 +517,8 @@ pub const Window = struct {
             win.emit(.{ .resize = win.size() });
         }
         if (win.text_input == null) win.bar = input.barOf(win.rect, win.pixels);
-        const next = input.place(win.rect, win.pixels, win.scale(), win.bar);
+        var next = input.place(win.rect, win.pixels, win.scale(), win.bar);
+        if (now.ime >= 0) next.keyboard = ime.keyboardFrame(win.pixels, now.ime, win.scale());
         if (!std.meta.eql(next.insets, win.placement.insets)) win.emit(.{ .insets = next.insets });
         if (!std.meta.eql(next.keyboard, win.placement.keyboard)) {
             win.emit(.{ .keyboard = next.keyboard });
@@ -783,6 +838,123 @@ fn unicodeOf(code: i32, meta: i32) u21 {
     return @intCast(point);
 }
 
+const Object = *const fn (Env, ?*anyopaque) callconv(.c) ?*anyopaque;
+const CallVoid = *const fn (Env, ?*anyopaque, ?*anyopaque, [*]const Value) callconv(.c) void;
+const Length = *const fn (Env, ?*anyopaque) callconv(.c) i32;
+const Region = *const fn (Env, ?*anyopaque, i32, i32, [*]u16) callconv(.c) void;
+const NewString = *const fn (Env, [*]const u16, i32) callconv(.c) ?*anyopaque;
+const SetObject = *const fn (Env, *anyopaque, *anyopaque, ?*anyopaque) callconv(.c) void;
+const SetInt = *const fn (Env, *anyopaque, *anyopaque, i32) callconv(.c) void;
+const Register = *const fn (Env, ?*anyopaque, [*]const Native, i32) callconv(.c) i32;
+const Native = extern struct {
+    name: [*:0]const u8,
+    signature: [*:0]const u8,
+    function: *const anyopaque,
+};
+const Vm = *const *const [8]?*const anyopaque;
+const Attach = *const fn (Vm, *?Env, ?*anyopaque) callconv(.c) c_int;
+const Detach = *const fn (Vm) callconv(.c) c_int;
+
+const natives = [_]Native{
+    .{ .name = "edit", .signature = "(ILjava/lang/String;II)V", .function = @ptrCast(&onEdit) },
+    .{ .name = "pull", .signature = "()V", .function = @ptrCast(&onPull) },
+    .{ .name = "keyboard", .signature = "(I)V", .function = @ptrCast(&onKeyboard) },
+};
+
+fn invoke(vm: Vm, comptime index: usize, comptime F: type) F {
+    return @ptrCast(@alignCast(vm.*[index].?));
+}
+
+fn register(activity: *Activity) void {
+    const env = activity.env orelse return;
+    defer if (jni(env, 228, Check)(env) != 0) jni(env, 17, Clear)(env);
+    const class = jni(env, 31, Object)(env, activity.clazz) orelse return;
+    defer jni(env, 23, Drop)(env, class);
+    _ = jni(env, 215, Register)(env, class, &natives, natives.len);
+}
+
+fn onEdit(
+    env: Env,
+    _: ?*anyopaque,
+    kind: i32,
+    text: ?*anyopaque,
+    a: i32,
+    b: i32,
+) callconv(.c) void {
+    const gpa = std.heap.c_allocator;
+    const around = [2]u32{ @intCast(@max(a, 0)), @intCast(@max(b, 0)) };
+    const action: ime.Edit = switch (kind) {
+        0 => .compose,
+        1 => .commit,
+        2 => .finish,
+        3 => .{ .delete = around },
+        else => .{ .region = around },
+    };
+    const length = if (text) |t| jni(env, 164, Length)(env, t) else 0;
+    const s = hold();
+    const field = &s.field;
+    field.incoming.resize(gpa, @intCast(@max(length, 0))) catch {
+        unhold(s);
+        return;
+    };
+    if (length > 0) jni(env, 220, Region)(env, text, 0, length, field.incoming.items.ptr);
+    field.apply(gpa, action) catch {};
+    unhold(s);
+    poke();
+}
+
+fn onPull(env: Env, this: ?*anyopaque) callconv(.c) void {
+    const object = this orelse return;
+    const class = jni(env, 31, Object)(env, object) orelse return;
+    defer jni(env, 23, Drop)(env, class);
+    const s = hold();
+    defer unhold(s);
+    const field = &s.field;
+    const parts = field.parts();
+    setText(env, object, class, "before", field, parts.before);
+    setText(env, object, class, "selected", field, parts.selected);
+    setText(env, object, class, "after", field, parts.after);
+    setUnits(env, object, class, "composing", field.composing.items);
+    setInt(env, object, class, "type", ime.inputType(field.kind));
+    setInt(env, object, class, "action", ime.imeAction(field.kind));
+    setInt(env, object, class, "shown", @intFromBool(field.active));
+}
+
+fn onKeyboard(_: Env, _: ?*anyopaque, bottom: i32) callconv(.c) void {
+    change("ime", bottom);
+}
+
+fn setText(
+    env: Env,
+    object: *anyopaque,
+    class: *anyopaque,
+    name: [*:0]const u8,
+    field: *ime.Field,
+    text: []const u8,
+) void {
+    field.view.clearRetainingCapacity();
+    std.unicode.utf8ToUtf16LeArrayList(std.heap.c_allocator, &field.view, text) catch return;
+    setUnits(env, object, class, name, field.view.items);
+}
+
+fn setUnits(
+    env: Env,
+    object: *anyopaque,
+    class: *anyopaque,
+    name: [*:0]const u8,
+    text: []const u16,
+) void {
+    const id = jni(env, 94, Method)(env, class, name, "Ljava/lang/String;") orelse return;
+    const string = jni(env, 163, NewString)(env, text.ptr, @intCast(text.len)) orelse return;
+    defer jni(env, 23, Drop)(env, string);
+    jni(env, 104, SetObject)(env, object, id, string);
+}
+
+fn setInt(env: Env, object: *anyopaque, class: *anyopaque, name: [*:0]const u8, value: i32) void {
+    const id = jni(env, 94, Method)(env, class, name, "I") orelse return;
+    jni(env, 109, SetInt)(env, object, id, value);
+}
+
 fn runMain() void {
     const code = start();
     const s = hold();
@@ -844,6 +1016,7 @@ fn onCreate(activity: *Activity, _: ?*anyopaque, _: usize) callconv(.c) void {
     const spawn = !s.running and s.wake != null and s.ack != null;
     if (spawn) s.running = true;
     unhold(s);
+    register(activity);
     readConfig(activity);
     if (!spawn) return;
     const thread = std.Thread.spawn(.{}, runMain, .{}) catch {
