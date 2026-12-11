@@ -61,8 +61,8 @@ fn remove(s: *State, id: u32) void {
     const k = for (s.held[0..s.count], 0..) |c, n| {
         if (c.id == id) break n;
     } else return;
-    std.mem.copyForwards(Contact, s.held[k .. s.count - 1], s.held[k + 1 .. s.count]);
     s.count -= 1;
+    s.held[k] = s.held[s.count];
 }
 
 fn first(s: *const State, id: u32) bool {

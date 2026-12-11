@@ -617,8 +617,7 @@ fn gauge(i: *Interact) void {
 
 fn report(i: *Interact, arena: Allocator, h: Hit, r: gesture.Report) void {
     var buf: [96]u8 = undefined;
-    const text = arena.dupe(u8, gesture.format(&buf, r)) catch return;
-    i.send(arena, h.s, h.n, .drag, .{ .text = text });
+    i.send(arena, h.s, h.n, .drag, .{ .text = gesture.format(&buf, r) });
 }
 
 fn follow(i: *Interact, arena: Allocator) bool {
