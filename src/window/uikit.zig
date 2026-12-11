@@ -243,6 +243,7 @@ pub const Window = struct {
     blur_asked: bool = false,
     blur_offered: bool = false,
     logical: [2]u32 = .{ 1, 1 },
+    screen: ?f32 = null,
     factor: f32 = 1,
     text_input: ?api.TextInput = null,
     current_appearance: api.Appearance = .{},
@@ -324,7 +325,12 @@ pub const Window = struct {
     }
 
     pub fn size(w: *const Window) api.Size {
-        return .{ .width = w.logical[0], .height = w.logical[1], .scale = w.factor };
+        return .{
+            .width = w.logical[0],
+            .height = w.logical[1],
+            .scale = w.factor,
+            .screen = w.screen,
+        };
     }
 
     pub fn surface(w: *Window) api.Surface {
@@ -488,6 +494,8 @@ pub const Window = struct {
         const bounds = objc.rect(w.view, "bounds");
         const screen = send(Id, classOf("UIScreen"), "mainScreen", .{});
         const factor = send(f64, screen, "scale", .{});
+        const sides = objc.rect(screen, "bounds").size;
+        w.screen = @floatCast(@min(sides.x, sides.y));
         const least: @Vector(2, f64) = @splat(1);
         const points: @Vector(2, f64) = .{ bounds.size.x, bounds.size.y };
         const whole: @Vector(2, u32) = @intFromFloat(@max(least, @round(points)));
