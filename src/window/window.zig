@@ -45,11 +45,12 @@ pub const Options = struct {
     min_height: u32 = 0,
     traffic_lights: TrafficLights = .{},
 };
+pub const DeviceKind = enum { desktop, tablet, phone };
 pub const Size = struct {
     width: u32,
     height: u32,
     scale: f32,
-    screen: ?f32 = null,
+    device: DeviceKind = .desktop,
     pub fn pixels(s: Size) Size {
         return .{
             .width = @intFromFloat(@round(@as(f32, @floatFromInt(s.width)) * s.scale)),

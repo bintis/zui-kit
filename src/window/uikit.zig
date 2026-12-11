@@ -246,7 +246,7 @@ pub const Window = struct {
     blur_asked: bool = false,
     blur_offered: bool = false,
     logical: [2]u32 = .{ 1, 1 },
-    screen: ?f32 = null,
+    device: api.DeviceKind = .desktop,
     factor: f32 = 1,
     text_input: ?api.TextInput = null,
     text_data: Id = null,
@@ -349,7 +349,7 @@ pub const Window = struct {
             .width = w.logical[0],
             .height = w.logical[1],
             .scale = w.factor,
-            .screen = w.screen,
+            .device = w.device,
         };
     }
 
@@ -530,7 +530,7 @@ pub const Window = struct {
             .resize => |next| {
                 w.logical = .{ next.width, next.height };
                 w.factor = next.scale;
-                w.screen = next.screen;
+                w.device = next.device;
                 if (!w.shown) return;
             },
             .insets => if (!w.shown) return,
@@ -585,8 +585,9 @@ pub const Window = struct {
         const bounds = objc.rect(w.view, "bounds");
         const screen = send(Id, classOf("UIScreen"), "mainScreen", .{});
         const factor = send(f64, screen, "scale", .{});
-        const sides = objc.rect(screen, "bounds").size;
-        const side: f32 = @floatCast(@min(sides.x, sides.y));
+        const device = send(Id, classOf("UIDevice"), "currentDevice", .{});
+        const idiom = send(isize, device, "userInterfaceIdiom", .{});
+        const kind: api.DeviceKind = switch (idiom) { 0 => .phone, 1 => .tablet, else => .desktop };
         const least: @Vector(2, f64) = @splat(1);
         const points: @Vector(2, f64) = .{ bounds.size.x, bounds.size.y };
         const whole: @Vector(2, u32) = @intFromFloat(@max(least, @round(points)));
@@ -595,7 +596,7 @@ pub const Window = struct {
         const pixels: Point = .{ .x = bounds.size.x * factor, .y = bounds.size.y * factor };
         send(void, w.layer, "setDrawableSize:", .{pixels});
         const scale: f32 = @floatCast(factor);
-        return .{ .width = whole[0], .height = whole[1], .scale = scale, .screen = side };
+        return .{ .width = whole[0], .height = whole[1], .scale = scale, .device = kind };
     }
 
     fn frameReady(w: *Window) void {

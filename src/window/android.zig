@@ -94,8 +94,8 @@ extern fn AConfiguration_new() ?*Configuration;
 extern fn AConfiguration_delete(config: *Configuration) void;
 extern fn AConfiguration_fromAssetManager(config: *Configuration, assets: ?*anyopaque) void;
 extern fn AConfiguration_getDensity(config: *Configuration) i32;
-extern fn AConfiguration_getSmallestScreenWidthDp(config: *Configuration) i32;
 extern fn AConfiguration_getUiModeNight(config: *Configuration) i32;
+extern fn __system_property_get(name: [*:0]const u8, value: [*]u8) c_int;
 
 const event_key = 1;
 const event_motion = 2;
@@ -138,7 +138,7 @@ const State = struct {
     serial: u32 = 0,
     rect: [4]i32 = @splat(0),
     density: i32 = input.base_density,
-    smallest: i32 = 0,
+    device: api.DeviceKind = .phone,
     night: bool = false,
     resumed: bool = false,
     focused: bool = false,
@@ -228,7 +228,7 @@ pub const Window = struct {
     serial: u32 = 0,
     pixels: [2]u32 = .{ 0, 0 },
     density: i32 = input.base_density,
-    smallest: i32 = 0,
+    device: api.DeviceKind = .phone,
     rect: [4]i32 = @splat(0),
     bar: i32 = 0,
     night: bool = false,
@@ -325,7 +325,7 @@ pub const Window = struct {
             .width = input.logical(win.pixels[0], factor),
             .height = input.logical(win.pixels[1], factor),
             .scale = factor,
-            .screen = input.screenSide(win.smallest, win.pixels, factor),
+            .device = win.device,
         };
     }
 
@@ -485,7 +485,7 @@ pub const Window = struct {
             win.native = fresh;
         }
         win.density = now.density;
-        win.smallest = now.smallest;
+        win.device = now.device;
         win.night = now.night;
         win.resumed = now.resumed;
         win.focused = now.focused;
@@ -502,8 +502,8 @@ pub const Window = struct {
         const now = win.size();
         const read = if (win.density <= 0) " (read gave 0, scale 1)" else "";
         const line = std.fmt.bufPrintSentinel(&buffer, "window: {d} px wide, density {d}{s}, " ++
-            "{d} logical units wide, smallest screen side {d}", .{
-            win.pixels[0], win.density, read, now.width, now.screen orelse 0,
+            "{d} logical units wide, device {s}", .{
+            win.pixels[0], win.density, read, now.width, @tagName(now.device),
         }, 0) catch return;
         _ = __android_log_write(log_info, log_tag, line.ptr);
     }
@@ -536,16 +536,16 @@ pub const Window = struct {
         if (!win.live) return;
         const old_pixels = win.pixels;
         const old_density = win.density;
-        const old_smallest = win.smallest;
+        const old_device = win.device;
         win.measure();
         win.density = now.density;
-        win.smallest = now.smallest;
+        win.device = now.device;
         win.rect = now.rect;
         win.resumed = now.resumed;
         if (renewed) win.emit(.{ .surface = win.surface() });
         const shown = win.resumed and win.native != null;
         win.enter(if (shown) .foreground else .background);
-        const moved = old_density != win.density or old_smallest != win.smallest or
+        const moved = old_density != win.density or old_device != win.device or
             !std.meta.eql(old_pixels, win.pixels);
         if ((moved or !win.sized) and win.native != null) {
             win.sized = true;
@@ -648,10 +648,11 @@ fn readConfig(activity: *Activity) void {
     AConfiguration_fromAssetManager(config, activity.asset_manager);
     const density = AConfiguration_getDensity(config);
     const night = AConfiguration_getUiModeNight(config) == night_yes;
-    const smallest = AConfiguration_getSmallestScreenWidthDp(config);
+    var traits: [92]u8 = @splat(0);
+    const length = __system_property_get("ro.build.characteristics", &traits);
     const s = hold();
     s.state.density = density;
-    s.state.smallest = smallest;
+    s.state.device = input.deviceOf(traits[0..@intCast(@max(length, 0))]);
     s.state.night = night;
     const waker = s.wake;
     unhold(s);

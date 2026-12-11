@@ -55,9 +55,10 @@ pub fn logical(pixels: u32, scale: f32) u32 {
     return @intFromFloat(@round(@as(f32, @floatFromInt(pixels)) / scale));
 }
 
-pub fn screenSide(smallest: i32, pixels: [2]u32, scale: f32) f32 {
-    if (smallest > 0) return @floatFromInt(smallest);
-    return @floatFromInt(logical(@min(pixels[0], pixels[1]), scale));
+pub fn deviceOf(characteristics: []const u8) api.DeviceKind {
+    var traits = std.mem.splitScalar(u8, characteristics, ',');
+    while (traits.next()) |trait| if (std.mem.eql(u8, trait, "tablet")) return .tablet;
+    return .phone;
 }
 
 pub const Placement = struct { insets: [4]f32 = @splat(0), keyboard: units.Rect = .{} };
@@ -159,10 +160,12 @@ test "density converts to a scale against 160 dpi" {
     try std.testing.expectEqual(@as(u32, 393), logical(1080, 2.75));
 }
 
-test "the smallest screen width comes from the configuration, else from the window" {
-    try std.testing.expectEqual(@as(f32, 744), screenSide(744, .{ 2400, 1080 }, 2));
-    try std.testing.expectEqual(@as(f32, 412), screenSide(0, .{ 1830, 824 }, 2));
-    try std.testing.expectEqual(@as(f32, 824), screenSide(0, .{ 824, 1830 }, 1));
+test "the device characteristics give the device kind, without a tablet trait it is a phone" {
+    try std.testing.expectEqual(api.DeviceKind.tablet, deviceOf("tablet"));
+    try std.testing.expectEqual(api.DeviceKind.tablet, deviceOf("nosdcard,tablet"));
+    try std.testing.expectEqual(api.DeviceKind.phone, deviceOf("default"));
+    try std.testing.expectEqual(api.DeviceKind.phone, deviceOf("emulator,tablets"));
+    try std.testing.expectEqual(api.DeviceKind.phone, deviceOf(""));
 }
 
 test "content rect becomes logical insets and a keyboard rect" {
