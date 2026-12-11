@@ -12,6 +12,7 @@ const layout = @import("../layout/layout.zig");
 const units = @import("../units.zig");
 const dmg = @import("damage.zig");
 const loop = @import("loop");
+const gesture = @import("values").gesture;
 const glass = @import("../features.zig").active.glass;
 const stage = if (glass) @import("../glass/stage.zig") else struct {};
 const lens = if (glass) @import("../glass/lens.zig") else struct {};
@@ -34,6 +35,14 @@ pub const Drag = struct {
     to: u32 = 0,
     wet: bool = false,
     hold: ?loop.Timer = null,
+    gesture: ?root.Ref = null,
+    swiping: ?gesture.Axis = null,
+    from: [2]f32 = .{ 0, 0 },
+    paced_at: [2]f32 = .{ 0, 0 },
+    paced_ms: u64 = 0,
+    speed: [2]f32 = .{ 0, 0 },
+    tapped_at: [2]f32 = .{ 0, 0 },
+    tapped_ms: u64 = 0,
 };
 const edge_zone = [2]f32{ -1, 8 };
 const move_slop: f32 = 4;
@@ -313,6 +322,7 @@ pub fn press(i: *Interact, arena: Allocator, p: window.Pointer) void {
     const dbl = i.clicked_ms != 0 and now - i.clicked_ms < 400 and !far(i.point, i.clicked_at, 6);
     i.clicked_ms = if (dbl) 0 else now;
     i.clicked_at = i.point;
+    grip(i, h);
     i.used = grabBar(i, h);
     if (i.used) return;
     if (heading(i, h, i.point)) |found| {
@@ -464,6 +474,7 @@ pub fn release(i: *Interact, arena: Allocator, p: window.Pointer) void {
     i.point = .{ p.x, p.y };
     i.down = false;
     ted.release(i);
+    settle(i, arena);
     const was_drag = i.drag.active;
     i.drag.axis = null;
     if (i.drag.local) if (i.findRef(i.press)) |h| {
@@ -540,7 +551,9 @@ pub fn release(i: *Interact, arena: Allocator, p: window.Pointer) void {
     i.send(arena, at.s, at.n, .drag, .{ .text = said catch return });
 }
 
-pub fn cancel(i: *Interact) void {
+pub fn cancel(i: *Interact, arena: Allocator) void {
+    if (i.drag.swiping != null) if (i.findRef(i.drag.gesture)) |h| report(i, arena, h, .cancel);
+    i.assign(&i.drag.gesture, 0, null);
     if (comptime glass) _ = letGo(i);
     i.down = false;
     ted.release(i);
@@ -550,6 +563,104 @@ pub fn cancel(i: *Interact) void {
     i.assign(&i.drag.drop, 0, null);
     const hold = i.drag.hold;
     i.drag = .{ .hold = hold };
+}
+
+fn isSwipe(n: *const root.Node) bool {
+    return switch (n.widget) {
+        .gesture => |g| g.swipe != null,
+        else => false,
+    };
+}
+
+fn swipeOf(i: *const Interact, h: Hit) gesture.Swipe {
+    return i.scenes[h.s].list[h.n].widget.gesture.swipe.?;
+}
+
+fn grip(i: *Interact, h: Hit) void {
+    const sc = i.scenes[h.s];
+    const found = ancestor(i, h, isSwipe);
+    i.assign(&i.drag.gesture, sc.id, if (found) |g| sc.list[g.n].id else null);
+    i.drag.swiping = null;
+    i.drag.from = i.point;
+    i.drag.paced_at = i.point;
+    i.drag.paced_ms = nowMs();
+    i.drag.speed = .{ 0, 0 };
+}
+
+fn taker(i: *const Interact, from: Hit, axis: gesture.Axis) ?Hit {
+    var h = from;
+    while (ancestor(i, h, isSwipe)) |found| {
+        if (gesture.takes(swipeOf(i, found), axis, i.drag.from)) return found;
+        const parent = i.scenes[found.s].list[found.n].parent;
+        if (parent == types.none) return null;
+        h = .{ .s = found.s, .n = parent };
+    }
+    return null;
+}
+
+fn pace(i: *Interact) void {
+    const d = &i.drag;
+    const now = nowMs();
+    const gap = now -| d.paced_ms;
+    if (gap == 0) return;
+    const span: f32 = @floatFromInt(gap);
+    for (&d.speed, d.paced_at, i.point) |*v, a, b| v.* = ((b - a) / span + v.*) / 2;
+    d.paced_at = i.point;
+    d.paced_ms = now;
+}
+
+fn report(i: *Interact, arena: Allocator, h: Hit, r: gesture.Report) void {
+    var buf: [96]u8 = undefined;
+    const text = arena.dupe(u8, gesture.format(&buf, r)) catch return;
+    i.send(arena, h.s, h.n, .drag, .{ .text = text });
+}
+
+fn follow(i: *Interact, arena: Allocator) bool {
+    const from = i.findRef(i.drag.gesture) orelse return false;
+    const shift: [2]f32 = .{ i.point[0] - i.drag.from[0], i.point[1] - i.drag.from[1] };
+    pace(i);
+    const h = if (i.drag.swiping != null) from else blk: {
+        const axis = gesture.lock(shift) orelse return false;
+        const t = taker(i, from, axis) orelse {
+            i.assign(&i.drag.gesture, 0, null);
+            return false;
+        };
+        const sc = i.scenes[t.s];
+        i.assign(&i.drag.gesture, sc.id, sc.list[t.n].id);
+        i.drag.swiping = axis;
+        i.touchRef(i.press);
+        i.assign(&i.press, 0, null);
+        report(i, arena, t, .start);
+        break :blk t;
+    };
+    report(i, arena, h, .{ .move = shift });
+    return true;
+}
+
+fn settle(i: *Interact, arena: Allocator) void {
+    const h = i.findRef(i.drag.gesture) orelse return;
+    defer i.assign(&i.drag.gesture, 0, null);
+    const spec = swipeOf(i, h);
+    const axis = i.drag.swiping orelse return tapped(i, arena, h, spec.double_ms);
+    i.drag.swiping = null;
+    const shift: [2]f32 = .{ i.point[0] - i.drag.from[0], i.point[1] - i.drag.from[1] };
+    const still = nowMs() -| i.drag.paced_ms > gesture.sample_ms;
+    const speed: [2]f32 = if (still) .{ 0, 0 } else i.drag.speed;
+    report(i, arena, h, .{ .end = .{ .shift = shift, .speed = speed } });
+    if (spec.distance == 0) return;
+    if (gesture.direction(shift, axis, spec.distance)) |d| report(i, arena, h, .{ .swipe = d });
+}
+
+fn tapped(i: *Interact, arena: Allocator, h: Hit, window_ms: u32) void {
+    if (window_ms == 0) return;
+    const now = nowMs();
+    const near = i.drag.tapped_ms != 0 and !far(i.point, i.drag.tapped_at, 6);
+    if (gesture.double(if (near) now - i.drag.tapped_ms else null, window_ms)) {
+        i.drag.tapped_ms = 0;
+        return report(i, arena, h, .double);
+    }
+    i.drag.tapped_ms = now;
+    i.drag.tapped_at = i.point;
 }
 
 fn dragMove(i: *Interact, arena: Allocator) void {
@@ -613,6 +724,7 @@ pub fn motion(i: *Interact, arena: Allocator, p: window.Pointer) void {
         if (enters and sc.handler != null) i.send(arena, h.s, t.?.n, .hover, .{});
         return;
     }
+    if (follow(i, arena)) return;
     if (i.drag.head != null) return columnMove(i);
     if (i.drag.axis != null) {
         if (i.findRef(i.press)) |h| barAt(i, h, false);

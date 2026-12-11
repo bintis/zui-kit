@@ -198,6 +198,15 @@ pub fn padEdges(s: *const types.Style) [4]f32 {
     return s.padding_edges orelse .{ s.padding[1], s.padding[0], s.padding[1], s.padding[0] };
 }
 
+fn padded(l: *const Layout, s: *const types.Style) [4]f32 {
+    var pad = padEdges(s);
+    const on = [4]bool{ s.safe_area.top, s.safe_area.right, s.safe_area.bottom, s.safe_area.left };
+    for (&pad, on, l.safeInsets()) |*p, edge, by| {
+        if (edge) p.* += by;
+    }
+    return pad;
+}
+
 pub fn absolute(s: *const types.Style) bool {
     const thumb = if (s.paint) |pt| pt.thumb else false;
     return s.position != null or s.inset != null or thumb;
@@ -378,7 +387,7 @@ pub const Ctx = struct {
         const n = &c.all[i];
         const s = n.style;
         if (n.widget == .popup) return .{ s.width orelse 0, s.height orelse 0 };
-        const pad = padEdges(s);
+        const pad = padded(c.l, s);
         const px = pad[1] + pad[3];
         const py = pad[0] + pad[2];
         const within = c.sc.focus >= i and c.sc.focus < n.end;
@@ -805,7 +814,7 @@ pub const Ctx = struct {
                 h = @max(ks.min_height, @min(ks.min_height + share, cap));
             }
             if (wrap and c.kids(kid).len > 0 and w != c.dims(kid, cw, ch)[0]) {
-                const kpad = padEdges(ks);
+                const kpad = padded(c.l, ks);
                 const inner = c.flow(kid, @max(0, w - kpad[1] - kpad[3]), 0);
                 h = @max(ks.min_height, inner.extent + kpad[0] + kpad[2]);
             }
@@ -869,7 +878,7 @@ pub const Ctx = struct {
                 if (anchored or (tid != null and std.mem.eql(u8, d.id, tid.?))) break true;
             } else false;
             if (!found) continue;
-            const kpad = padEdges(ks);
+            const kpad = padded(c.l, ks);
             const kw = @max(0, fr.w - kpad[1] - kpad[3]);
             const kh = @max(0, fr.h - kpad[0] - kpad[2]);
             const sub = c.flow(kid, kw, kh);
@@ -1223,7 +1232,7 @@ pub const Ctx = struct {
         };
         if (s.motion != null and !c.boxes[i].shown) c.entry(i).motion.sent = .{};
         if (c.kids(i).len == 0 and n.widget != .window_list) return;
-        const pad = padEdges(s);
+        const pad = padded(c.l, s);
         const px = pad[1] + pad[3];
         const py = pad[0] + pad[2];
         const cw = @max(0, target.w - px);
@@ -1312,6 +1321,12 @@ pub const Layout = struct {
     table: tokens.MotionTable = .standard,
     pointed: Pointed = .{},
     scratch: std.heap.ArenaAllocator = .init(std.heap.page_allocator),
+
+    pub fn safeInsets(l: *const Layout) [4]f32 {
+        var out = l.insets;
+        if (l.keyboard.h > 0) out[2] = @max(out[2], l.screen.y + l.screen.h - l.keyboard.y);
+        return out;
+    }
 
     pub fn open(gpa: Allocator, texts: *text.Text) Error!*Layout {
         const l = try gpa.create(Layout);

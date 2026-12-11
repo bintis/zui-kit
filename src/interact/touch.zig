@@ -10,11 +10,11 @@ const layout = @import("../layout/layout.zig");
 const motion = @import("../layout/motion.zig");
 const root = @import("interact.zig");
 const ptr = @import("pointer.zig");
+const gesture = @import("values").gesture;
 
 const Interact = root.Interact;
 const Hit = root.Hit;
 
-pub const slop: f32 = 8;
 pub const hold_ms: u64 = 480;
 pub const most = 10;
 const still_ns: u64 = 100 * std.time.ns_per_ms;
@@ -46,7 +46,7 @@ pub fn event(i: *Interact, arena: Allocator, t: window.Touch, now_ns: u64) bool 
         .down => down(i, arena, t.id, at, now_ns),
         .move => move(i, arena, t.id, at, now_ns),
         .up => up(i, arena, t.id, now_ns),
-        .cancel => cancel(i),
+        .cancel => cancel(i, arena),
     };
 }
 
@@ -82,7 +82,7 @@ fn down(i: *Interact, arena: Allocator, id: u32, at: [2]f32, now_ns: u64) bool {
         disarm(i);
         switch (s.mode) {
             .tap, .drag => {
-                ptr.cancel(i);
+                ptr.cancel(i, arena);
                 s.mode = .spent;
             },
             .caught => s.mode = .spent,
@@ -123,9 +123,9 @@ fn move(i: *Interact, arena: Allocator, id: u32, at: [2]f32, now_ns: u64) bool {
 fn claim(i: *Interact, arena: Allocator, c: Contact, now_ns: u64) bool {
     const s = &i.touch;
     const d: [2]f32 = .{ c.at[0] - c.start[0], c.at[1] - c.start[1] };
-    if (@abs(d[0]) <= slop and @abs(d[1]) <= slop) return false;
+    const axis = gesture.lock(d) orelse return false;
     disarm(i);
-    s.axis = if (@abs(d[0]) > @abs(d[1])) 0 else 1;
+    s.axis = @intFromEnum(axis);
     const h = scroller(i, c.start, s.axis) orelse {
         if (s.mode == .caught) {
             s.mode = .spent;
@@ -135,7 +135,7 @@ fn claim(i: *Interact, arena: Allocator, c: Contact, now_ns: u64) bool {
         ptr.motion(i, arena, pointer(c.at, 1));
         return false;
     };
-    if (s.mode == .tap) ptr.cancel(i);
+    if (s.mode == .tap) ptr.cancel(i, arena);
     s.mode = .scroll;
     const sc = i.scenes[h.s];
     i.assign(&s.from, sc.id, sc.list[h.n].id);
@@ -187,11 +187,11 @@ fn fling(i: *Interact, now_ns: u64) bool {
     return ptr.scrollFrom(i, h, delta, .{ 0, 0 });
 }
 
-fn cancel(i: *Interact) bool {
+fn cancel(i: *Interact, arena: Allocator) bool {
     const s = &i.touch;
     disarm(i);
     switch (s.mode) {
-        .tap, .drag => ptr.cancel(i),
+        .tap, .drag => ptr.cancel(i, arena),
         .idle, .caught, .scroll, .spent => {},
     }
     i.assign(&s.from, 0, null);
@@ -249,12 +249,12 @@ fn hold(i: *Interact) void {
     const s = &i.touch;
     if (s.mode != .tap) return;
     const c = slot(s, s.primary orelse return) orelse return;
-    ptr.cancel(i);
+    var state = std.heap.ArenaAllocator.init(i.gpa);
+    defer state.deinit();
+    ptr.cancel(i, state.allocator());
     s.mode = .spent;
     i.input_ns = units.clock(.MONOTONIC);
     i.win.draw_now = true;
-    var state = std.heap.ArenaAllocator.init(i.gpa);
-    defer state.deinit();
     ptr.press(i, state.allocator(), pointer(c.at, 3));
 }
 

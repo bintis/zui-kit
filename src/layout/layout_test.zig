@@ -805,6 +805,32 @@ test "padding_edges overrides symmetric padding with top, right, bottom, left of
     try std.testing.expectEqual([4]f32{ 4, 8, 4, 8 }, layout.padEdges(&sym));
 }
 
+test "a safe area pads only the selected edges by the root insets and the keyboard" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var l: Layout = .{ .gpa = std.testing.allocator, .texts = undefined };
+    defer dropScenes(&l);
+    l.screen = .{ .w = 400, .h = 500 };
+    l.insets = .{ 40, 12, 30, 16 };
+    const shell: types.Style = .{
+        .width = 400,
+        .height = 500,
+        .safe_area = .{ .top = true, .left = true },
+    };
+    const child: types.Style = .{ .full_width = true, .height = 25 };
+    var all = [_]Node{
+        fixtures.node("root", .container, &shell),
+        fixtures.node("a", .container, &child),
+    };
+    adopt(&all);
+    const boxes = arranged(&l, arena.allocator(), &all);
+    try fixtures.expectRect(.{ .x = 16, .y = 40, .w = 384, .h = 25 }, boxes[1].rect);
+    try fixtures.expectRect(.{ .x = 0, .y = 0, .w = 400, .h = 500 }, boxes[0].rect);
+    try std.testing.expectEqual([4]f32{ 40, 12, 30, 16 }, l.safeInsets());
+    l.keyboard = .{ .x = 0, .y = 300, .w = 400, .h = 200 };
+    try std.testing.expectEqual([4]f32{ 40, 12, 200, 16 }, l.safeInsets());
+}
+
 test "min_width is enforced in measurement and flex row grow distribution" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();

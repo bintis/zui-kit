@@ -42,13 +42,14 @@ const fade: types.Motion = .{
     },
 };
 pub const Tip = enum { hint, lens, fading };
-pub const Float = enum { dialog, toast };
+pub const Float = enum { dialog, toast, sheet };
 
 pub fn presence(float: Float, table: tokens.MotionTable, leaving: bool) types.Motion {
     const wet = table == .liquid;
     const ends: [2]f32 = switch (float) {
         .dialog => if (wet) .{ 0.92, 0.97 } else .{ 0.96, 0.96 },
         .toast => if (wet) .{ 0.8, 1.03 } else .{ 1, 1 },
+        .sheet => .{ 1, 1 },
     };
     const rise: f32 = if (float == .toast and !wet) tokens.space.s2 else 0;
     const out = tokens.pace(table, .fade_out);

@@ -8,6 +8,7 @@ pub const format = @import("format.zig");
 pub const splitter = @import("splitter.zig");
 pub const table = @import("table.zig");
 pub const crossfade = @import("crossfade.zig");
+pub const gesture = @import("gesture.zig");
 
 pub const State = bitpack struct(u8) {
     hovered: bool = false,
@@ -48,6 +49,13 @@ pub const ColorStop = struct { color: [4]f32, position: f32 };
 pub const Gradient = union(enum(u16)) {
     linear: struct { angle_degrees: f32, stops: []const ColorStop },
     radial: struct { center: [2]f32, radius: [2]f32, stops: []const ColorStop },
+};
+
+pub const SafeArea = struct {
+    top: bool = false,
+    right: bool = false,
+    bottom: bool = false,
+    left: bool = false,
 };
 
 pub const Shadow = struct {
@@ -236,4 +244,5 @@ test "rgba unpacks RGBA words and named_keys maps Space" {
     std.testing.refAllDecls(splitter);
     std.testing.refAllDecls(table);
     std.testing.refAllDecls(crossfade);
+    std.testing.refAllDecls(gesture);
 }

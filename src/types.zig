@@ -60,6 +60,7 @@ pub const LocalSuggestionSource = values.LocalSuggestionSource;
 pub const ColorStop = values.ColorStop;
 pub const Gradient = values.Gradient;
 pub const Shadow = values.Shadow;
+pub const SafeArea = values.SafeArea;
 pub const Transition = values.Transition;
 pub const Entrance = values.Entrance;
 pub const Hover = values.Hover;
@@ -160,6 +161,7 @@ pub const Style = struct {
     gap: f32 = 0,
     padding: [2]f32 = @splat(0),
     padding_edges: ?[4]f32 = null,
+    safe_area: SafeArea = .{},
     min_width: f32 = 0,
     min_height: f32 = 0,
     shrink: f32 = 1,
@@ -188,7 +190,12 @@ pub const Widget = union(enum(u16)) {
     window_list: WindowList,
     window_surface: struct { show_host_controls: bool = false, close: bool = false },
     surface: []const u8,
-    gesture: struct { pointer: bool = false, wheel: bool = false, keyboard: bool = false },
+    gesture: struct {
+        pointer: bool = false,
+        wheel: bool = false,
+        keyboard: bool = false,
+        swipe: ?values.gesture.Swipe = null,
+    },
     text: []const u8,
     button: []const u8,
     item: []const u8,
