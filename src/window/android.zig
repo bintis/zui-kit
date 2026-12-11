@@ -1066,7 +1066,8 @@ fn runMain() void {
         std.fmt.bufPrintSentinel(&buffer, "main returned {d}", .{code}, 0)
     else |err|
         std.fmt.bufPrintSentinel(&buffer, "main failed: {t}", .{err}, 0);
-    _ = __android_log_write(if (ok) log_info else log_warn, log_tag, (line catch "main ended").ptr);
+    const text: [:0]const u8 = line catch "main ended";
+    _ = __android_log_write(if (ok) log_info else log_warn, log_tag, text.ptr);
     const s = hold();
     s.running = false;
     if (s.activity) |activity| ANativeActivity_finish(activity);
