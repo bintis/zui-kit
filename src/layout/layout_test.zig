@@ -882,6 +882,31 @@ test "a row stacks when the min_width of a growing child and the fixed children 
     try fixtures.expectRect(.{ .x = 250, .y = 0, .w = 150, .h = 20 }, fit[2].rect);
 }
 
+test "a row too narrow for a clipped title and a clipped count cuts the count first" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var l: Layout = .{ .gpa = std.testing.allocator, .texts = undefined };
+    defer dropScenes(&l);
+    const styles = [_]types.Style{
+        .{ .row = true, .width = 300, .height = 20 },
+        .{ .clip = true },
+        .{ .width = 200, .height = 20 },
+        .{ .clip = true },
+        .{ .width = 150, .height = 20 },
+    };
+    var all: [styles.len]Node = undefined;
+    const up = [_]u32{ types.none, 0, 1, 0, 3 };
+    const ends = [_]u32{ 5, 3, 3, 5, 5 };
+    for (&all, &styles, up, ends) |*one, *look, p, e| {
+        one.* = fixtures.node("", .container, look);
+        one.parent = p;
+        one.end = e;
+    }
+    const boxes = arranged(&l, arena.allocator(), &all);
+    try fixtures.expectRect(.{ .x = 0, .y = 0, .w = 200, .h = 20 }, boxes[1].rect);
+    try fixtures.expectRect(.{ .x = 200, .y = 0, .w = 100, .h = 20 }, boxes[3].rect);
+}
+
 test "shrink zero preserves width and positive shrink scales overflow proportionally" {
     if (!@import("../features.zig").active.flex_shrink) return;
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);

@@ -759,15 +759,15 @@ pub const Ctx = struct {
             for (spots[0..count]) |at| total_w += frames[at].w;
             var over = total_w - cw;
             if (over > 0.001) {
-                for (spots[0..count]) |at| {
+                for (0..count) |back| {
+                    const at = spots[count - 1 - back];
                     if (!(over > 0.001)) break;
                     const ks = c.all[k[at]].style;
                     const cuttable = ks.clip or (c.all[k[at]].widget == .text and !ks.text_wrap);
                     const clipped = cuttable and weights[at] == 0 and ks.width == null;
                     if (!clipped or (features.active.flex_shrink and !(ks.shrink > 0))) continue;
                     const min_w: f32 = if (features.active.flex_shrink) ks.min_width else 0;
-                    const room = @max(0, frames[at].w - min_w);
-                    const cut = std.math.clamp(over, 0, room);
+                    const cut = std.math.clamp(over, 0, @max(0, frames[at].w - min_w));
                     frames[at].w -= cut;
                     over -= cut;
                 }
