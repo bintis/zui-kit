@@ -13,6 +13,7 @@ const presets = @import("presets.zig");
 const liquid = @import("values").liquid;
 
 const Allocator = std.mem.Allocator;
+const log = std.log.scoped(.glass);
 const Painter = paint.Painter;
 const Rect = units.Rect;
 const Color = units.Color;
@@ -72,7 +73,10 @@ fn Table(comptime V: type) type {
         map: std.HashMapUnmanaged(u64, V, units.Hashed, 80) = .empty,
 
         fn take(t: *@This(), gpa: Allocator, key: u64) ?*V {
-            const found = t.map.getOrPut(gpa, key) catch return null;
+            const found = t.map.getOrPut(gpa, key) catch |err| {
+                log.warn("a glass state is not kept: {t}", .{err});
+                return null;
+            };
             if (!found.found_existing) found.value_ptr.* = .{};
             found.value_ptr.seen = true;
             return found.value_ptr;

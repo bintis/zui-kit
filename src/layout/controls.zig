@@ -663,7 +663,7 @@ test "flat looks draw each control with no effect and with the 200 ms curves of 
     var heap: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer heap.deinit();
     const a = heap.allocator();
-    const canvas = try fixtures.canvas(a);
+    const canvas = try fixtures.canvas(a, .{ .width = 1, .height = 1, .scale = 1 });
     var painter: Painter = .{
         .gpa = a,
         .canvas = canvas,
@@ -672,20 +672,13 @@ test "flat looks draw each control with no effect and with the 200 ms curves of 
         .trace = false,
         .depth = 1,
     };
-    var texts: text.Text = .{
-        .gpa = a,
-        .fonts = try .init(a),
-        .atlas = .{ .gpa = a, .painter = &painter, .fonts = undefined },
-        .scratch = .init(a),
-        .buffer = undefined,
-        .painter = &painter,
-    };
-    defer texts.fonts.deinit();
+    const texts = try text.Text.open(a, &painter);
+    defer texts.close();
     const states = [_]State{ .{}, .{ .hovered = true }, .{ .hovered = true, .pressed = true } };
     for ([_]tokens.Look{ tokens.look.dark, tokens.look.light }) |look| for (states) |state| {
         painter.look = look;
         painter.layers[0].clearRetainingCapacity();
-        for (0..list.len) |at| draw(&painter, &texts, 1, &list, &boxes, at, state, null);
+        for (0..list.len) |at| draw(&painter, texts, 1, &list, &boxes, at, state, null);
         const span: f32 = if (state.pressed) 0 else 200;
         var count: usize = 0;
         for (painter.layers[0].items) |op| switch (op) {
@@ -714,7 +707,7 @@ test "flat looks draw each control with no effect and with the 200 ms curves of 
     };
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
-    const l = try layout.Layout.open(std.testing.allocator, &texts);
+    const l = try layout.Layout.open(std.testing.allocator, texts);
     defer l.close();
     l.screen = .{ .w = 400, .h = 300 };
     const room: types.Style = .{ .width = 100, .height = 40 };

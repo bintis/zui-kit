@@ -518,30 +518,16 @@ test "a small picture shows until the large one arrives, and the change damages 
             return std.mem.endsWith(u8, url, ".128");
         }
     };
-    const Target = @typeInfo(@FieldType(zui.Canvas, "target")).pointer.child;
-    var atlas: @typeInfo(@FieldType(zui.Canvas, "atlas")).pointer.child = .{
-        .gpa = gpa,
-        .device = undefined,
-        .textures = try .init(gpa),
-    };
-    defer atlas.textures.deinit();
+    var heap: std.heap.ArenaAllocator = .init(gpa);
+    defer heap.deinit();
+    const a = heap.allocator();
+    const canvas = try fixtures.canvas(a, .{ .width = 1000, .height = 600, .scale = 1 });
+    const atlas = canvas.atlas;
+    const target = canvas.target;
     const pictures = &atlas.textures.pictures;
-    var target: Target = .{ .device = undefined, .width = 1000, .height = 600, .whole = false };
-    var canvas: zui.Canvas = .{
-        .gpa = gpa,
-        .target = &target,
-        .pipelines = undefined,
-        .size = .{ .width = 1000, .height = 600, .scale = 1 },
-        .atlas = &atlas,
-    };
-    for (&canvas.scenes, 0..) |*s, at| {
-        s.* = zui.Scene.init(gpa, &atlas.textures, @intCast(at));
-        s.home = &canvas;
-    }
-    defer for (&canvas.scenes) |*s| s.deinit();
     var painter: @import("../paint/paint.zig").Painter = .{
         .gpa = gpa,
-        .canvas = &canvas,
+        .canvas = canvas,
         .scene = canvas.scene(0),
         .arena = .init(gpa),
         .trace = false,
@@ -1193,30 +1179,14 @@ test "blurred or backdrop_blur uses a layer; tone-only uses a plain group" {
 }
 
 test "a leaf picture fades in its own draw; a container, a border or a scale keeps the layer" {
-    const zui = @import("zui");
     const gpa = std.testing.allocator;
-    var atlas: @typeInfo(@FieldType(zui.Canvas, "atlas")).pointer.child = .{
-        .gpa = gpa,
-        .device = undefined,
-        .textures = try .init(gpa),
-    };
-    defer atlas.textures.deinit();
-    var target: @typeInfo(@FieldType(zui.Canvas, "target")).pointer.child = .{
-        .device = undefined,
-        .width = 1000,
-        .height = 600,
-        .whole = false,
-    };
-    var canvas: zui.Canvas = .{
-        .gpa = gpa,
-        .target = &target,
-        .pipelines = undefined,
-        .size = .{ .width = 1000, .height = 600, .scale = 1 },
-        .atlas = &atlas,
-    };
+    var heap: std.heap.ArenaAllocator = .init(gpa);
+    defer heap.deinit();
+    const a = heap.allocator();
+    const canvas = try fixtures.canvas(a, .{ .width = 1000, .height = 600, .scale = 1 });
     var painter: @import("../paint/paint.zig").Painter = .{
         .gpa = gpa,
-        .canvas = &canvas,
+        .canvas = canvas,
         .scene = undefined,
         .arena = .init(gpa),
         .trace = false,
@@ -1578,28 +1548,15 @@ test "a rounded bar cuts its own nodes at its rim, but not its open popup above 
 }
 
 test "a page change damages the page and two route rows, not the bar, the edge or the tools" {
-    const zui = @import("zui");
     const gpa = std.testing.allocator;
-    const Target = @typeInfo(@FieldType(zui.Canvas, "target")).pointer.child;
-    const Textures = @typeInfo(@FieldType(zui.Scene, "textures")).pointer.child;
-    var textures = try Textures.init(gpa);
-    defer textures.deinit();
-    var target: Target = .{ .device = undefined, .width = 1000, .height = 600, .whole = false };
-    var canvas: zui.Canvas = .{
-        .gpa = gpa,
-        .target = &target,
-        .pipelines = undefined,
-        .size = .{ .width = 1000, .height = 600, .scale = 1 },
-        .atlas = undefined,
-    };
-    for (&canvas.scenes, 0..) |*s, at| {
-        s.* = zui.Scene.init(gpa, &textures, @intCast(at));
-        s.home = &canvas;
-    }
-    defer for (&canvas.scenes) |*s| s.deinit();
+    var heap: std.heap.ArenaAllocator = .init(gpa);
+    defer heap.deinit();
+    const a = heap.allocator();
+    const canvas = try fixtures.canvas(a, .{ .width = 1000, .height = 600, .scale = 1 });
+    const target = canvas.target;
     var painter: @import("../paint/paint.zig").Painter = .{
         .gpa = gpa,
-        .canvas = &canvas,
+        .canvas = canvas,
         .scene = canvas.scene(0),
         .arena = .init(gpa),
         .trace = false,

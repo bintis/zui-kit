@@ -107,11 +107,11 @@ pub fn idleWindow(events: anytype) !window.Window {
     };
 }
 
-pub fn canvas(a: std.mem.Allocator) std.mem.Allocator.Error!*zui.Canvas {
+pub fn canvas(a: std.mem.Allocator, size: zui.Size) std.mem.Allocator.Error!*zui.Canvas {
     const Target = @typeInfo(@FieldType(zui.Canvas, "target")).pointer.child;
     const Atlas = @typeInfo(@FieldType(zui.Canvas, "atlas")).pointer.child;
     const target = try a.create(Target);
-    target.* = .{ .device = undefined, .width = 1, .height = 1, .whole = false };
+    target.* = .{ .device = undefined, .width = size.width, .height = size.height, .whole = false };
     const atlas = try a.create(Atlas);
     atlas.* = .{ .gpa = a, .device = undefined, .textures = .{ .gpa = a, .raster = undefined } };
     const made = try a.create(zui.Canvas);
@@ -119,11 +119,14 @@ pub fn canvas(a: std.mem.Allocator) std.mem.Allocator.Error!*zui.Canvas {
         .gpa = a,
         .target = target,
         .pipelines = undefined,
-        .size = undefined,
+        .size = size,
         .atlas = atlas,
         .epoch_ns = units.clock(.MONOTONIC),
     };
-    for (&made.scenes, 0..) |*scene, index| scene.* = .init(a, &atlas.textures, @intCast(index));
+    for (&made.scenes, 0..) |*scene, index| {
+        scene.* = .init(a, &atlas.textures, @intCast(index));
+        scene.home = made;
+    }
     for (&made.stores) |*store| store.buffer.handle = @ptrFromInt(std.heap.page_size_min);
     return made;
 }

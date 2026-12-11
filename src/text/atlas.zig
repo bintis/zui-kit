@@ -11,6 +11,7 @@ const outlines = @import("outline.zig");
 const Color = units.Color;
 
 const Allocator = std.mem.Allocator;
+const log = std.log.scoped(.text);
 
 const side = 1024;
 const max_pages = 8;
@@ -139,7 +140,10 @@ pub const Atlas = struct {
             const font = a.fonts.faces.items[g.face].outline orelse continue;
             const key = keyOf(g.face, g.id, size26);
             if (a.near[@intCast(key >> 54)][0] == key) continue;
-            const entry = a.slots.getOrPut(a.gpa, key) catch break;
+            const entry = a.slots.getOrPut(a.gpa, key) catch |err| {
+                log.warn("glyph posts stop early: {t}", .{err});
+                break;
+            };
             if (!entry.found_existing) entry.value_ptr.* = .{};
             const held = entry.value_ptr;
             if (held.page != -1 or q.glyphs.holds(held.x, font, g.id, size26)) continue;

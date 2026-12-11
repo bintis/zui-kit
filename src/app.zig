@@ -1059,7 +1059,7 @@ test "a press draws at once inside the frame gap, then frames wait; a press clos
     var win = try fixtures.idleWindow(&events);
     var painter: paint.Painter = .{
         .gpa = a,
-        .canvas = try fixtures.canvas(a),
+        .canvas = try fixtures.canvas(a, .{ .width = 1, .height = 1, .scale = 1 }),
         .scene = undefined,
         .arena = .init(a),
         .scale = 1,

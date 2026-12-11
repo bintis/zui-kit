@@ -152,7 +152,10 @@ pub const System = struct {
                 break;
             };
             const entry = kept orelse continue;
-            found.entries.append(gpa, entry) catch break;
+            found.entries.append(gpa, entry) catch |err| {
+                log.warn("the font chain stops early: {s}", .{@errorName(err)});
+                break;
+            };
         }
         if (found.entries.items.len > 0) return found;
         found.entries.deinit(gpa);

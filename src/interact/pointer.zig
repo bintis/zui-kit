@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const log = std.log.scoped(.interact);
 const types = @import("../types.zig");
 const window = @import("../window/window.zig");
 const root = @import("interact.zig");
@@ -158,7 +159,10 @@ fn grasp(i: *Interact, h: Hit, free: bool) void {
 }
 
 fn wait(i: *Interact) void {
-    const timer = i.drag.hold orelse (i.win.events.addTimer(.init(i, swell)) catch return);
+    const timer = i.drag.hold orelse (i.win.events.addTimer(.init(i, swell)) catch |err| {
+        log.warn("the hold timer is not armed: {t}", .{err});
+        return;
+    });
     i.drag.hold = timer;
     i.win.events.arm(timer, stage.hold_ms);
 }

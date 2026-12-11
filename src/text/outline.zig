@@ -4,6 +4,7 @@ const std = @import("std");
 const c = @import("text_c");
 
 const Allocator = std.mem.Allocator;
+const log = std.log.scoped(.text);
 
 const side = 1024;
 const on: u8 = 1;
@@ -66,7 +67,10 @@ pub const Outline = struct {
         const h = ((box.yMax + 63) >> 6) - bottom;
         if (w < 1 or h < 1 or w >= side or h >= side) return null;
         c.FT_Outline_Translate(&path, -left * 64, -bottom * 64);
-        pixels.ensureTotalCapacityPrecise(gpa, @intCast(w * h)) catch return null;
+        pixels.ensureTotalCapacityPrecise(gpa, @intCast(w * h)) catch |err| {
+            log.warn("a glyph is not drawn: {t}", .{err});
+            return null;
+        };
         pixels.items.len = @intCast(w * h);
         @memset(pixels.items, 0);
         const target: c.FT_Bitmap = .{

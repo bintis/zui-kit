@@ -7,6 +7,7 @@ const outlines = @import("outline.zig");
 const units = @import("../units.zig");
 
 const Allocator = std.mem.Allocator;
+const log = std.log.scoped(.text);
 const Box = outlines.Box;
 
 pub const capacity = 256;
@@ -191,7 +192,11 @@ pub const Ring = struct {
         defer pixels.deinit(gpa);
         const box = r.outline.raster(gpa, r.library, font, job.id, job.size, &pixels) orelse
             return false;
-        job.pixels = (pixels.toOwnedSlice(gpa) catch return false).ptr;
+        const owned = pixels.toOwnedSlice(gpa) catch |err| {
+            log.warn("a glyph is not drawn: {t}", .{err});
+            return false;
+        };
+        job.pixels = owned.ptr;
         job.box = box;
         return true;
     }

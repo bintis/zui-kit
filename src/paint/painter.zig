@@ -11,6 +11,7 @@ const icons = @import("../icons.zig");
 const text_mod = @import("../text/text.zig");
 const window = @import("../window/window.zig");
 const paint = @import("paint.zig");
+const fixtures = @import("../fixtures.zig");
 const pictures = @import("pictures");
 const Stage = if (features.active.glass) @import("../glass/stage.zig").Stage else struct {};
 
@@ -1010,13 +1011,14 @@ fn fitList(gpa: Allocator, list: anytype, room: usize, live: bool) Allocator.Err
 }
 
 test "a resize event damages the window only when the size, the scale or the zoom changed" {
-    const Target = @typeInfo(@FieldType(zui.Canvas, "target")).pointer.child;
-    var target: Target = .{ .device = undefined, .width = 400, .height = 100, .whole = false };
-    var canvas: zui.Canvas = undefined;
-    canvas.target = &target;
+    var heap: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer heap.deinit();
+    const a = heap.allocator();
+    const canvas = try fixtures.canvas(a, .{ .width = 400, .height = 100, .scale = 1 });
+    const target = canvas.target;
     var painter: Painter = .{
         .gpa = std.testing.allocator,
-        .canvas = &canvas,
+        .canvas = canvas,
         .scene = undefined,
         .arena = .init(std.testing.allocator),
         .trace = false,
@@ -1032,14 +1034,13 @@ test "a resize event damages the window only when the size, the scale or the zoo
 
 test "a picture belongs to the outermost group that draws it" {
     const gpa = std.testing.allocator;
-    var atlas: @typeInfo(@FieldType(zui.Canvas, "atlas")).pointer.child = undefined;
-    atlas.textures = try .init(gpa);
-    defer atlas.textures.deinit();
-    var canvas: zui.Canvas = undefined;
-    canvas.atlas = &atlas;
+    var heap: std.heap.ArenaAllocator = .init(gpa);
+    defer heap.deinit();
+    const canvas = try fixtures.canvas(heap.allocator(), .{ .width = 1, .height = 1, .scale = 1 });
+    const atlas = canvas.atlas;
     var painter: Painter = .{
         .gpa = gpa,
-        .canvas = &canvas,
+        .canvas = canvas,
         .scene = undefined,
         .arena = .init(gpa),
         .trace = false,

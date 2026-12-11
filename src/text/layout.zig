@@ -15,6 +15,7 @@ const lines = @import("lines.zig");
 const shape = @import("shape.zig");
 
 const Allocator = std.mem.Allocator;
+const log = std.log.scoped(.text);
 const Style = text.Style;
 const Rect = text.Rect;
 
@@ -174,7 +175,10 @@ pub const Text = struct {
         if (near == null) units.note("miss_new") else units.note("miss_limit");
         const whole = if (flat and !style.wrap) near else null;
         const clipped = if (whole) |held|
-            lines.clip(t.gpa, held, style, limit) catch return null
+            lines.clip(t.gpa, held, style, limit) catch |err| {
+                log.warn("a text layout is not clipped: {t}", .{err});
+                return null;
+            }
         else
             null;
         const built = clipped orelse fresh: {
