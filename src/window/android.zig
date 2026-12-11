@@ -74,6 +74,8 @@ const InputHandler = *const fn (c_int, c_int, ?*anyopaque) callconv(.c) c_int;
 
 extern fn ANativeWindow_getWidth(window: *NativeWindow) i32;
 extern fn ANativeWindow_getHeight(window: *NativeWindow) i32;
+extern fn ANativeWindow_getFormat(window: *NativeWindow) i32;
+extern fn ANativeWindow_setBuffersGeometry(window: *NativeWindow, w: i32, h: i32, format: i32) i32;
 extern fn ANativeWindow_acquire(window: *NativeWindow) void;
 extern fn ANativeWindow_release(window: *NativeWindow) void;
 extern fn ANativeActivity_finish(activity: *Activity) void;
@@ -582,6 +584,11 @@ pub const Window = struct {
             !std.meta.eql(old_pixels, win.pixels);
         if ((moved or !win.sized) and win.native != null) {
             win.sized = true;
+            const native = win.native.?;
+            const wide: i32 = @intCast(win.pixels[0]);
+            const high: i32 = @intCast(win.pixels[1]);
+            const format = ANativeWindow_getFormat(native);
+            _ = ANativeWindow_setBuffersGeometry(native, wide, high, format);
             win.report();
             win.emit(.{ .resize = win.size() });
         }
