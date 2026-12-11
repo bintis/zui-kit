@@ -867,15 +867,15 @@ pub const Painter = struct {
         return true;
     }
 
-    pub fn fitScene(p: *Painter) void {
+    pub fn fitScene(p: *Painter) Allocator.Error!void {
         const s = p.scene;
         inline for (@typeInfo(@TypeOf(s.now)).@"struct".field_names) |name| {
             if (comptime std.mem.eql(u8, name, "gradients")) continue;
             const now = &@field(s.now, name);
             const before = &@field(s.before, name);
             const room = @max(2 * now.items.len, keep_bytes / @sizeOf(@TypeOf(now.items[0])));
-            fitList(s.gpa, before, room, false);
-            fitList(s.gpa, now, room, true);
+            try fitList(s.gpa, before, room, false);
+            try fitList(s.gpa, now, room, true);
         }
     }
 
@@ -1001,9 +1001,9 @@ fn onlyPicture(ops: []Op, rect: Rect) ?*@FieldType(zui.Item, "picture") {
     return if (sole.fit != .contain and std.meta.eql(sole.rect, rect)) sole else null;
 }
 
-fn fitList(gpa: Allocator, list: anytype, room: usize, live: bool) void {
+fn fitList(gpa: Allocator, list: anytype, room: usize, live: bool) Allocator.Error!void {
     if (list.capacity <= @TypeOf(list.*).growCapacity(room)) return;
-    var next = @TypeOf(list.*).initCapacity(gpa, room) catch return;
+    var next = try @TypeOf(list.*).initCapacity(gpa, room);
     if (live) for (list.items) |item| next.appendAssumeCapacity(item);
     list.deinit(gpa);
     list.* = next;
@@ -1072,8 +1072,13 @@ test "a rest after one build of a small page frees the blocks of a larger page" 
     defer scene.deinit();
     var plain: zui.Scene = .init(std.testing.allocator, &textures, 1);
     defer plain.deinit();
-    var painter: Painter = undefined;
-    painter.scene = &scene;
+    var painter: Painter = .{
+        .gpa = std.testing.allocator,
+        .canvas = undefined,
+        .scene = &scene,
+        .arena = .init(std.testing.allocator),
+        .trace = false,
+    };
     const pages = [_]u32{ 6000, 6000, 100, 100, 6000, 100, 100, 3000, 1500, 3000, 1500, 3000 };
     const builds = [_]u32{ 2, 2, 1, 1000, 1, 1, 2, 2, 1, 1, 3, 3 };
     const calls = [_]?usize{ null, 0, 4, 0, null, 2, 0, null, 0, 0, 0, 0 };
@@ -1094,7 +1099,7 @@ test "a rest after one build of a small page frees the blocks of a larger page" 
                 }
                 s.end();
             }
-            painter.fitScene();
+            try painter.fitScene();
         }
         const made = counted.allocations + counted.resize_index - before;
         const frees = counted.deallocations - freed;

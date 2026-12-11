@@ -1014,8 +1014,7 @@ test "a draw-now request draws at once, also in the input turn; a plain request 
         }
     };
     var seen: Frames = .{};
-    var win: Window = undefined;
-    try @import("../fixtures.zig").idleWindow(&win, &events);
+    var win = try @import("../fixtures.zig").idleWindow(&events);
     win.sink = .{ .context = &seen, .event = Frames.event };
     win.live = true;
     win.configured = false;
@@ -1038,8 +1037,7 @@ test "a delayed request with no frame callback arms the timer once and asks for 
     var clock: loop.ManualClock = .{};
     var events = try loop.Loop.init(std.testing.allocator, .{ .clock = .{ .manual = &clock } });
     defer events.deinit();
-    var win: Window = undefined;
-    try @import("../fixtures.zig").idleWindow(&win, &events);
+    var win = try @import("../fixtures.zig").idleWindow(&events);
     win.frame_callback = null;
     win.draw_now = false;
     win.requestFrame(5);

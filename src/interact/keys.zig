@@ -258,8 +258,7 @@ test "keys which no popup, field or focus takes go to the sink" {
 test "a press, a release or a key down stamps its arrival and draws at once, other input waits" {
     var events: @import("loop").Loop = try .init(std.testing.allocator, .{});
     defer events.deinit();
-    var win: window.Window = undefined;
-    try fixtures.idleWindow(&win, &events);
+    var win = try fixtures.idleWindow(&events);
     var probe: Probe = .{};
     var i: Interact = undefined;
     arm(&i, &probe);
@@ -321,8 +320,7 @@ test "Tab and Enter reach both split halves" {
     const scenes = [_]root.Scene{.{ .id = 1, .handler = null, .list = &list, .boxes = &boxes }};
     var events: @import("loop").Loop = try .init(std.testing.allocator, .{});
     defer events.deinit();
-    var win: window.Window = undefined;
-    try fixtures.idleWindow(&win, &events);
+    var win = try fixtures.idleWindow(&events);
     const gpa = std.testing.allocator;
     var probe: Probe = .{};
     var i: Interact = undefined;
@@ -363,8 +361,7 @@ test "a shortcut presses its button or the row with its key and edits its field"
     const scenes = [_]root.Scene{.{ .id = 1, .handler = null, .list = &list, .boxes = &boxes }};
     var events: @import("loop").Loop = try .init(std.testing.allocator, .{});
     defer events.deinit();
-    var win: window.Window = undefined;
-    try fixtures.idleWindow(&win, &events);
+    var win = try fixtures.idleWindow(&events);
     var probe: Probe = .{};
     var i: Interact = undefined;
     arm(&i, &probe);
@@ -402,8 +399,7 @@ test "Escape empties and leaves the search box and closes the palette; other fie
     const gpa = std.testing.allocator;
     var events: @import("loop").Loop = try .init(gpa, .{});
     defer events.deinit();
-    var win: window.Window = undefined;
-    try fixtures.idleWindow(&win, &events);
+    var win = try fixtures.idleWindow(&events);
     win.gpa = gpa;
     defer win.ime.text.deinit(gpa);
     var painter: @import("../paint/paint.zig").Painter = .{
@@ -485,8 +481,7 @@ test "Escape stops when the field key unloads the scenes of the open popup" {
     const gpa = std.testing.allocator;
     var events: @import("loop").Loop = try .init(gpa, .{});
     defer events.deinit();
-    var win: window.Window = undefined;
-    try fixtures.idleWindow(&win, &events);
+    var win = try fixtures.idleWindow(&events);
     win.gpa = gpa;
     defer win.ime.text.deinit(gpa);
     var painter: @import("../paint/paint.zig").Painter = .{
@@ -551,8 +546,7 @@ test "a shortcut needs its keys, a shown control and no popup; a field keeps the
     const scenes = [_]root.Scene{.{ .id = 1, .handler = null, .list = &list, .boxes = &boxes }};
     var events: @import("loop").Loop = try .init(std.testing.allocator, .{});
     defer events.deinit();
-    var win: window.Window = undefined;
-    try fixtures.idleWindow(&win, &events);
+    var win = try fixtures.idleWindow(&events);
     const gpa = std.testing.allocator;
     var probe: Probe = .{};
     var i: Interact = undefined;
@@ -622,8 +616,7 @@ test "an open keyboard popup takes the focus for its query" {
     const scenes = [_]root.Scene{.{ .id = 1, .handler = null, .list = &list, .boxes = &boxes }};
     var events: @import("loop").Loop = try .init(std.testing.allocator, .{});
     defer events.deinit();
-    var win: window.Window = undefined;
-    try fixtures.idleWindow(&win, &events);
+    var win = try fixtures.idleWindow(&events);
     var probe: Probe = .{};
     var i: Interact = undefined;
     arm(&i, &probe);

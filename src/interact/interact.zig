@@ -595,8 +595,7 @@ test "a picture arrival or a changed control state asks for one paint without a 
     var name = "go".*;
     var events: @import("loop").Loop = try .init(std.testing.allocator, .{});
     defer events.deinit();
-    var win: window.Window = undefined;
-    try fixtures.idleWindow(&win, &events);
+    var win = try fixtures.idleWindow(&events);
     var i: Interact = undefined;
     i.win = &win;
     i.stale = false;
@@ -628,8 +627,7 @@ test "a popup that takes the focus inside a focus width box asks for a layout pa
     list[2].widget.popup.keyboard = .{ .query = "query", .items = &.{} };
     var events: @import("loop").Loop = try .init(std.testing.allocator, .{});
     defer events.deinit();
-    var win: window.Window = undefined;
-    try fixtures.idleWindow(&win, &events);
+    var win = try fixtures.idleWindow(&events);
     var l: layout.Layout = .{ .gpa = std.testing.allocator, .texts = undefined };
     defer {
         l.forget(1);
@@ -870,8 +868,7 @@ test "a covered list whose layout rows moved asks one more frame so the new rows
     const boxes: [list.len]Box = @splat(fixtures.box(0, 0, 200, 400, 0));
     var events: @import("loop").Loop = try .init(std.testing.allocator, .{});
     defer events.deinit();
-    var win: window.Window = undefined;
-    try fixtures.idleWindow(&win, &events);
+    var win = try fixtures.idleWindow(&events);
     var l: layout.Layout = .{ .gpa = std.testing.allocator, .texts = undefined };
     defer {
         var it = l.scenes.valueIterator();

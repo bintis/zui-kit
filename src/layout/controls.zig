@@ -131,9 +131,12 @@ pub fn dim(c: units.Color, a: f32) units.Color {
 pub fn ranged(w: anytype, now_ns: u64, px: f64) struct { f64, u64 } {
     const ran: f64 = @floatFromInt(now_ns -| w.at_ns);
     const value = @min(w.max, w.value + w.rate * ran / std.time.ns_per_s);
+    const never = std.math.maxInt(u64);
     const step = (w.max - w.min) / px / w.rate * std.time.ns_per_s;
-    if (!(w.rate > 0 and value < w.max and step < 9e18)) return .{ value, std.math.maxInt(u64) };
-    return .{ value, now_ns + @as(u64, @intFromFloat(@ceil(step))) };
+    const moving = w.rate > 0 and value < w.max;
+    const fits = step < @as(f64, @floatFromInt(never));
+    if (!moving or !fits) return .{ value, never };
+    return .{ value, now_ns +| @as(u64, @intFromFloat(@ceil(step))) };
 }
 
 fn maskText(buf: []u8, source: []const u8) []const u8 {
@@ -657,20 +660,32 @@ test "flat looks draw each control with no effect and with the 200 ms curves of 
     }
     list[2].active = true;
     const boxes: [list.len]Box = @splat(fixtures.box(10, 10, 80, 32, 0));
+    var heap: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer heap.deinit();
+    const a = heap.allocator();
+    const canvas = try fixtures.canvas(a);
     var painter: Painter = .{
-        .gpa = std.testing.allocator,
-        .canvas = undefined,
-        .scene = undefined,
-        .arena = .init(std.testing.allocator),
+        .gpa = a,
+        .canvas = canvas,
+        .scene = canvas.scene(0),
+        .arena = .init(a),
         .trace = false,
         .depth = 1,
     };
-    defer painter.arena.deinit();
+    var texts: text.Text = .{
+        .gpa = a,
+        .fonts = try .init(a),
+        .atlas = .{ .gpa = a, .painter = &painter, .fonts = undefined },
+        .scratch = .init(a),
+        .buffer = undefined,
+        .painter = &painter,
+    };
+    defer texts.fonts.deinit();
     const states = [_]State{ .{}, .{ .hovered = true }, .{ .hovered = true, .pressed = true } };
     for ([_]tokens.Look{ tokens.look.dark, tokens.look.light }) |look| for (states) |state| {
         painter.look = look;
         painter.layers[0].clearRetainingCapacity();
-        for (0..list.len) |at| draw(&painter, undefined, 1, &list, &boxes, at, state, null);
+        for (0..list.len) |at| draw(&painter, &texts, 1, &list, &boxes, at, state, null);
         const span: f32 = if (state.pressed) 0 else 200;
         var count: usize = 0;
         for (painter.layers[0].items) |op| switch (op) {
@@ -699,7 +714,7 @@ test "flat looks draw each control with no effect and with the 200 ms curves of 
     };
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
-    const l = try layout.Layout.open(std.testing.allocator, undefined);
+    const l = try layout.Layout.open(std.testing.allocator, &texts);
     defer l.close();
     l.screen = .{ .w = 400, .h = 300 };
     const room: types.Style = .{ .width = 100, .height = 40 };

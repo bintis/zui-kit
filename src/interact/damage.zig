@@ -519,15 +519,21 @@ test "a small picture shows until the large one arrives, and the change damages 
         }
     };
     const Target = @typeInfo(@FieldType(zui.Canvas, "target")).pointer.child;
-    var atlas: @typeInfo(@FieldType(zui.Canvas, "atlas")).pointer.child = undefined;
-    atlas.textures = try .init(gpa);
+    var atlas: @typeInfo(@FieldType(zui.Canvas, "atlas")).pointer.child = .{
+        .gpa = gpa,
+        .device = undefined,
+        .textures = try .init(gpa),
+    };
     defer atlas.textures.deinit();
     const pictures = &atlas.textures.pictures;
     var target: Target = .{ .device = undefined, .width = 1000, .height = 600, .whole = false };
-    var canvas: zui.Canvas = undefined;
-    canvas.atlas = &atlas;
-    canvas.target = &target;
-    canvas.size = .{ .width = 1000, .height = 600, .scale = 1 };
+    var canvas: zui.Canvas = .{
+        .gpa = gpa,
+        .target = &target,
+        .pipelines = undefined,
+        .size = .{ .width = 1000, .height = 600, .scale = 1 },
+        .atlas = &atlas,
+    };
     for (&canvas.scenes, 0..) |*s, at| {
         s.* = zui.Scene.init(gpa, &atlas.textures, @intCast(at));
         s.home = &canvas;
@@ -953,8 +959,7 @@ test "a sent press is painted pressed once more, also past a stray release; a ca
     const scenes = [_]root.Scene{.{ .id = 1, .handler = null, .list = &list, .boxes = &boxes }};
     var events: @import("loop").Loop = try .init(gpa, .{});
     defer events.deinit();
-    var win: window.Window = undefined;
-    try fixtures.idleWindow(&win, &events);
+    var win = try fixtures.idleWindow(&events);
     var painter: @import("../paint/paint.zig").Painter = .{
         .gpa = std.testing.allocator,
         .canvas = undefined,
@@ -1190,13 +1195,25 @@ test "blurred or backdrop_blur uses a layer; tone-only uses a plain group" {
 test "a leaf picture fades in its own draw; a container, a border or a scale keeps the layer" {
     const zui = @import("zui");
     const gpa = std.testing.allocator;
-    var atlas: @typeInfo(@FieldType(zui.Canvas, "atlas")).pointer.child = undefined;
-    atlas.textures = try .init(gpa);
+    var atlas: @typeInfo(@FieldType(zui.Canvas, "atlas")).pointer.child = .{
+        .gpa = gpa,
+        .device = undefined,
+        .textures = try .init(gpa),
+    };
     defer atlas.textures.deinit();
-    var target: @typeInfo(@FieldType(zui.Canvas, "target")).pointer.child = undefined;
-    var canvas: zui.Canvas = undefined;
-    canvas.atlas = &atlas;
-    canvas.target = &target;
+    var target: @typeInfo(@FieldType(zui.Canvas, "target")).pointer.child = .{
+        .device = undefined,
+        .width = 1000,
+        .height = 600,
+        .whole = false,
+    };
+    var canvas: zui.Canvas = .{
+        .gpa = gpa,
+        .target = &target,
+        .pipelines = undefined,
+        .size = .{ .width = 1000, .height = 600, .scale = 1 },
+        .atlas = &atlas,
+    };
     var painter: @import("../paint/paint.zig").Painter = .{
         .gpa = gpa,
         .canvas = &canvas,
@@ -1568,9 +1585,13 @@ test "a page change damages the page and two route rows, not the bar, the edge o
     var textures = try Textures.init(gpa);
     defer textures.deinit();
     var target: Target = .{ .device = undefined, .width = 1000, .height = 600, .whole = false };
-    var canvas: zui.Canvas = undefined;
-    canvas.target = &target;
-    canvas.size = .{ .width = 1000, .height = 600, .scale = 1 };
+    var canvas: zui.Canvas = .{
+        .gpa = gpa,
+        .target = &target,
+        .pipelines = undefined,
+        .size = .{ .width = 1000, .height = 600, .scale = 1 },
+        .atlas = undefined,
+    };
     for (&canvas.scenes, 0..) |*s, at| {
         s.* = zui.Scene.init(gpa, &textures, @intCast(at));
         s.home = &canvas;

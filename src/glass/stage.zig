@@ -852,7 +852,7 @@ const Hand = struct {
     fn open(h: *Hand, p: *Painter, scenes: []const interact.Scene) !void {
         h.events = try .init(testing.allocator, .{ .clock = .{ .manual = &h.clock } });
         errdefer h.events.deinit();
-        try fixtures.idleWindow(&h.win, &h.events);
+        h.win = try fixtures.idleWindow(&h.events);
         const gpa = testing.allocator;
         h.i = try interact.Interact.open(gpa, &h.win, p, undefined, &h.plan, .{
             .context = &h.probe,

@@ -533,8 +533,7 @@ test "the window gets the caret zoomed as the drawing" {
     const gpa = std.testing.allocator;
     var events: @import("loop").Loop = try .init(gpa, .{});
     defer events.deinit();
-    var win: window.Window = undefined;
-    try fixtures.idleWindow(&win, &events);
+    var win = try fixtures.idleWindow(&events);
     win.gpa = gpa;
     defer win.ime.text.deinit(gpa);
     var painter: @import("../paint/paint.zig").Painter = .{
@@ -608,8 +607,7 @@ test "edit integrates coalescing undo/redo and resets history on focus switch" {
     const ms = std.time.ns_per_ms;
     var events: @import("loop").Loop = try .init(gpa, .{});
     defer events.deinit();
-    var win: window.Window = undefined;
-    try fixtures.idleWindow(&win, &events);
+    var win = try fixtures.idleWindow(&events);
     win.gpa = gpa;
     if (@hasField(window.Window, "clip")) win.clip = .{};
     defer win.ime.text.deinit(gpa);
@@ -688,8 +686,7 @@ test "edit supports macOS Cmd and Option bindings while Linux uses Ctrl and igno
     const s_ns = std.time.ns_per_s;
     var events: @import("loop").Loop = try .init(gpa, .{});
     defer events.deinit();
-    var win: window.Window = undefined;
-    try fixtures.idleWindow(&win, &events);
+    var win = try fixtures.idleWindow(&events);
     win.gpa = gpa;
     if (@hasField(window.Window, "clip")) win.clip = .{};
     defer win.ime.text.deinit(gpa);
@@ -766,8 +763,7 @@ test "text_area honors all three SubmitMode policies" {
     const gpa = std.testing.allocator;
     var events: @import("loop").Loop = try .init(gpa, .{});
     defer events.deinit();
-    var win: window.Window = undefined;
-    try fixtures.idleWindow(&win, &events);
+    var win = try fixtures.idleWindow(&events);
     win.gpa = gpa;
     defer win.ime.text.deinit(gpa);
     var painter: @import("../paint/paint.zig").Painter = .{

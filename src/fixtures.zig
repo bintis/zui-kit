@@ -6,6 +6,7 @@ const types = @import("types.zig");
 const units = @import("units.zig");
 const layout = @import("layout/layout.zig");
 const window = @import("window/window.zig");
+const zui = @import("zui");
 
 pub const plain: types.Style = .{};
 
@@ -66,31 +67,63 @@ pub fn expectRect(expected: units.Rect, actual: units.Rect) !void {
     }
 }
 
-pub fn idleWindow(win: *window.Window, events: anytype) !void {
+pub fn idleWindow(events: anytype) !window.Window {
     const L = @typeInfo(@TypeOf(events)).pointer.child;
-    win.events = loop.EventLoop.from(events);
-    win.frame_wanted = false;
-    win.draw_now = false;
-    const timer = try win.events.addTimer(loop.Callback.init(events, L.stop));
-    if (@import("builtin").os.tag == .windows) {
-        win.watcher = .{};
-        win.tick = timer;
-        win.text_input = null;
-    } else if (@import("builtin").os.tag == .macos) {
-        win.timer = timer;
-        win.text_input = null;
-    } else {
-        win.mapped = true;
-        win.hidden = false;
-        win.panel_mode = false;
-        win.wl_surface = null;
-        win.xdg_surface = null;
-        win.toplevel = null;
-        win.decoration = null;
-        win.watcher = .{};
-        win.timer = timer;
-        win.frame_callback = @ptrFromInt(64);
-        win.frame_pending = false;
-        win.ime = .{};
-    }
+    const handle = loop.EventLoop.from(events);
+    const timer = try handle.addTimer(loop.Callback.init(events, L.stop));
+    const gpa = std.testing.allocator;
+    return switch (@import("builtin").os.tag) {
+        .windows => .{
+            .gpa = gpa,
+            .events = handle,
+            .sink = undefined,
+            .panel = false,
+            .close_on_blur = false,
+            .resizable = true,
+            .decorations = false,
+            .base = .{ 1, 1 },
+            .tick = timer,
+        },
+        .macos => .{
+            .gpa = gpa,
+            .events = handle,
+            .sink = undefined,
+            .shared = undefined,
+            .window = undefined,
+            .layer = undefined,
+            .panel = false,
+            .close_on_blur = false,
+            .timer = timer,
+        },
+        else => .{
+            .gpa = gpa,
+            .events = handle,
+            .sink = undefined,
+            .display = undefined,
+            .mapped = true,
+            .timer = timer,
+            .frame_callback = @ptrFromInt(64),
+        },
+    };
+}
+
+pub fn canvas(a: std.mem.Allocator) std.mem.Allocator.Error!*zui.Canvas {
+    const Target = @typeInfo(@FieldType(zui.Canvas, "target")).pointer.child;
+    const Atlas = @typeInfo(@FieldType(zui.Canvas, "atlas")).pointer.child;
+    const target = try a.create(Target);
+    target.* = .{ .device = undefined, .width = 1, .height = 1, .whole = false };
+    const atlas = try a.create(Atlas);
+    atlas.* = .{ .gpa = a, .device = undefined, .textures = .{ .gpa = a, .raster = undefined } };
+    const made = try a.create(zui.Canvas);
+    made.* = .{
+        .gpa = a,
+        .target = target,
+        .pipelines = undefined,
+        .size = undefined,
+        .atlas = atlas,
+        .epoch_ns = units.clock(.MONOTONIC),
+    };
+    for (&made.scenes, 0..) |*scene, index| scene.* = .init(a, &atlas.textures, @intCast(index));
+    for (&made.stores) |*store| store.buffer.handle = @ptrFromInt(std.heap.page_size_min);
+    return made;
 }

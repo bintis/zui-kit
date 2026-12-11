@@ -763,8 +763,7 @@ test "handleKey navigates enabled menu rows, picks on enter, and closes on escap
     );
     var events: @import("loop").Loop = try .init(std.testing.allocator, .{});
     defer events.deinit();
-    var win: window.Window = undefined;
-    try fixtures.idleWindow(&win, &events);
+    var win = try fixtures.idleWindow(&events);
     var lay: layout.Layout = .{ .gpa = std.testing.allocator, .texts = undefined };
     defer {
         lay.gpa.free(lay.hover.id);
@@ -809,8 +808,7 @@ test "TipTracker schedules tooltip on hover, opens on poll, and closes on leave"
     const scenes = [_]interact.Scene{.{ .id = 1, .list = &list, .boxes = &boxes }};
     var events: @import("loop").Loop = try .init(std.testing.allocator, .{});
     defer events.deinit();
-    var win: window.Window = undefined;
-    try fixtures.idleWindow(&win, &events);
+    var win = try fixtures.idleWindow(&events);
     var lay: layout.Layout = .{ .gpa = std.testing.allocator, .texts = undefined };
     defer {
         lay.gpa.free(lay.hover.id);

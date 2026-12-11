@@ -345,8 +345,7 @@ test "a wheel action scrolls at the control and leaves the hover with the real p
     const scenes = controlList(&list, &boxes);
     var events: @import("loop").Loop = try .init(std.testing.allocator, .{});
     defer events.deinit();
-    var win: window.Window = undefined;
-    try fixtures.idleWindow(&win, &events);
+    var win = try fixtures.idleWindow(&events);
     var l: layout.Layout = .{ .gpa = std.testing.allocator, .texts = undefined };
     defer {
         l.gpa.free(l.hover.id);
