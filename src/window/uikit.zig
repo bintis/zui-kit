@@ -527,6 +527,9 @@ pub const Window = struct {
     fn deliver(w: *Window, event: api.Event) void {
         switch (event) {
             .resize => |next| {
+                const line = "window: {d} logical units wide, scale {d}, device {t}\n";
+                const moved = w.device != next.device or w.logical[0] != next.width;
+                if (moved) std.debug.print(line, .{ next.width, next.scale, next.device });
                 w.logical = .{ next.width, next.height };
                 w.factor = next.scale;
                 w.device = next.device;
