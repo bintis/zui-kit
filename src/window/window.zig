@@ -3,6 +3,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const units = @import("../units.zig");
+const values = @import("values");
 
 pub const CursorShape = enum(u8) {
     default,
@@ -79,7 +80,16 @@ pub const Key = struct {
     modifiers: Modifiers,
 };
 pub const Preedit = struct { text: []const u8, cursor: u32, anchor: u32 };
-pub const TextInput = struct { text: []const u8, cursor: u32, anchor: u32, caret: units.Rect };
+pub const TextInput = struct {
+    text: []const u8,
+    cursor: u32,
+    anchor: u32,
+    caret: units.Rect,
+    kind: values.InputKind = .text,
+};
+pub const TouchPhase = enum(u8) { down, move, up, cancel };
+pub const Touch = struct { id: u32, phase: TouchPhase, x: f32, y: f32 };
+pub const Lifecycle = enum(u8) { background, foreground, memory_warning };
 pub const Event = union(enum) {
     frame: u64,
     resize: Size,
@@ -100,6 +110,10 @@ pub const Event = union(enum) {
     token: []const u8,
     appearance: Appearance,
     paste_image: ClipboardImage,
+    touch: Touch,
+    lifecycle: Lifecycle,
+    insets: [4]f32,
+    keyboard: units.Rect,
 };
 pub const Sink = struct { context: *anyopaque, event: *const fn (*anyopaque, Event) void };
 pub const Error = error{Unavailable} || std.mem.Allocator.Error;

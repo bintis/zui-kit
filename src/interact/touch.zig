@@ -1,0 +1,415 @@
+// Copyright (c) 2026 Bintis@Xiryn
+// SPDX-License-Identifier: MIT
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+const loop = @import("loop");
+const types = @import("../types.zig");
+const units = @import("../units.zig");
+const window = @import("../window/window.zig");
+const layout = @import("../layout/layout.zig");
+const motion = @import("../layout/motion.zig");
+const root = @import("interact.zig");
+const ptr = @import("pointer.zig");
+
+const Interact = root.Interact;
+const Hit = root.Hit;
+
+pub const slop: f32 = 8;
+pub const hold_ms: u64 = 480;
+pub const most = 10;
+const still_ns: u64 = 100 * std.time.ns_per_ms;
+const reach_ms: f32 = @floatCast(motion.glide.decay.time_constant_ms);
+
+pub const Contact = struct { id: u32, start: [2]f32, at: [2]f32 };
+
+pub const Mode = enum { idle, tap, caught, scroll, drag, spent };
+
+pub const State = struct {
+    held: [most]Contact = undefined,
+    count: u8 = 0,
+    primary: ?u32 = null,
+    mode: Mode = .idle,
+    axis: u1 = 0,
+    from: ?root.Ref = null,
+    speed: f32 = 0,
+    moved_ns: u64 = 0,
+    timer: ?loop.Timer = null,
+
+    pub fn contacts(s: *const State) []const Contact {
+        return s.held[0..s.count];
+    }
+};
+
+pub fn event(i: *Interact, arena: Allocator, t: window.Touch, now_ns: u64) bool {
+    const at: [2]f32 = .{ t.x, t.y };
+    return switch (t.phase) {
+        .down => down(i, arena, t.id, at, now_ns),
+        .move => move(i, arena, t.id, at, now_ns),
+        .up => up(i, arena, t.id, now_ns),
+        .cancel => cancel(i),
+    };
+}
+
+fn slot(s: *State, id: u32) ?*Contact {
+    for (s.held[0..s.count]) |*c| {
+        if (c.id == id) return c;
+    }
+    return null;
+}
+
+fn remove(s: *State, id: u32) void {
+    const k = for (s.held[0..s.count], 0..) |c, n| {
+        if (c.id == id) break n;
+    } else return;
+    std.mem.copyForwards(Contact, s.held[k .. s.count - 1], s.held[k + 1 .. s.count]);
+    s.count -= 1;
+}
+
+fn first(s: *const State, id: u32) bool {
+    return if (s.primary) |p| p == id else false;
+}
+
+fn pointer(at: [2]f32, button: u32) window.Pointer {
+    return .{ .x = at[0], .y = at[1], .button = button };
+}
+
+fn down(i: *Interact, arena: Allocator, id: u32, at: [2]f32, now_ns: u64) bool {
+    const s = &i.touch;
+    if (s.count == most or slot(s, id) != null) return false;
+    s.held[s.count] = .{ .id = id, .start = at, .at = at };
+    s.count += 1;
+    if (s.count > 1) {
+        disarm(i);
+        switch (s.mode) {
+            .tap, .drag => {
+                ptr.cancel(i);
+                s.mode = .spent;
+            },
+            .caught => s.mode = .spent,
+            .idle, .scroll, .spent => {},
+        }
+        return false;
+    }
+    s.primary = id;
+    s.speed = 0;
+    s.moved_ns = now_ns;
+    if (i.hit(at)) |h| {
+        if (stop(i, h)) {
+            s.mode = .caught;
+            return false;
+        }
+    }
+    s.mode = .tap;
+    ptr.press(i, arena, pointer(at, 1));
+    arm(i);
+    return false;
+}
+
+fn move(i: *Interact, arena: Allocator, id: u32, at: [2]f32, now_ns: u64) bool {
+    const s = &i.touch;
+    const c = slot(s, id) orelse return false;
+    const last = c.at;
+    c.at = at;
+    if (!first(s, id)) return false;
+    switch (s.mode) {
+        .tap, .caught => return claim(i, arena, c.*, now_ns),
+        .scroll => return pan(i, last, at, now_ns),
+        .drag => ptr.motion(i, arena, pointer(at, 1)),
+        .idle, .spent => {},
+    }
+    return false;
+}
+
+fn claim(i: *Interact, arena: Allocator, c: Contact, now_ns: u64) bool {
+    const s = &i.touch;
+    const d: [2]f32 = .{ c.at[0] - c.start[0], c.at[1] - c.start[1] };
+    if (@abs(d[0]) <= slop and @abs(d[1]) <= slop) return false;
+    disarm(i);
+    s.axis = if (@abs(d[0]) > @abs(d[1])) 0 else 1;
+    const h = scroller(i, c.start, s.axis) orelse {
+        if (s.mode == .caught) {
+            s.mode = .spent;
+            return false;
+        }
+        s.mode = .drag;
+        ptr.motion(i, arena, pointer(c.at, 1));
+        return false;
+    };
+    if (s.mode == .tap) ptr.cancel(i);
+    s.mode = .scroll;
+    const sc = i.scenes[h.s];
+    i.assign(&s.from, sc.id, sc.list[h.n].id);
+    return pan(i, c.start, c.at, now_ns);
+}
+
+fn pan(i: *Interact, from: [2]f32, to: [2]f32, now_ns: u64) bool {
+    const s = &i.touch;
+    const h = i.findRef(s.from) orelse return false;
+    var delta: [2]f32 = .{ 0, 0 };
+    delta[s.axis] = from[s.axis] - to[s.axis];
+    const gap = now_ns -| s.moved_ns;
+    if (gap > 0) {
+        const v = delta[s.axis] * std.time.ns_per_ms / @as(f32, @floatFromInt(gap));
+        s.speed = if (s.speed == 0) v else (v + s.speed) / 2;
+    }
+    s.moved_ns = now_ns;
+    return ptr.scrollFrom(i, h, delta, null);
+}
+
+fn up(i: *Interact, arena: Allocator, id: u32, now_ns: u64) bool {
+    const s = &i.touch;
+    const at = (slot(s, id) orelse return false).at;
+    remove(s, id);
+    if (!first(s, id)) return false;
+    disarm(i);
+    const mode = s.mode;
+    s.primary = null;
+    s.mode = .idle;
+    defer i.assign(&s.from, 0, null);
+    switch (mode) {
+        .tap, .drag => {
+            ptr.release(i, arena, pointer(at, 1));
+            i.setHover(null);
+        },
+        .scroll => return fling(i, now_ns),
+        .idle, .caught, .spent => {},
+    }
+    return false;
+}
+
+fn fling(i: *Interact, now_ns: u64) bool {
+    const s = &i.touch;
+    const h = i.findRef(s.from) orelse return false;
+    if (now_ns -| s.moved_ns > still_ns) return false;
+    var delta: [2]f32 = .{ 0, 0 };
+    delta[s.axis] = s.speed * reach_ms;
+    if (delta[s.axis] == 0) return false;
+    return ptr.scrollFrom(i, h, delta, .{ 0, 0 });
+}
+
+fn cancel(i: *Interact) bool {
+    const s = &i.touch;
+    disarm(i);
+    switch (s.mode) {
+        .tap, .drag => ptr.cancel(i),
+        .idle, .caught, .scroll, .spent => {},
+    }
+    i.assign(&s.from, 0, null);
+    const timer = s.timer;
+    s.* = .{ .timer = timer };
+    return false;
+}
+
+fn scroller(i: *const Interact, at: [2]f32, axis: u1) ?Hit {
+    var h = i.hit(at) orelse return null;
+    while (true) {
+        const node = &i.scenes[h.s].list[h.n];
+        const scrolls = if (axis == 0) node.style.scroll_x else node.style.scroll_y;
+        if (scrolls) return h;
+        if (node.parent == types.none or node.widget == .popup) return null;
+        h.n = node.parent;
+    }
+}
+
+fn stop(i: *Interact, from: Hit) bool {
+    const now_ns = units.clock(.MONOTONIC);
+    const now = @as(f64, @floatFromInt(now_ns)) / 1e6;
+    var h = from;
+    var stopped = false;
+    while (true) {
+        const sc = i.scenes[h.s];
+        const node = &sc.list[h.n];
+        if (node.style.scroll_x or node.style.scroll_y) {
+            if (i.layout.find(sc.id, node.id)) |e| {
+                if (e.glide[0].active or e.glide[1].active) {
+                    layout.current(e, now);
+                    i.layout.scrollTo(sc.id, node.id, e.scroll, now_ns);
+                    stopped = true;
+                }
+            }
+        }
+        if (node.parent == types.none or node.widget == .popup) break;
+        h.n = node.parent;
+    }
+    if (stopped) i.follow();
+    return stopped;
+}
+
+fn arm(i: *Interact) void {
+    const timer = i.touch.timer orelse (i.win.events.addTimer(.init(i, hold)) catch return);
+    i.touch.timer = timer;
+    i.win.events.arm(timer, hold_ms);
+}
+
+fn disarm(i: *Interact) void {
+    if (i.touch.timer) |timer| i.win.events.disarm(timer);
+}
+
+fn hold(i: *Interact) void {
+    const s = &i.touch;
+    if (s.mode != .tap) return;
+    const c = slot(s, s.primary orelse return) orelse return;
+    ptr.cancel(i);
+    s.mode = .spent;
+    i.input_ns = units.clock(.MONOTONIC);
+    i.win.draw_now = true;
+    var state = std.heap.ArenaAllocator.init(i.gpa);
+    defer state.deinit();
+    ptr.press(i, state.allocator(), pointer(c.at, 3));
+}
+
+const fixtures = @import("../fixtures.zig");
+const kbd = @import("keys.zig");
+
+const Rig = struct {
+    events: loop.Loop,
+    win: window.Window,
+    l: layout.Layout,
+    probe: kbd.Probe,
+    list: [2]root.Node,
+    boxes: [2]root.Box,
+    scenes: [1]root.Scene,
+    state: std.heap.ArenaAllocator,
+    i: *Interact,
+
+    const scrolling: types.Style = .{ .scroll_y = true };
+
+    fn open(r: *Rig) !void {
+        const gpa = std.testing.allocator;
+        r.events = try .init(gpa, .{});
+        try fixtures.idleWindow(&r.win, &r.events);
+        r.l = .{ .gpa = gpa, .texts = undefined };
+        try r.l.scenes.put(gpa, 1, .{});
+        const map = &r.l.scenes.getPtr(1).?.map;
+        const seed: layout.Entry = .{ .limit = .{ 0, 200 }, .view = .{ 100, 100 } };
+        try map.put(gpa, std.hash.Wyhash.hash(0, "list"), seed);
+        r.probe = .{};
+        r.list = .{ fixtures.node("list", .container, &scrolling), fixtures.button("row") };
+        r.list[0].end = 2;
+        r.list[1].parent = 0;
+        r.list[1].end = 2;
+        r.boxes = .{ fixtures.box(0, 0, 100, 100, 0), fixtures.box(0, 0, 100, 40, 1) };
+        r.scenes = .{.{ .id = 1, .list = &r.list, .boxes = &r.boxes }};
+        r.state = .init(gpa);
+        const sink: root.Sink = .{
+            .context = &r.probe,
+            .outcome = kbd.Probe.outcome,
+            .key = kbd.Probe.taken,
+            .picture = kbd.Probe.picture,
+        };
+        r.i = try Interact.open(gpa, &r.win, undefined, undefined, &r.l, sink);
+        r.i.scenes = &r.scenes;
+    }
+
+    fn close(r: *Rig) void {
+        r.i.close();
+        r.state.deinit();
+        inline for (.{ &r.l.hover, &r.l.host, &r.l.focus }) |m| r.l.gpa.free(m.id);
+        var it = r.l.scenes.valueIterator();
+        while (it.next()) |sc| sc.map.deinit(r.l.gpa);
+        r.l.scenes.deinit(r.l.gpa);
+        r.l.motions.deinit(r.l.gpa);
+        r.events.deinit();
+    }
+
+    fn touch(r: *Rig, id: u32, phase: window.TouchPhase, at: [2]f32, ms: u64) bool {
+        const t: window.Touch = .{ .id = id, .phase = phase, .x = at[0], .y = at[1] };
+        return event(r.i, r.state.allocator(), t, ms * std.time.ns_per_ms);
+    }
+
+    fn entry(r: *Rig) *layout.Entry {
+        return r.l.find(1, "list").?;
+    }
+};
+
+test "a touch inside the slop presses, past the slop it scrolls one axis and flings to its end" {
+    var r: Rig = undefined;
+    try r.open();
+    defer r.close();
+    _ = r.touch(1, .down, .{ 50, 30 }, 0);
+    _ = r.touch(1, .move, .{ 55, 24 }, 5);
+    try std.testing.expectEqual(Mode.tap, r.i.touch.mode);
+    try std.testing.expectEqualStrings("row", r.i.press.?.id);
+    _ = r.touch(1, .up, .{ 55, 24 }, 10);
+    try std.testing.expectEqualStrings("row", r.probe.sent);
+    try std.testing.expect(r.i.hover == null and r.i.touch.count == 0);
+    r.probe.sent = "";
+    r.i.clicked_ms = 0;
+    _ = r.touch(2, .down, .{ 50, 30 }, 100);
+    try std.testing.expect(r.touch(2, .move, .{ 56, 10 }, 120));
+    try std.testing.expectEqual(Mode.scroll, r.i.touch.mode);
+    try std.testing.expect(r.i.press == null and !r.i.down);
+    try std.testing.expectEqual(20, r.entry().scroll[1]);
+    _ = r.touch(2, .move, .{ 90, 0 }, 130);
+    try std.testing.expectEqual(0, r.entry().scroll[0]);
+    try std.testing.expectEqual(30, r.entry().scroll[1]);
+    try std.testing.expect(r.touch(2, .up, .{ 90, 0 }, 140));
+    const e = r.entry();
+    try std.testing.expect(e.glide[1].active and !e.glide[0].active);
+    try std.testing.expectApproxEqAbs(30 + reach_ms, @as(f32, @floatCast(e.glide[1].to)), 0.01);
+    const end = @as(f64, @floatFromInt(units.clock(.MONOTONIC))) / 1e6 + 1000;
+    layout.current(e, end);
+    try std.testing.expect(!e.glide[1].active);
+    try std.testing.expectApproxEqAbs(30 + reach_ms, e.scroll[1], 0.01);
+    try std.testing.expectEqualStrings("", r.probe.sent);
+}
+
+test "a touch on a moving list stops it and presses nothing" {
+    var r: Rig = undefined;
+    try r.open();
+    defer r.close();
+    _ = r.touch(1, .down, .{ 50, 30 }, 0);
+    _ = r.touch(1, .move, .{ 50, 10 }, 20);
+    _ = r.touch(1, .up, .{ 50, 0 }, 30);
+    try std.testing.expect(r.entry().glide[1].active);
+    _ = r.touch(1, .down, .{ 50, 30 }, 40);
+    try std.testing.expectEqual(Mode.caught, r.i.touch.mode);
+    try std.testing.expect(!r.entry().glide[1].active and r.i.press == null);
+    _ = r.touch(1, .up, .{ 50, 30 }, 50);
+    try std.testing.expectEqualStrings("", r.probe.sent);
+}
+
+test "a long touch sends the secondary action and a cancel drops the press" {
+    var r: Rig = undefined;
+    try r.open();
+    defer r.close();
+    _ = r.touch(1, .down, .{ 50, 20 }, 0);
+    try std.testing.expect(r.i.touch.timer != null);
+    hold(r.i);
+    try std.testing.expectEqual(Mode.spent, r.i.touch.mode);
+    try std.testing.expectEqualStrings("row", r.probe.sent);
+    try std.testing.expect(r.i.press == null and !r.i.down);
+    _ = r.touch(1, .up, .{ 50, 20 }, 600);
+    r.probe.sent = "";
+    r.i.clicked_ms = 0;
+    _ = r.touch(4, .down, .{ 50, 20 }, 700);
+    try std.testing.expect(r.i.down);
+    _ = r.touch(4, .cancel, .{ 0, 0 }, 710);
+    try std.testing.expect(r.i.press == null and !r.i.down);
+    try std.testing.expectEqual(0, r.i.touch.contacts().len);
+    hold(r.i);
+    _ = r.touch(4, .up, .{ 50, 20 }, 720);
+    try std.testing.expectEqualStrings("", r.probe.sent);
+}
+
+test "a second contact is tracked by its identifier and drops the press of the first" {
+    var r: Rig = undefined;
+    try r.open();
+    defer r.close();
+    _ = r.touch(7, .down, .{ 50, 20 }, 0);
+    _ = r.touch(9, .down, .{ 50, 60 }, 10);
+    const held = r.i.touch.contacts();
+    try std.testing.expectEqual(2, held.len);
+    try std.testing.expectEqual(7, held[0].id);
+    try std.testing.expectEqual(9, held[1].id);
+    try std.testing.expectEqual(Mode.spent, r.i.touch.mode);
+    try std.testing.expect(r.i.press == null);
+    _ = r.touch(9, .move, .{ 60, 80 }, 20);
+    try std.testing.expectEqual(80, r.i.touch.contacts()[1].at[1]);
+    _ = r.touch(7, .up, .{ 50, 20 }, 30);
+    try std.testing.expectEqual(1, r.i.touch.contacts().len);
+    try std.testing.expectEqual(null, r.i.touch.primary);
+    _ = r.touch(9, .up, .{ 60, 80 }, 40);
+    try std.testing.expectEqual(0, r.i.touch.contacts().len);
+    try std.testing.expectEqualStrings("", r.probe.sent);
+}

@@ -347,6 +347,10 @@ pub fn scaleEvent(event: window.Event, zoom: f32) window.Event {
             at.dx /= zoom;
             at.dy /= zoom;
         },
+        .touch => |*at| {
+            at.x /= zoom;
+            at.y /= zoom;
+        },
         else => {},
     }
     return scaled;
@@ -381,8 +385,12 @@ pub fn anchorRect(
 
 pub fn outsidePress(overlay: ?Overlay, ix: *interact.Interact, scaled: window.Event) bool {
     const o = overlay orelse return false;
-    if (o.tip or scaled != .press) return false;
-    const point = [2]f32{ scaled.press.x, scaled.press.y };
+    if (o.tip) return false;
+    const point: [2]f32 = switch (scaled) {
+        .press => |p| .{ p.x, p.y },
+        .touch => |t| if (t.phase == .down) .{ t.x, t.y } else return false,
+        else => return false,
+    };
     const owner = if (ix.hit(point)) |h| ix.scenes[h.s].id else 0;
     if (owner == scene_id) return false;
     ix.input_ns = units.clock(.MONOTONIC);

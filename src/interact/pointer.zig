@@ -540,6 +540,18 @@ pub fn release(i: *Interact, arena: Allocator, p: window.Pointer) void {
     i.send(arena, at.s, at.n, .drag, .{ .text = said catch return });
 }
 
+pub fn cancel(i: *Interact) void {
+    if (comptime glass) _ = letGo(i);
+    i.down = false;
+    ted.release(i);
+    i.touchRef(i.press);
+    i.assign(&i.press, 0, null);
+    i.assign(&i.drag.source, 0, null);
+    i.assign(&i.drag.drop, 0, null);
+    const hold = i.drag.hold;
+    i.drag = .{ .hold = hold };
+}
+
 fn dragMove(i: *Interact, arena: Allocator) void {
     const src = i.drag.source orelse return;
     const sh = i.find(src.scene, src.id) orelse return;

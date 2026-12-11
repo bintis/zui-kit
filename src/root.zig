@@ -85,6 +85,7 @@ test {
     _ = @import("layout/popup_test.zig");
     _ = interact;
     _ = @import("interact/pointer.zig");
+    _ = @import("interact/touch.zig");
     _ = @import("interact/keys.zig");
     _ = @import("interact/edit.zig");
     _ = @import("interact/history.zig");

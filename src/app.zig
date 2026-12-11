@@ -90,6 +90,7 @@ pub const Host = struct {
     timed: ?*const fn (*anyopaque, i64) ?i64 = null,
     first_drawn: ?*const fn (*anyopaque) void = null,
     rest: ?*const fn (*anyopaque) void = null,
+    lifecycle: ?*const fn (*anyopaque, window.Lifecycle) void = null,
 };
 
 pub fn wallMs() i64 {
@@ -129,6 +130,8 @@ pub const Driver = struct {
     change_timer: loop.Timer = undefined,
     rest_timer: loop.Timer = undefined,
     rest_ns: u64 = 0,
+    insets: [4]f32 = @splat(0),
+    keyboard: units.Rect = .{},
     faults: u64 = 0,
     refitting: bool = false,
     release_timer: ?loop.Timer = null,
@@ -450,6 +453,13 @@ pub const Driver = struct {
         if (d.host.rest) |f| f(d.host.context);
     }
 
+    fn place(d: *Driver) void {
+        const zoom = if (d.zoom > 0) d.zoom else 1;
+        for (&d.layout.insets, d.insets) |*to, from| to.* = from / zoom;
+        const k = d.keyboard;
+        d.layout.keyboard = .{ .x = k.x / zoom, .y = k.y / zoom, .w = k.w / zoom, .h = k.h / zoom };
+    }
+
     fn armRelease(d: *Driver) void {
         if (d.release_timer) |t| d.events.arm(t, release_ms);
     }
@@ -483,6 +493,7 @@ pub const Driver = struct {
                 if (!d.ready) d.openModules() catch return d.host.close(d.host.context, .failed);
                 d.painter.resize(size);
                 d.interact.event(d.event_arena.allocator(), event);
+                d.place();
                 if (d.host.resized) |f| f(d.host.context, size);
                 d.window.draw_now = true;
                 d.requestFrame();
@@ -490,6 +501,37 @@ pub const Driver = struct {
             .close => d.host.close(d.host.context, .requested),
             .disconnected => d.host.close(d.host.context, .failed),
             .token => |token| d.window.activate(if (token.len == 0) null else token),
+            .lifecycle => |phase| {
+                if (d.ready) switch (phase) {
+                    .background => {
+                        _ = d.hideWindow();
+                        d.rest();
+                    },
+                    .foreground => {
+                        d.showWindow();
+                        d.requestFrame();
+                    },
+                    .memory_warning => {
+                        d.rest();
+                        d.releasePages();
+                    },
+                };
+                if (d.host.lifecycle) |f| f(d.host.context, phase);
+            },
+            .insets => |edges| {
+                d.insets = edges;
+                if (d.ready) {
+                    d.place();
+                    d.requestFrame();
+                }
+            },
+            .keyboard => |rect| {
+                d.keyboard = rect;
+                if (d.ready) {
+                    d.place();
+                    d.requestFrame();
+                }
+            },
             .appearance => |a| if (d.ready) {
                 if (comptime features.active.glass) {
                     d.painter.setAccess(.{
@@ -906,6 +948,7 @@ const StubHost = struct {
     next_ms: ?i64 = null,
     timed_hits: u32 = 0,
     closed: ?CloseReason = null,
+    phase: ?window.Lifecycle = null,
 
     fn host(h: *StubHost) Host {
         return .{
@@ -914,7 +957,13 @@ const StubHost = struct {
             .style = style,
             .close = close,
             .timed = timed,
+            .lifecycle = lifecycle,
         };
+    }
+
+    fn lifecycle(raw: *anyopaque, phase: window.Lifecycle) void {
+        const h: *StubHost = @ptrCast(@alignCast(raw));
+        h.phase = phase;
     }
 
     fn compose(
@@ -1346,5 +1395,62 @@ test "hideWindow, showWindow, and applyDisplay update visibility, pacing, and ba
         try std.testing.expect(d.hidden and win.hidden and !d.drawn and !d.reported);
         d.showWindow();
         try std.testing.expect(!d.hidden and !win.hidden and d.stale);
+    }
+}
+
+test "a lifecycle phase reaches the host; insets and keyboard reach the layout in pointer units" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var events: loop.Loop = try .init(std.testing.allocator, .{});
+    defer events.deinit();
+    var win: window.Window = undefined;
+    try fixtures.idleWindow(&win, &events);
+    const Canvas = @typeInfo(@FieldType(paint.Painter, "canvas")).pointer.child;
+    const Target = @typeInfo(@FieldType(Canvas, "target")).pointer.child;
+    var target: Target = .{ .device = undefined, .width = 1, .height = 1, .whole = false };
+    var canvas: Canvas = undefined;
+    canvas.target = &target;
+    var painter: paint.Painter = .{
+        .gpa = a,
+        .canvas = &canvas,
+        .scene = undefined,
+        .arena = .init(a),
+        .scale = 1,
+        .trace = false,
+    };
+    var lay: layout_module.Layout = .{ .gpa = a, .texts = undefined };
+    var stub: StubHost = .{};
+    var d: Driver = .{
+        .gpa = a,
+        .events = loop.EventLoop.from(&events),
+        .host = stub.host(),
+        .window = &win,
+        .painter = &painter,
+        .layout = &lay,
+        .frame_arena = .init(a),
+        .event_arena = .init(a),
+        .overlay_arena = .init(a),
+    };
+    d.onEvent(.{ .lifecycle = .background });
+    try std.testing.expectEqual(window.Lifecycle.background, stub.phase.?);
+    try std.testing.expect(!d.hidden);
+    d.onEvent(.{ .insets = .{ 40, 0, 68, 0 } });
+    try std.testing.expectEqual([4]f32{ 40, 0, 68, 0 }, d.insets);
+    try std.testing.expectEqual([4]f32{ 0, 0, 0, 0 }, lay.insets);
+    d.ready = true;
+    d.zoom = 2;
+    d.stale = false;
+    d.onEvent(.{ .insets = .{ 40, 0, 68, 0 } });
+    try std.testing.expectEqual([4]f32{ 20, 0, 34, 0 }, lay.insets);
+    d.onEvent(.{ .keyboard = .{ .x = 0, .y = 500, .w = 400, .h = 300 } });
+    try std.testing.expectEqual(units.Rect{ .x = 0, .y = 250, .w = 200, .h = 150 }, lay.keyboard);
+    try std.testing.expect(d.stale);
+    if (@hasField(window.Window, "hidden")) {
+        d.hidden = true;
+        d.stale = false;
+        d.onEvent(.{ .lifecycle = .foreground });
+        try std.testing.expectEqual(window.Lifecycle.foreground, stub.phase.?);
+        try std.testing.expect(!d.hidden and d.stale and target.whole);
     }
 }

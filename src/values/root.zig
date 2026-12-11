@@ -41,6 +41,7 @@ pub const WritingMode = enum(u16) { horizontal, vertical_rl, vertical_lr };
 pub const DropAxis = enum(u16) { horizontal, vertical, end };
 pub const DragTarget = enum(u16) { window, local, minimize, maximize, close, main };
 pub const FilePickerMode = enum(u16) { file, files, directory, save };
+pub const InputKind = enum(u16) { text, search, number, url };
 pub const LocalSuggestionSource = enum(u16) { font_families };
 
 pub const ColorStop = struct { color: [4]f32, position: f32 };

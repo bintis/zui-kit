@@ -120,7 +120,12 @@ fn syncInput(i: *Interact) void {
     const h = current(i) orelse return i.win.setTextInput(null);
     const ed = &i.ed;
     const text = ed.buf.items;
-    const multi = i.scenes[h.s].list[h.n].widget == .text_area;
+    const node = &i.scenes[h.s].list[h.n];
+    const multi = node.widget == .text_area;
+    const kind: types.InputKind = switch (node.widget) {
+        .text_input => |t| t.kind,
+        else => .text,
+    };
     var g = geometry(i, h);
     const size: [2]f32 = if (multi) .{ g.rect.w, 0 } else .{ g.rect.w, g.rect.h };
     const c = i.texts.caret(text, size, &g.style, ed.caret);
@@ -131,7 +136,13 @@ fn syncInput(i: *Interact) void {
     const zoom: @Vector(4, f32) = @splat(i.painter.zoom);
     const box = zoom * @Vector(4, f32){ g.rect.x + c.x, g.rect.y + c.y - ed.scroll_y, c.w, c.h };
     const caret: root.Rect = .{ .x = box[0], .y = box[1], .w = box[2], .h = box[3] };
-    i.win.setTextInput(.{ .text = text, .cursor = ed.caret, .anchor = ed.anchor, .caret = caret });
+    i.win.setTextInput(.{
+        .text = text,
+        .cursor = ed.caret,
+        .anchor = ed.anchor,
+        .caret = caret,
+        .kind = kind,
+    });
 }
 
 pub fn enter(i: *Interact) void {

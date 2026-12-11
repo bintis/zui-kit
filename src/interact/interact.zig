@@ -13,6 +13,7 @@ const controls = @import("../layout/controls.zig");
 const dmg = @import("damage.zig");
 const ptr = @import("pointer.zig");
 const kbd = @import("keys.zig");
+const tch = @import("touch.zig");
 const ted = @import("edit.zig");
 pub const history = @import("history.zig");
 pub const History = history.History;
@@ -108,6 +109,7 @@ pub const Interact = struct {
     clicked_at: [2]f32 = .{ 0, 0 },
     title_h: f32 = 0,
     drag: ptr.Drag = .{},
+    touch: tch.State = .{},
     ed: ted.Edit = .{},
     sel: selection.Selection = .{},
 
@@ -133,8 +135,10 @@ pub const Interact = struct {
 
     pub fn close(i: *Interact) void {
         if (i.drag.hold) |timer| i.win.events.removeTimer(timer);
+        if (i.touch.timer) |timer| i.win.events.removeTimer(timer);
         const rs = .{ &i.hover, &i.press, &i.released, &i.focus_ref, &i.lens };
-        inline for (rs ++ .{ &i.drag.source, &i.drag.drop }) |r| i.assign(r, 0, null);
+        const held = .{ &i.drag.source, &i.drag.drop, &i.touch.from };
+        inline for (rs ++ held) |r| i.assign(r, 0, null);
         i.ed.deinit(i.gpa);
         i.sel.deinit(i.gpa);
         i.rows.deinit(i.gpa);
@@ -230,14 +234,15 @@ pub const Interact = struct {
 
     pub fn event(i: *Interact, arena: Allocator, e: window.Event) void {
         const urgent = switch (e) {
-            .press, .release, .scroll => true,
+            .press, .release, .scroll, .touch => true,
             .motion => i.down,
             .key => |k| k.down,
             else => false,
         };
         if (urgent) i.input_ns = units.clock(.MONOTONIC);
         if (urgent) i.win.draw_now = true;
-        if (urgent and (e == .press or e == .key)) i.waiting = false;
+        const began = e == .touch and e.touch.phase == .down;
+        if (urgent and (e == .press or e == .key or began)) i.waiting = false;
         if (i.down and (e == .leave or (e == .press and e.press.button == 1))) {
             i.used = true;
             ptr.release(i, arena, .{ .x = i.point[0], .y = i.point[1], .button = 1 });
@@ -263,7 +268,9 @@ pub const Interact = struct {
             .preedit => |p| ted.preedit(i, p),
             .delete_text => |d| ted.deleteAround(i, d),
             .resize => lost = true,
+            .touch => |t| lost = tch.event(i, arena, t, units.clock(.MONOTONIC)),
             .frame, .close, .disconnected, .token, .appearance, .paste_image => {},
+            .lifecycle, .insets, .keyboard => {},
         }
         if (!lost) return;
         const menu = ptr.openPopup(i) orelse return;
