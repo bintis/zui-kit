@@ -594,7 +594,8 @@ pub const Window = struct {
         send(void, w.layer, "setContentsScale:", .{factor});
         const pixels: Point = .{ .x = bounds.size.x * factor, .y = bounds.size.y * factor };
         send(void, w.layer, "setDrawableSize:", .{pixels});
-        return .{ .width = whole[0], .height = whole[1], .scale = @floatCast(factor), .screen = side };
+        const scale: f32 = @floatCast(factor);
+        return .{ .width = whole[0], .height = whole[1], .scale = scale, .screen = side };
     }
 
     fn frameReady(w: *Window) void {
