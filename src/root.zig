@@ -72,6 +72,7 @@ test {
     _ = @import("window/appearance.zig");
     _ = @import("window/apple_text.zig");
     _ = @import("window/uikit_input.zig");
+    _ = @import("window/handover.zig");
     _ = @import("window/android_input.zig");
     _ = @import("window/android_ime.zig");
     _ = @import("text/fonts_xml.zig");

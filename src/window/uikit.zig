@@ -7,6 +7,7 @@ const api = @import("window.zig");
 const units = @import("../units.zig");
 const apple_text = @import("apple_text.zig");
 const input = @import("uikit_input.zig");
+const handover = @import("handover.zig");
 const log = std.log.scoped(.uikit);
 
 const Id = objc.Id;
@@ -28,6 +29,8 @@ const backspace_usage = 42;
 
 const Flag = *const fn () callconv(.c) u8;
 const Work = *const fn (?*anyopaque) callconv(.c) void;
+const Note = struct { event: api.Event, text: Id = null };
+const note_limit = 256;
 
 extern "c" var _dispatch_main_q: u8;
 extern "c" fn dispatch_sync_f(queue: *anyopaque, context: ?*anyopaque, work: Work) void;
@@ -245,9 +248,15 @@ pub const Window = struct {
     logical: [2]u32 = .{ 1, 1 },
     factor: f32 = 1,
     text_input: ?api.TextInput = null,
+    text_data: Id = null,
     current_appearance: api.Appearance = .{},
     marked: Id = null,
     marked_loc: usize = 0,
+    notes: handover.Ring(Note, note_limit) = .{},
+    wake: ?*loop.Waker = null,
+    watcher: loop.Watcher = .{},
+    inside: bool = false,
+    live: bool = true,
     clip: Id = null,
     contacts: input.Contacts = .{},
     input_delegate: Id = null,
@@ -260,7 +269,6 @@ pub const Window = struct {
         sink: api.Sink,
     ) api.Error!*Window {
         if (pthread_main_np() == 0) return onMain(open, .{ gpa, events, options, sink });
-        _ = options;
         const s = load() catch return failed("load");
         const pool = s.rt.objc_autoreleasePoolPush();
         defer s.rt.objc_autoreleasePoolPop(pool);
@@ -290,11 +298,14 @@ pub const Window = struct {
         objc.slot(Window, view, s.view_offset).* = w;
         errdefer w.release();
         w.timer = events.addTimer(.init(w, frameReady)) catch return failed("timer");
+        w.wake = loop.Waker.create(gpa) catch return failed("waker");
+        const cb = loop.SourceCallback.init(w, ready);
+        events.watch(&w.watcher, w.wake.?.fd, .read, cb) catch return failed("watch");
         send(void, view, "setMultipleTouchEnabled:", .{@as(u8, 1)});
         send(void, w.layer, "setOpaque:", .{@as(u8, 0)});
         send(void, controller, "setView:", .{view});
         send(void, window, "setRootViewController:", .{controller});
-        w.readSize();
+        w.deliver(.{ .resize = w.readSize() });
         w.current_appearance = w.detect();
         send(void, window, "makeKeyAndVisible", .{});
         s.window = w;
@@ -304,6 +315,10 @@ pub const Window = struct {
 
     fn release(w: *Window) void {
         if (w.timer) |t| w.events.removeTimer(t);
+        w.events.unwatch(&w.watcher);
+        if (w.wake) |waker| waker.release();
+        if (w.text_data != null) send(void, w.text_data, "release", .{});
+        while (w.notes.pop()) |note| drop(note);
         if (w.marked != null) send(void, w.marked, "release", .{});
         if (w.clip != null) send(void, w.clip, "release", .{});
         objc.slot(Window, w.view, w.shared.view_offset).* = null;
@@ -319,6 +334,10 @@ pub const Window = struct {
     }
 
     pub fn close(w: *Window) void {
+        if (w.inside) {
+            w.live = false;
+            return;
+        }
         if (pthread_main_np() == 0) return onMain(close, .{w});
         w.release();
         w.gpa.destroy(w);
@@ -428,7 +447,7 @@ pub const Window = struct {
         else
             true;
         w.notify("textWillChange:");
-        w.text_input = state;
+        w.text_input = w.own(state);
         w.notify("textDidChange:");
         if (state == null) {
             _ = send(u8, w.view, "resignFirstResponder", .{});
@@ -441,19 +460,89 @@ pub const Window = struct {
         if (kind_changed) send(void, w.view, "reloadInputViews", .{});
     }
 
+    fn own(w: *Window, state: ?api.TextInput) ?api.TextInput {
+        if (w.text_data != null) send(void, w.text_data, "release", .{});
+        w.text_data = null;
+        var kept = state orelse return null;
+        const made = send(Id, classOf("NSData"), "alloc", .{});
+        const length_of = kept.text.len;
+        const data = send(Id, made, "initWithBytes:length:", .{ kept.text.ptr, length_of }) orelse {
+            log.err("text input failed at copy", .{});
+            kept.text = "";
+            return kept;
+        };
+        w.text_data = data;
+        const bytes = send(?[*]const u8, data, "bytes", .{});
+        kept.text = if (bytes) |b| b[0..length_of] else "";
+        return kept;
+    }
+
     pub fn appearance(w: *const Window) api.Appearance {
         return w.current_appearance;
     }
 
     pub fn refreshAppearance(w: *Window) void {
-        const next = w.detect();
-        if (!std.meta.eql(next, w.current_appearance)) {
-            w.current_appearance = next;
-            w.emit(.{ .appearance = next });
-        }
+        w.emit(.{ .appearance = w.detect() });
     }
 
     pub fn emit(w: *Window, event: api.Event) void {
+        if (pthread_main_np() != 0) return w.post(event);
+        w.deliver(event);
+    }
+
+    fn post(w: *Window, event: api.Event) void {
+        var note: Note = .{ .event = event };
+        const text = textOf(&note.event);
+        if (text != null and text.?.*.len != 0) {
+            note.text = string(text.?.*) orelse return log.err("hand-over failed at text", .{});
+        }
+        if (!w.notes.push(note)) {
+            drop(note);
+            return log.err("hand-over failed at queue", .{});
+        }
+        if (w.wake) |waker| waker.wake();
+    }
+
+    fn ready(w: *Window, readiness: loop.Readiness) void {
+        if (readiness.readable) _ = w.wake.?.drain();
+        const rt = w.shared.rt;
+        const pool = rt.objc_autoreleasePoolPush();
+        defer rt.objc_autoreleasePoolPop(pool);
+        w.inside = true;
+        while (w.live) {
+            var note = w.notes.pop() orelse break;
+            if (note.text != null) textOf(&note.event).?.* = utf8(note.text);
+            w.deliver(note.event);
+            drop(note);
+        }
+        w.inside = false;
+        if (!w.live) w.close();
+    }
+
+    fn deliver(w: *Window, event: api.Event) void {
+        switch (event) {
+            .resize => |next| {
+                w.logical = .{ next.width, next.height };
+                w.factor = next.scale;
+                if (!w.shown) return;
+            },
+            .insets => if (!w.shown) return,
+            .appearance => |next| {
+                if (std.meta.eql(next, w.current_appearance)) return;
+                w.current_appearance = next;
+            },
+            .lifecycle => |phase| switch (phase) {
+                .background => w.background = true,
+                .foreground => {
+                    if (!w.background) return;
+                    w.background = false;
+                    w.sink.event(w.sink.context, event);
+                    return w.requestFrame(0);
+                },
+                .memory_warning => {},
+            },
+            else => {},
+        }
         w.sink.event(w.sink.context, event);
     }
 
@@ -485,19 +574,18 @@ pub const Window = struct {
         return input.insets(send(input.EdgeInsets, w.view, "safeAreaInsets", .{}));
     }
 
-    fn readSize(w: *Window) void {
+    fn readSize(w: *Window) api.Size {
         const bounds = objc.rect(w.view, "bounds");
         const screen = send(Id, classOf("UIScreen"), "mainScreen", .{});
         const factor = send(f64, screen, "scale", .{});
         const least: @Vector(2, f64) = @splat(1);
         const points: @Vector(2, f64) = .{ bounds.size.x, bounds.size.y };
         const whole: @Vector(2, u32) = @intFromFloat(@max(least, @round(points)));
-        w.logical = whole;
-        w.factor = @floatCast(factor);
         send(void, w.view, "setContentScaleFactor:", .{factor});
         send(void, w.layer, "setContentsScale:", .{factor});
         const pixels: Point = .{ .x = bounds.size.x * factor, .y = bounds.size.y * factor };
         send(void, w.layer, "setDrawableSize:", .{pixels});
+        return .{ .width = whole[0], .height = whole[1], .scale = @floatCast(factor) };
     }
 
     fn frameReady(w: *Window) void {
@@ -547,14 +635,13 @@ fn ignore(_: Id, _: Sel, _: Id) callconv(.c) void {}
 fn layout(self: Id, _: Sel) callconv(.c) void {
     objc.sendSuper(void, self, "UIView", "layoutSubviews", .{});
     const w = owner(self) orelse return;
-    w.readSize();
-    if (w.shown) w.emit(.{ .resize = w.size() });
+    w.emit(.{ .resize = w.readSize() });
 }
 
 fn insetsChanged(self: Id, _: Sel) callconv(.c) void {
     objc.sendSuper(void, self, "UIView", "safeAreaInsetsDidChange", .{});
     const w = owner(self) orelse return;
-    if (w.shown) w.emit(.{ .insets = w.safeInsets() });
+    w.emit(.{ .insets = w.safeInsets() });
 }
 
 fn traitsChanged(self: Id, _: Sel, previous: Id) callconv(.c) void {
@@ -910,6 +997,19 @@ fn finish(given: Start) void {
     std.process.exit(given.run(given.context));
 }
 
+fn textOf(event: *api.Event) ?*[]const u8 {
+    return switch (event.*) {
+        .text, .paste => |*text| text,
+        .preedit => |*edit| &edit.text,
+        .key => |*key| &key.text,
+        else => null,
+    };
+}
+
+fn drop(note: Note) void {
+    if (note.text != null) send(void, note.text, "release", .{});
+}
+
 fn failed(step: []const u8) error{Unavailable} {
     log.err("window open failed at {s}", .{step});
     return error.Unavailable;
@@ -936,15 +1036,11 @@ fn onMain(
 fn backgrounded(_: Id, _: Sel, _: Id) callconv(.c) void {
     const w = current() orelse return;
     w.emit(.{ .lifecycle = .background });
-    w.background = true;
 }
 
 fn foregrounded(_: Id, _: Sel, _: Id) callconv(.c) void {
     const w = current() orelse return;
-    if (!w.background) return;
-    w.background = false;
     w.emit(.{ .lifecycle = .foreground });
-    w.requestFrame(0);
 }
 
 fn warned(_: Id, _: Sel, _: Id) callconv(.c) void {

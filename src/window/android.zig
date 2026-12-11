@@ -6,6 +6,7 @@ const loop = @import("loop");
 const api = @import("window.zig");
 const input = @import("android_input.zig");
 const ime = @import("android_ime.zig");
+const handover = @import("handover.zig");
 
 const linux = std.os.linux;
 
@@ -151,9 +152,7 @@ const Shared = struct {
     ack: ?*loop.Waker = null,
     owned: bool = false,
     running: bool = false,
-    notes: [note_limit]Note = undefined,
-    head: usize = 0,
-    len: usize = 0,
+    notes: handover.Ring(Note, note_limit) = .{},
     contacts: input.Contacts = .{},
     buttons: i32 = 0,
     field: ime.Field = .{},
@@ -203,21 +202,11 @@ fn waitFor(waker: *loop.Waker, timeout_ms: i32) void {
 }
 
 fn push(note: Note) void {
-    const s = hold();
-    defer unhold(s);
-    if (s.len == note_limit) return;
-    s.notes[(s.head + s.len) % note_limit] = note;
-    s.len += 1;
+    _ = shared.notes.push(note);
 }
 
 fn pop() ?Note {
-    const s = hold();
-    defer unhold(s);
-    if (s.len == 0) return null;
-    const note = s.notes[s.head];
-    s.head = (s.head + 1) % note_limit;
-    s.len -= 1;
-    return note;
+    return shared.notes.pop();
 }
 
 fn poke() void {
