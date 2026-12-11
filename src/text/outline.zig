@@ -66,7 +66,8 @@ pub const Outline = struct {
         const h = ((box.yMax + 63) >> 6) - bottom;
         if (w < 1 or h < 1 or w >= side or h >= side) return null;
         c.FT_Outline_Translate(&path, -left * 64, -bottom * 64);
-        pixels.resize(gpa, @intCast(w * h)) catch return null;
+        pixels.ensureTotalCapacityPrecise(gpa, @intCast(w * h)) catch return null;
+        pixels.items.len = @intCast(w * h);
         @memset(pixels.items, 0);
         const target: c.FT_Bitmap = .{
             .rows = @intCast(h),

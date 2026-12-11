@@ -409,7 +409,8 @@ fn createBundle(
         .optimize = optimize,
         .link_libc = !android,
     });
-    if (android) addNdkIncludes(b, target, text_c);
+    const ios = target.result.os.tag == .ios;
+    if (android or ios) addNdkIncludes(b, target, text_c);
     if (!native) {
         for ([_][]const u8{ "freetype2", "harfbuzz", "fontconfig" }) |name| {
             text_c.linkSystemLibrary(name, .{});
@@ -602,7 +603,8 @@ fn resolveZui(
             .optimize = optimize,
             .link_libc = !android,
         });
-        if (android) addNdkIncludes(b, target, vulkan);
+        const ios = target.result.os.tag == .ios;
+        if (android or ios) addNdkIncludes(b, target, vulkan);
         if (env.get("ZUI_VULKAN_INCLUDE")) |path| vulkan.addIncludePath(.{ .cwd_relative = path });
         zui.addImport("vulkan", vulkan.createModule());
         const os = target.result.os.tag;
@@ -724,6 +726,10 @@ fn addNdkIncludes(
         return;
     for ([_]?[]const u8{ libc.include_dir, libc.sys_include_dir }) |dir| {
         item.addSystemIncludePath(.{ .cwd_relative = dir orelse continue });
+    }
+    const level = b.fmt("{d}", .{target.result.os.version_range.linux.android});
+    for ([_][]const u8{ "__ANDROID_MIN_SDK_VERSION__", "__ANDROID_API__" }) |name| {
+        item.defineCMacro(name, level);
     }
 }
 
