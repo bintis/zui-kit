@@ -150,8 +150,6 @@ pub const Driver = struct {
     blur_offered: bool = false,
     zoom: f32 = 1,
     fit_content: bool = false,
-    probe_timer: ?loop.Timer = null,
-    probe: [4]u32 = @splat(0),
 
     pub fn open(
         d: *Driver,
@@ -197,17 +195,6 @@ pub const Driver = struct {
         errdefer events.unwatch(&d.wake_watcher);
         const sink: window.Sink = .{ .context = d, .event = onEventCb };
         d.window = try window.Window.open(gpa, events, options.window, sink);
-        if (builtin.os.tag != .ios) return;
-        d.probe_timer = events.addTimer(.init(d, probeFrames)) catch return;
-        events.arm(d.probe_timer.?, 5_000);
-    }
-
-    fn probeFrames(d: *Driver) void {
-        d.probe[3] += 1;
-        const line = "frames at {d} s: {d} events, {d} presented, {d} not presented\n";
-        const at: u32 = if (d.probe[3] == 1) 5 else 20;
-        std.debug.print(line, .{ at, d.probe[0], d.probe[1], d.probe[2] });
-        if (d.probe[3] == 1) d.events.arm(d.probe_timer.?, 15_000);
     }
 
     pub fn close(d: *Driver) void {
@@ -228,7 +215,6 @@ pub const Driver = struct {
         d.events.removeTimer(d.change_timer);
         d.events.removeTimer(d.rest_timer);
         if (d.release_timer) |t| d.events.removeTimer(t);
-        if (d.probe_timer) |t| d.events.removeTimer(t);
         d.events.unwatch(&d.wake_watcher);
         const wref = loop.WakerRef.from(d.wake);
         d.wake.release();
@@ -669,7 +655,6 @@ pub const Driver = struct {
     }
 
     pub fn frame(d: *Driver, ns: u64) void {
-        d.probe[0] +%= 1;
         if (d.hidden or d.detached or !d.ready) return d.window.presented(false);
         const style = d.host.style(d.host.context) orelse return d.window.presented(false);
         if (d.pacer.due(ns, d.interact.input_ns)) |wait_ns| {
@@ -754,9 +739,6 @@ pub const Driver = struct {
     fn settle(d: *Driver, drawn: bool, begun: u64, ns: u64) void {
         _ = units.meter.enter(.submit);
         d.window.presented(d.painter.shown.drawn);
-        d.probe[@as(u8, 2) - @intFromBool(d.painter.shown.drawn)] +%= 1;
-        const first = d.painter.shown.drawn and d.probe[1] == 1;
-        if (builtin.os.tag == .ios and first) std.debug.print("frames: first presented\n", .{});
         if (d.trace and drawn) {
             _ = units.meter.enter(.trace);
             const cpu = units.meter.at_ns - begun;
