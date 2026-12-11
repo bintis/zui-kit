@@ -585,7 +585,8 @@ test "a small picture shows until the large one arrives, and the change damages 
             pictures.getPtr(arrived).?.ready = true;
             i.arrival = false;
             arrive(&i, &.{arrived});
-            try std.testing.expect(i.arrival);        }
+            try std.testing.expect(i.arrival);
+        }
         target.damaged = 0;
         try std.testing.expect(painter.begin(&.{}));
         for (tiers) |tier| for (i.scenes) |sc| walk(&i, sc, tier[0], tier[1]);

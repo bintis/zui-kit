@@ -38,6 +38,7 @@ pub const Layout = struct {
     height: f32 = 0,
     seen: u16 = 0,
     cut: bool = false,
+    early: bool = false,
     dots: Dots = .{},
     slots: []@import("atlas.zig").Slot = &.{},
     stamp: u64 = 0,

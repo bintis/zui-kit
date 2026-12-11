@@ -453,12 +453,12 @@ test "fromBytes decodes SVG and GIF seamlessly when image_formats is enabled" {
     try std.testing.expectEqual(@as(u8, 255), svg_img.data[3]);
 
     const gif_bytes = [_]u8{
-        'G',  'I',  'F',  '8',  '9',  'a',
-        2,    0,    1,    0,    0x80, 0,    0,
-        0,    255,  0,    0,    0,    255,
-        0x2c, 0,    0,    0,    0,    2,    0,    1,    0,    0,
-        2,    2,    0x44, 0x0a, 0,
-        0x3b,
+        'G', 'I',  'F',  '8', '9',  'a',
+        2,   0,    1,    0,   0x80, 0,
+        0,   0,    255,  0,   0,    0,
+        255, 0x2c, 0,    0,   0,    0,
+        2,   0,    1,    0,   0,    2,
+        2,   0x44, 0x0a, 0,   0x3b,
     };
     const gif_img = fromBytes(&gif_bytes) orelse return error.TestUnexpectedResult;
     defer gif_img.release();

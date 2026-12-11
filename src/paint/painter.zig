@@ -57,6 +57,7 @@ pub const Painter = struct {
     zoom: f32 = 1,
     area: Rect = .{},
     shown: zui.Frame = .{ .drawn = false, .more = false, .instances = 0, .draws = 0 },
+    due_ns: u64 = std.math.maxInt(u64),
     levels: [depth_limit]Level = @splat(.{}),
     lost: u32 = 0,
     dirty: bool = false,
@@ -116,6 +117,7 @@ pub const Painter = struct {
         p.levels[0] = .{};
         p.lost = 0;
         p.dirty = false;
+        p.due_ns = std.math.maxInt(u64);
         for (damage) |rect| {
             p.dirty = p.dirty or (rect.w > 0 and rect.h > 0);
             p.canvas.damage(rect);

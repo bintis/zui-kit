@@ -128,6 +128,14 @@ pub fn dim(c: units.Color, a: f32) units.Color {
     return .{ c[0], c[1], c[2], c[3] * a };
 }
 
+pub fn ranged(w: anytype, now_ns: u64, px: f64) struct { f64, u64 } {
+    const ran: f64 = @floatFromInt(now_ns -| w.at_ns);
+    const value = @min(w.max, w.value + w.rate * ran / std.time.ns_per_s);
+    const step = (w.max - w.min) / px / w.rate * std.time.ns_per_s;
+    if (!(w.rate > 0 and value < w.max and step < 9e18)) return .{ value, std.math.maxInt(u64) };
+    return .{ value, now_ns + @as(u64, @intFromFloat(@ceil(step))) };
+}
+
 fn maskText(buf: []u8, source: []const u8) []const u8 {
     const count = @min(
         buf.len / bullet.len,
@@ -491,7 +499,9 @@ pub fn draw(
             const spec = pt.range;
             const tr = track(n, box);
             const span = w.max - w.min;
-            const moved = w.value - w.min;
+            const value, const due = ranged(w, units.clock(.MONOTONIC), tr.w * p.scale);
+            p.due_ns = @min(p.due_ns, if (state.pressed) std.math.maxInt(u64) else due);
+            const moved = (if (state.pressed) w.value else value) - w.min;
             const frac: f32 = if (span > 0) @floatCast(std.math.clamp(moved / span, 0, 1)) else 0;
             const back = if (spec) |g| g.background else dim(s.foreground, 0.25);
             const knob = if (spec) |g| g.thumb else s.foreground;
@@ -827,4 +837,23 @@ test "caretScrollY keeps the caret line inside the visible text_area viewport" {
     try std.testing.expectApproxEqAbs(@as(f32, 140), caretScrollY(140, 140, 20, 60, 200), 0.001);
     try std.testing.expectApproxEqAbs(@as(f32, 120), caretScrollY(140, 120, 20, 60, 200), 0.001);
     try std.testing.expectApproxEqAbs(@as(f32, 0), caretScrollY(50, 20, 20, 60, 40), 0.001);
+}
+
+test "a moving range wakes at its next device pixel and a still or ended range does not" {
+    const s = std.time.ns_per_s;
+    const never = std.math.maxInt(u64);
+    var w: @FieldType(types.Widget, "range") = .{ .max = 60 * s, .value = 30 * s, .rate = s };
+    w.at_ns = 7;
+    const value, const short = ranged(w, 7 + s, 376);
+    try std.testing.expectEqual(@as(f64, 31 * s), value);
+    const pixel: f64 = @floatFromInt(short - 7 - s);
+    try std.testing.expectApproxEqAbs(@as(f64, 159_574_468.1), pixel, 1);
+    w.max = 3600 * s;
+    const long: f64 = @floatFromInt(ranged(w, 7, 376)[1] - 7);
+    try std.testing.expectApproxEqAbs(@as(f64, 9_574_468_085.1), long, 1);
+    w.rate = 0;
+    try std.testing.expectEqual(@as(f64, 30 * s), ranged(w, 7 + s, 376)[0]);
+    try std.testing.expectEqual(never, ranged(w, 7 + s, 376)[1]);
+    w.rate, w.max = .{ s, 30 * s };
+    try std.testing.expectEqual(never, ranged(w, 7 + s, 376)[1]);
 }

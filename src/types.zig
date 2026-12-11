@@ -252,6 +252,8 @@ pub const Widget = union(enum(u16)) {
         max: f64 = 1,
         step: f64 = 0,
         interactive: bool = true,
+        rate: f64 = 0,
+        at_ns: u64 = 0,
     },
     custom: CustomWidget,
 };

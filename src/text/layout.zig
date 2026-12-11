@@ -96,11 +96,15 @@ pub const Text = struct {
     }
 
     pub fn trim(t: *Text, hidden: bool) void {
-        if (t.fonts.makeWanted()) t.clear();
-        if (hidden) {
-            t.clear();
-            t.atlas.trim();
-        } else t.trimLayouts(0);
+        const loaded = t.fonts.makeWanted();
+        var held = t.layouts.valueIterator();
+        while (held.next()) |l| {
+            if (loaded and l.*.early) l.*.seen = t.turn -% 1;
+            if (hidden) t.gpa.free(l.*.slots);
+            if (hidden) l.*.slots = &.{};
+        }
+        t.trimLayouts(0);
+        if (hidden) t.atlas.trim();
         t.atlas.rest();
         _ = t.fonts.closeIdle();
         t.atlas.pixels.clearAndFree(t.gpa);
@@ -185,6 +189,7 @@ pub const Text = struct {
             break :fresh building catch return null;
         };
         built.seen = t.turn;
+        built.early = t.fonts.wanted_n != 0;
         const full = start and !style.wrap and !built.cut and near == null;
         const bounded = if (roomy or built.height <= block) free else key;
         t.layouts.put(t.gpa, if (full) loose else bounded, built) catch {
@@ -299,6 +304,49 @@ test "a rest trim keeps the layouts of the last frame at each rest and drops the
     try std.testing.expectEqual(@as(u32, 1), t.layouts.count());
     t.trim(false);
     try std.testing.expectEqual(@as(u32, 0), t.layouts.count());
+}
+
+test "a hidden rest trim keeps the layouts of the last frame without their atlas slots" {
+    const gpa = std.testing.allocator;
+    const t = try Text.open(gpa, undefined);
+    defer t.close();
+    for ([_]u16{ t.turn, t.turn -% 1 }, 0..) |seen, key| {
+        const held = try gpa.create(Layout);
+        held.* = .{ .seen = seen };
+        try t.layouts.put(gpa, key, held);
+        held.slots = try gpa.alloc(@import("atlas.zig").Slot, 2);
+    }
+    t.trim(true);
+    try std.testing.expectEqual(@as(u32, 1), t.layouts.count());
+    try std.testing.expectEqual(@as(usize, 0), t.layouts.get(0).?.slots.len);
+}
+
+test "a rest trim that loads wanted fonts drops only the layouts shaped while they were wanted" {
+    const gpa = std.testing.allocator;
+    const t = try Text.open(gpa, undefined);
+    defer t.close();
+    for ([_]bool{ false, true }, 0..) |early, key| {
+        const held = try gpa.create(Layout);
+        held.* = .{ .seen = t.turn, .early = early };
+        try t.layouts.put(gpa, key, held);
+    }
+    t.fonts.wanted[0] = .{ .weight = 400, .italic = false, .lang = "" };
+    t.fonts.wanted_n = 1;
+    t.trim(false);
+    try std.testing.expectEqual(@as(u8, 0), t.fonts.wanted_n);
+    try std.testing.expectEqual(@as(u32, 1), t.layouts.count());
+    try std.testing.expect(t.layouts.get(0) != null);
+}
+
+test "a layout shaped while fonts are wanted is marked early" {
+    const t = try Text.open(std.testing.allocator, undefined);
+    defer t.close();
+    const style: Style = .{};
+    t.fonts.wanted[0] = .{ .weight = 400, .italic = false, .lang = "" };
+    t.fonts.wanted_n = 1;
+    defer t.fonts.wanted_n = 0;
+    const got = t.layout("Blue", 500, 4, &style) orelse return error.SkipZigTest;
+    try std.testing.expect(got.early);
 }
 
 test "layout cache key distinguishes OpenType features and italic" {

@@ -157,16 +157,17 @@ pub const Atlas = struct {
         while (it.next()) |s| if (s.value_ptr.page == -1) a.slots.removeByPtr(s.key_ptr);
     }
 
-    fn rasterize(a: *Atlas, face: *Face, id: u32, size: u32, hint: u16, last: bool) Slot {
+    fn rasterize(a: *Atlas, face: *Face, id: u32, size: u32, hint: u16, own: bool) Slot {
         const was = units.meter.enter(.glyph);
         defer _ = units.meter.enter(was);
-        if (face.outline) |font| if (a.jobs) |q| if (q.glyphs.take(hint, font, id, size)) |job| {
-            if (job) |done| {
+        if (face.outline) |font| if (a.jobs) |q| if (q.glyphs.take(hint, font, id, size, own)) |j| {
+            if (j) |done| {
                 units.note("new_glyphs");
                 defer q.glyphs.finish(q.gpa, hint);
                 return a.store(done.box, false, done.pixels.?, done.box.w);
             }
-        } else |_| if (!last) return .{};
+        } else |_| return .{};
+        if (!own) return .{};
         units.note("new_glyphs");
         units.note("own");
         const begun = if (units.meter.on) units.clock(.MONOTONIC) else 0;
@@ -293,9 +294,13 @@ pub const Atlas = struct {
         const stamp = a.stamp ^ (@as(u64, size26) << 40);
         if (l.stamp != stamp or l.slots.len != glyphs.len) {
             if (l.slots.len != glyphs.len) l.slots = a.gpa.alloc(Slot, glyphs.len) catch return;
-            var busy = false;
-            for (0..2) |pass| if (pass == 0 or busy) for (glyphs, l.slots) |g, *held| {
-                if (pass == 1 and held.page != -1) continue;
+            var open: usize = 0;
+            for (0..3) |pass| if (pass == 0 or open != 0) for (0..glyphs.len) |step| {
+                if (step == 0) open = 0;
+                const at = if (pass == 1) glyphs.len - 1 - step else step;
+                const g = &glyphs[at];
+                const held = &l.slots[at];
+                if (pass != 0 and held.page != -1) continue;
                 const key = keyOf(g.face, g.id, size26);
                 const spot = &a.near[@intCast(key >> 54)];
                 held.* = if (spot[0] == key) spot[1] else blk: {
@@ -311,11 +316,12 @@ pub const Atlas = struct {
                     spot.* = .{ key, made };
                     break :blk made;
                 };
-                busy = busy or held.page == -1;
+                open += @intFromBool(held.page == -1);
                 if (held.page >= 0) a.pages.items[@intCast(held.page)].drawn = a.build;
             };
-            a.torn = a.torn or a.stamp ^ (@as(u64, size26) << 40) != stamp;
-            l.stamp = if (a.stamp ^ (@as(u64, size26) << 40) == stamp) stamp else 0;
+            const kept = a.stamp ^ (@as(u64, size26) << 40) == stamp and open == 0;
+            a.torn = a.torn or !kept;
+            l.stamp = if (kept) stamp else 0;
         }
         a.queue.clearRetainingCapacity();
         a.queue.ensureTotalCapacity(a.gpa, glyphs.len) catch return;
@@ -399,7 +405,7 @@ test "a full atlas keeps the glyph pages that the current frame draws" {
     try std.testing.expectEqual(@as(?usize, null), a.victim(true));
 }
 
-test "a glyph whose job runs on the data thread waits for the second pass of the layout" {
+test "the render thread leaves a glyph to its waiting or running job and rasters it not twice" {
     const gpa = std.testing.allocator;
     const raster = @import("raster.zig");
     var f = try Fonts.init(gpa);
@@ -411,10 +417,16 @@ test "a glyph whose job runs on the data thread waits for the second pass of the
     var q: paint.decoder.Queue = .{ .gpa = gpa };
     var a: Atlas = .{ .gpa = gpa, .painter = undefined, .fonts = &f, .jobs = &q };
     const hint = q.glyphs.post(gpa, font, 1, 26 * 64).?;
-    q.glyphs.states[hint - 1].store(raster.running, .release);
     try std.testing.expectEqual(@as(i16, -1), a.rasterize(face, 1, 26 * 64, hint, false).page);
-    try std.testing.expectEqual(raster.running, q.glyphs.states[hint - 1].load(.acquire));
+    try std.testing.expect(q.glyphs.holds(hint, font, 1, 26 * 64));
+    q.glyphs.states[hint - 1].store(raster.running, .release);
+    for ([_]bool{ false, true }) |own| {
+        try std.testing.expectEqual(@as(i16, -1), a.rasterize(face, 1, 26 * 64, hint, own).page);
+        try std.testing.expectEqual(raster.running, q.glyphs.states[hint - 1].load(.acquire));
+    }
     try std.testing.expect(q.glyphs.holds(hint, font, 1, 26 * 64));
     q.glyphs.states[hint - 1].store(raster.free, .release);
+    try std.testing.expectEqual(@as(i16, -1), a.rasterize(face, 2, 26 * 64, 0, false).page);
+    try std.testing.expectEqual(@as(usize, 0), a.pixels.items.len);
     q.glyphs.close(gpa);
 }

@@ -23,6 +23,7 @@ const log = std.log.scoped(.app);
 pub const arena_keep: std.heap.ArenaAllocator.ResetMode = .{ .retain_with_limit = 16 * 1024 };
 const release_ms = 30;
 const idle_release_ms = 50;
+const never = std.math.maxInt(u64);
 const fault_step = 256;
 pub const frame_keep: std.heap.ArenaAllocator.ResetMode = .{ .retain_with_limit = 256 * 1024 };
 
@@ -133,6 +134,7 @@ pub const Driver = struct {
     rest_ns: u64 = 0,
     insets: [4]f32 = @splat(0),
     keyboard: units.Rect = .{},
+    due_ns: u64 = never,
     faults: u64 = 0,
     refitting: bool = false,
     rest_step: u8 = 0,
@@ -386,6 +388,8 @@ pub const Driver = struct {
         }
         const resumed = d.refitting and d.rest_step == 0;
         d.rest_step += 1;
+        const begun = if (d.trace) units.clock(.MONOTONIC) else 0;
+        const faulted = if (d.trace) units.faults(.thread) else 0;
         switch (d.rest_step) {
             1 => {
                 _ = .{ d.event_arena.reset(arena_keep), d.painter.arena.reset(arena_keep) };
@@ -406,6 +410,11 @@ pub const Driver = struct {
                 d.storePipelines();
             },
         }
+        if (d.trace) std.debug.print("rest\tstep={d}\tus={d}\tminflt={d}\n", .{
+            d.rest_step,
+            (units.clock(.MONOTONIC) -| begun) / std.time.ns_per_us,
+            units.faults(.thread) -| faulted,
+        });
         if (resumed or d.rest_step == 4) d.rest_step = 0;
         if (d.rest_step != 0) return d.events.arm(d.rest_timer, 0);
         d.events.disarm(d.rest_timer);
@@ -508,9 +517,23 @@ pub const Driver = struct {
         if (d.release_timer) |t| d.events.arm(t, release_ms);
     }
 
+    fn waken(d: *Driver, now: i64) ?i64 {
+        if (!d.ready) return null;
+        const mono = units.clock(.MONOTONIC);
+        d.due_ns = @min(d.due_ns, d.painter.due_ns);
+        if (d.painter.due_ns <= mono) d.interact.arrival = true;
+        if (d.painter.due_ns <= mono) d.painter.due_ns = never;
+        if (d.due_ns == never) return null;
+        if (d.due_ns > mono) return now + @as(i64, @intCast(loop.ceilMs(d.due_ns - mono)));
+        d.due_ns = never;
+        d.window.requestFrame(0);
+        return null;
+    }
+
     pub fn timed(d: *Driver) void {
         const now = wallMs() + 1;
         var next: ?i64 = if (d.host.timed) |f| f(d.host.context, now) else null;
+        if (d.waken(now)) |at| next = @min(next orelse at, at);
         const due = d.tip_tracker.due_ms != 0 and now >= d.tip_tracker.due_ms;
         const theme = if (due) d.hostTheme() else null;
         const changed = if (due) d.tip_tracker.poll(
@@ -686,7 +709,7 @@ pub const Driver = struct {
         d.painter.look = look;
         const drawn = d.interact.paint();
         d.settle(drawn, begun, ns);
-        d.timed();
+        if (d.due_ns == never) d.timed();
         if (drawn and !d.reported) {
             d.drawn = true;
             d.reported = true;
@@ -736,7 +759,10 @@ pub const Driver = struct {
         if (d.interact.texts.atlas.torn) d.interact.arrival = true;
         if (d.layout.busy or (d.layout.due and !d.painter.moving())) d.stale = true;
         const again = d.stale or d.interact.arrival or d.painter.moving();
-        const long = d.painter.moving() and ns -| d.interact.input_ns > 2_000_000_000;
+        d.due_ns = @min(d.painter.shown.step_ns +| ns, d.painter.due_ns);
+        if (d.due_ns != never) d.timed();
+        const going = d.painter.moving() or d.due_ns != never;
+        const long = going and ns -| d.interact.input_ns > 2_000_000_000;
         if (if (long) ns -| d.rest_ns >= 2_000_000_000 else again or late or d.painter.shown.drawn)
             d.rest_ns = ns;
         if (d.rest_ns == ns) {
@@ -949,8 +975,8 @@ test "a frame trace line keeps its seven leading fields, then names each phase i
         "\tevent_us=1\tcompose_us=2\tlayout_us=3\tshape_us=4\tglyph_us=5" ++
         "\tpaint_us=6\tpicture_us=7\tsubmit_us=8\ttrace_us=9" ++
         "\tshapes=106\tnew_glyphs=200\tface_opens=2\tnew_chains=0\tserved=0\tserved_ns=0" ++
-        "\ttaken=0\town=0\town_ns=0\tmiss_new=0\tmiss_limit=0\tchain_key=0\tminflt=1810\n",
-        w.buffered());
+        "\ttaken=0\town=0\town_ns=0\tmiss_new=0\tmiss_limit=0\tchain_key=0" ++
+        "\tminflt=1810\n", w.buffered());
     const most = std.math.maxInt(u64);
     spent = .initFill(most);
     w = .fixed(&buffer);
@@ -1139,10 +1165,11 @@ test "a press draws at once inside the frame gap, then frames wait; a press clos
     win.frame_wanted = false;
     d.frame(inside_gap_ns);
     try std.testing.expect(!win.frame_wanted);
-    try std.testing.expectEqual(@max(inside_gap_ns, touch.input_ns), d.pacer.at_ns);
+    try std.testing.expectEqual(inside_gap_ns, d.pacer.at_ns);
+    touch.input_ns = inside_gap_ns;
     d.frame(d.pacer.at_ns + std.time.ns_per_ms);
     try std.testing.expect(win.frame_wanted);
-    try std.testing.expectEqual(touch.input_ns, d.pacer.at_ns);
+    try std.testing.expectEqual(inside_gap_ns, d.pacer.at_ns);
     clock.advance(loop.ceilMs(d.pacer.gap_ns - std.time.ns_per_ms) * std.time.ns_per_ms - 1);
     try std.testing.expect(events.waitMs() == -1);
     clock.advance(1);
@@ -1153,7 +1180,7 @@ test "a press draws at once inside the frame gap, then frames wait; a press clos
     try std.testing.expect(d.overlay == null and win.frame_wanted and win.draw_now);
     const menu_ns = d.pacer.at_ns;
     d.stale = false;
-    d.frame(menu_ns + 1);
+    d.frame(touch.input_ns);
     try std.testing.expect(d.pacer.at_ns > menu_ns);
     d.pacer.gap_ns = 4 * std.time.ns_per_ms;
     const slot_ns = d.pacer.at_ns + d.pacer.gap_ns;
@@ -1376,12 +1403,20 @@ test "timed merges host wake with tooltip timer and purgeDecode drops queued ask
         touch.asked.deinit(gpa);
     }
     var stub: StubHost = .{};
+    var painter: paint.Painter = .{
+        .gpa = gpa,
+        .canvas = undefined,
+        .scene = undefined,
+        .arena = .init(a),
+        .trace = false,
+    };
     var d: Driver = .{
         .gpa = gpa,
         .events = loop.EventLoop.from(&events),
         .host = stub.host(),
         .window = &win,
         .interact = &touch,
+        .painter = &painter,
         .wake = wake,
         .decoder = &q,
         .frame_arena = .init(a),
