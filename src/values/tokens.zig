@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 const std = @import("std");
 const t = @import("root.zig");
+const liquid = @import("liquid.zig");
 
 pub const Theme = struct {
     background: [4]f32 = .{ 0.06, 0.06, 0.07, 1 },
@@ -124,18 +125,19 @@ pub const Layers = struct {
 
 pub const motion = struct {
     pub const curve: [4]f64 = .{ 0.2, 0.7, 0.2, 1 };
-    pub const quick: t.Transition = .{ .cubic = .{ .duration_ms = 150, .control = curve } };
-    pub const pop: t.Transition = .{ .cubic = .{ .duration_ms = 160, .control = curve } };
-    pub const base: t.Transition = .{ .cubic = .{ .duration_ms = 200, .control = curve } };
-    pub const slide: t.Transition = .{ .cubic = .{ .duration_ms = 250, .control = curve } };
-    pub const lift: t.Transition = .{ .cubic = .{ .duration_ms = 280, .control = curve } };
-    pub const fade: t.Transition = .{ .cubic = .{ .duration_ms = 300, .control = curve } };
-    pub const layout: t.Transition = .{ .cubic = .{ .duration_ms = 340, .control = curve } };
-    pub const scroll: t.Transition = .{ .cubic = .{ .duration_ms = 600, .control = curve } };
+    pub const ms: f64 = 200;
+    pub const quick: t.Transition = .{ .cubic = .{ .duration_ms = ms, .control = curve } };
+    pub const pop: t.Transition = .{ .cubic = .{ .duration_ms = ms, .control = curve } };
+    pub const base: t.Transition = .{ .cubic = .{ .duration_ms = ms, .control = curve } };
+    pub const slide: t.Transition = .{ .cubic = .{ .duration_ms = ms, .control = curve } };
+    pub const lift: t.Transition = .{ .cubic = .{ .duration_ms = ms, .control = curve } };
+    pub const fade: t.Transition = .{ .cubic = .{ .duration_ms = ms, .control = curve } };
+    pub const layout: t.Transition = .{ .cubic = .{ .duration_ms = ms, .control = curve } };
+    pub const scroll: t.Transition = .{ .cubic = .{ .duration_ms = ms, .control = curve } };
     pub const plain: [4]f64 = .{ 0, 0, 1, 1 };
     pub const css: [4]f64 = .{ 0.25, 0.1, 0.25, 1 };
-    pub const tint: t.Transition = .{ .cubic = .{ .duration_ms = 150, .control = plain } };
-    pub const ring: t.Transition = .{ .cubic = .{ .duration_ms = 200, .control = plain } };
+    pub const tint: t.Transition = .{ .cubic = .{ .duration_ms = ms, .control = plain } };
+    pub const ring: t.Transition = .{ .cubic = .{ .duration_ms = ms, .control = plain } };
 };
 
 const knob_ink: [4]f32 = .{ 0, 0, 0, 0.3 };
@@ -181,11 +183,33 @@ pub const shadow = struct {
     };
 };
 
+pub const Material = enum(u16) { flat, liquid };
+pub const MotionTable = enum(u16) { standard, liquid };
+pub const Role = enum { press, slide, knob, fill, open, close, fade_in, fade_out, swap };
+
+pub fn pace(table: MotionTable, role: Role) t.Transition {
+    return switch (table) {
+        .standard => switch (role) {
+            .press, .open, .close => motion.pop,
+            .slide => motion.slide,
+            .knob => motion.base,
+            .fill => motion.tint,
+            .fade_in, .fade_out => motion.fade,
+            .swap => motion.quick,
+        },
+        .liquid => switch (role) {
+            inline else => |name| @field(liquid.motion, @tagName(name)),
+        },
+    };
+}
+
 pub const Look = struct {
     shadows: Shadows = shadow.dark,
     under: Layers = .{},
     seam: bool = false,
     grid: [2]f32 = .{ 24, 32 },
+    material: Material = .flat,
+    motion: MotionTable = .standard,
 };
 
 pub const look = struct {
@@ -197,10 +221,54 @@ pub const look = struct {
         .seam = true,
         .grid = .{ 28, 36 },
     };
+    pub const liquid: Look = .{
+        .shadows = shadow.glass_shadows,
+        .material = .liquid,
+        .motion = .liquid,
+    };
 };
 
 pub fn rgba(word: u32) [4]f32 {
     const bytes: [4]u8 = @bitCast(std.mem.nativeToBig(u32, word));
     const channels: @Vector(4, f32) = @floatFromInt(@as(@Vector(4, u8), bytes));
     return channels / @as(@Vector(4, f32), @splat(255));
+}
+
+test "the standard motion table gives the present token for each role" {
+    const rows = [_]struct { Role, t.Transition }{
+        .{ .press, motion.pop },
+        .{ .slide, motion.slide },
+        .{ .knob, motion.base },
+        .{ .fill, motion.tint },
+        .{ .open, motion.pop },
+        .{ .close, motion.pop },
+        .{ .fade_in, motion.fade },
+        .{ .fade_out, motion.fade },
+        .{ .swap, motion.quick },
+    };
+    try std.testing.expectEqual(std.enums.values(Role).len, rows.len);
+    for (rows, std.enums.values(Role)) |row, role| {
+        try std.testing.expectEqual(role, row[0]);
+        const got = pace(.standard, role);
+        try std.testing.expectEqual(row[1], got);
+        const control = if (role == .fill) motion.plain else motion.curve;
+        try std.testing.expectEqual(motion.ms, got.cubic.duration_ms);
+        try std.testing.expectEqual(control, got.cubic.control);
+    }
+}
+
+test "only the liquid look selects the liquid material and the liquid motion table" {
+    for ([_]Look{ .{}, look.dark, look.light, look.glass_look }) |one| {
+        try std.testing.expectEqual(Material.flat, one.material);
+        try std.testing.expectEqual(MotionTable.standard, one.motion);
+    }
+    const wet = look.liquid;
+    try std.testing.expectEqual(Material.liquid, wet.material);
+    try std.testing.expectEqual(MotionTable.liquid, wet.motion);
+    try std.testing.expectEqual(look.glass_look.shadows, wet.shadows);
+    try std.testing.expectEqual(liquid.motion.slide, pace(wet.motion, .slide));
+    try std.testing.expectEqual(liquid.motion.open, pace(wet.motion, .open));
+    try std.testing.expectEqual(liquid.motion.close, pace(wet.motion, .close));
+    try std.testing.expectEqual(liquid.motion.press, pace(wet.motion, .press));
+    try std.testing.expectEqual(liquid.motion.fade_out, pace(wet.motion, .fade_out));
 }

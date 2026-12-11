@@ -3,6 +3,7 @@
 const std = @import("std");
 
 pub const tokens = @import("tokens.zig");
+pub const liquid = @import("liquid.zig");
 pub const format = @import("format.zig");
 pub const splitter = @import("splitter.zig");
 pub const table = @import("table.zig");
@@ -229,6 +230,7 @@ test "rgba unpacks RGBA words and named_keys maps Space" {
     try std.testing.expectEqual(@as(?u32, ' '), named_keys.get("Space"));
     std.testing.refAllDecls(@This());
     std.testing.refAllDecls(tokens);
+    std.testing.refAllDecls(liquid);
     std.testing.refAllDecls(format);
     std.testing.refAllDecls(splitter);
     std.testing.refAllDecls(table);

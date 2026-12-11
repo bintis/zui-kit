@@ -3,6 +3,8 @@
 const std = @import("std");
 const units = @import("../units.zig");
 const tokens = @import("../tokens.zig");
+const types = @import("../types.zig");
+const overlays = @import("../overlays.zig");
 
 const Color = units.Color;
 
@@ -48,6 +50,10 @@ pub const ConfirmDialog = struct {
     pub fn close(d: *ConfirmDialog, res: Result) void {
         d.is_open = false;
         d.result = res;
+    }
+
+    pub fn motion(d: *const ConfirmDialog, table: tokens.MotionTable) types.Motion {
+        return overlays.presence(.dialog, table, !d.is_open);
     }
 
     pub fn confirm(d: *ConfirmDialog) Result {
@@ -105,7 +111,10 @@ test "ConfirmDialog traps focus with Tab, defaults destructive to cancel, and ha
     try std.testing.expectEqual(Result.confirmed, d.handleKey(0xff0d, false));
     try std.testing.expect(!d.is_open);
 
+    try std.testing.expect(d.motion(.liquid).exiting);
+
     d.open(.{ .title = "Save", .tone = .accent, .dismissible = false });
+    try std.testing.expect(!d.motion(.liquid).exiting);
     try std.testing.expectEqual(FocusTarget.confirm, d.focus);
     try std.testing.expectEqual(Result.pending, d.handleKey(0xff1b, false));
     try std.testing.expect(d.is_open);

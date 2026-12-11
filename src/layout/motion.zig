@@ -21,7 +21,7 @@ pub fn ease(duration: f64, control: [4]f64) types.Transition {
 }
 
 pub const glide: types.Transition =
-    .{ .decay = .{ .time_constant_ms = 40, .duration_ms = 400 } };
+    .{ .decay = .{ .time_constant_ms = 40, .duration_ms = tokens.motion.ms } };
 
 pub fn sample(t: types.Transition, elapsed: f64, from: f64, to: f64, velocity: f64) Sample {
     return zui.sample(paint.curveOf(t), paint.spanOf(t), elapsed, from, to, velocity);

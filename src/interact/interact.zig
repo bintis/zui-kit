@@ -132,6 +132,7 @@ pub const Interact = struct {
     }
 
     pub fn close(i: *Interact) void {
+        if (i.drag.hold) |timer| i.win.events.removeTimer(timer);
         const rs = .{ &i.hover, &i.press, &i.released, &i.focus_ref, &i.lens };
         inline for (rs ++ .{ &i.drag.source, &i.drag.drop }) |r| i.assign(r, 0, null);
         i.ed.deinit(i.gpa);

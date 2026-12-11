@@ -864,7 +864,13 @@ fn segDistSq(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) f32 {
     return ex * ex + ey * ey;
 }
 
-pub fn rasterizeSvg(gpa: Allocator, doc: SvgDoc, req_w: u32, req_h: u32) Allocator.Error!Image {
+pub fn rasterizeSvg(
+    gpa: Allocator,
+    out: Allocator,
+    doc: SvgDoc,
+    req_w: u32,
+    req_h: u32,
+) Allocator.Error!Image {
     const raw_w: u32 = if (req_w > 0)
         req_w
     else
@@ -875,8 +881,8 @@ pub fn rasterizeSvg(gpa: Allocator, doc: SvgDoc, req_w: u32, req_h: u32) Allocat
         @max(1, @as(u32, @intFromFloat(@ceil(@max(1, doc.height)))));
     const w: u32 = @min(raw_w, 4096);
     const h: u32 = @min(raw_h, 4096);
-    const rgba = try gpa.alloc(u8, @as(usize, w) * h * 4);
-    errdefer gpa.free(rgba);
+    const rgba = try out.alloc(u8, @as(usize, w) * h * 4);
+    errdefer out.free(rgba);
     @memset(rgba, 0);
 
     const vb_w = if (doc.view_box[2] > 0) doc.view_box[2] else 24;

@@ -4,6 +4,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const loop = @import("loop");
 const pictures = @import("pictures");
+const raster = @import("../text/raster.zig");
 
 pub const enabled = builtin.os.tag != .windows;
 pub const formats = pictures.formats;
@@ -25,6 +26,8 @@ pub const Queue = struct {
     limit: usize = 256,
     ready: usize = 4,
     data: ?loop.WakerRef = null,
+    events: ?*loop.Loop = null,
+    glyphs: raster.Ring = .{},
     lock: std.atomic.Mutex = .unlocked,
     items: std.ArrayList(Ask) = .empty,
     done: std.ArrayList(Ask) = .empty,
@@ -71,6 +74,7 @@ pub const Queue = struct {
 
     pub fn serve(q: *Queue, _: loop.Readiness) void {
         _ = q.data.?.drain();
+        if (q.glyphs.serve(q.gpa, q.events, q)) return q.data.?.wake();
         var got = q.take(&q.items, null) orelse return;
         got.image = if (got.full_res)
             pictures.fromFileFullRes(q.gpa, got.path)

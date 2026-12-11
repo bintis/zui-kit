@@ -10,6 +10,9 @@ const lint = @import("build-support/line-limit.zig");
 pub fn notices(b: *std.Build, dir: []const u8) void {
     locale_build.notices(b, dir);
     window_build.notices(b, dir);
+    const credit = b.dependency("zui_kit", .{}).path("src/glass/licenses/LIQUID-GLASS.txt");
+    const target = b.pathJoin(&.{ dir, "glass", "LIQUID-GLASS.txt" });
+    b.getInstallStep().dependOn(&b.addInstallFileWithDir(credit, .prefix, target).step);
 }
 
 const Archive = struct { name: []const u8, files: []const []const u8, include: []const u8 };
@@ -208,6 +211,8 @@ pub fn build(b: *std.Build) void {
         test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = view })).step);
     }
 
+    addLiquidDemo(b, main.kit);
+
     const win_target = b.resolveTargetQuery(.{
         .cpu_arch = .x86_64,
         .os_tag = .windows,
@@ -261,6 +266,23 @@ pub fn build(b: *std.Build) void {
     check.dependOn(check_windows);
     check.dependOn(check_macos);
     addGen(b);
+}
+
+fn addLiquidDemo(b: *std.Build, kit: *std.Build.Module) void {
+    const module = b.createModule(.{
+        .root_source_file = b.path("examples/liquid/main.zig"),
+        .target = kit.resolved_target,
+        .optimize = kit.optimize,
+        .link_libc = true,
+        .imports = &.{.{ .name = "zui_kit", .module = kit }},
+    });
+    for ([_][]const u8{ "ZUI_VULKAN_LOADER_LIB", "ZUI_DRIVER_LIB" }) |name| {
+        const dir = b.graph.environ_map.get(name) orelse continue;
+        if (dir.len > 0) module.addRPath(.{ .cwd_relative = dir });
+    }
+    const demo = b.addExecutable(.{ .name = "liquid-demo", .root_module = module });
+    const step = b.step("liquid-demo", "Build the liquid glass example page");
+    step.dependOn(&b.addInstallArtifact(demo, .{}).step);
 }
 
 fn addGen(b: *std.Build) void {

@@ -33,6 +33,13 @@ fn classOf(s: u21) Class {
     };
 }
 
+pub fn breaks(s: u21) bool {
+    return switch (classOf(s)) {
+        .bk, .cr, .lf => true,
+        else => false,
+    };
+}
+
 fn allowed(prev: Class, prev_scalar: u21, cur: Class) bool {
     return switch (cur) {
         .bk, .cr, .lf, .sp, .zw, .wj, .gl, .cm, .qu, .cl => false,

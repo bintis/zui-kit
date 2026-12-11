@@ -26,7 +26,8 @@ pub const Motion = struct {
     repeat: u16 = 1,
     alternate: bool = false,
 };
-pub const picture_budget: u64 = 1 << 30;
+pub const picture_limits = [2]u64{ 3 << 23, 1 << 22 };
+pub const picture_budget: u64 = picture_limits[0] + picture_limits[1];
 
 pub fn curveOf(t: types.Transition) zui.Curve {
     return switch (t) {

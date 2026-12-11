@@ -415,6 +415,20 @@ pub const Loop = struct {
         }
     }
 
+    pub fn pending(loop: *Loop, skip: *const anyopaque) bool {
+        const fds = loop.poll_fds[0..loop.poll_len];
+        const rc = if (win) return false else linux.poll(fds.ptr, fds.len, 0);
+        if (linux.errno(rc) != .SUCCESS) return false;
+        if (fds[0].revents != 0) return true;
+        for (fds[1..], loop.sources[0 .. fds.len - 1]) |entry, slot| {
+            const held = slot.watch orelse continue;
+            const own = @intFromPtr(held.callback.context) == @intFromPtr(skip);
+            if (entry.revents != 0 and !own) return true;
+        }
+        const next = loop.nextTimer(std.math.maxInt(u64)) orelse return false;
+        return next.due.?.ns <= readClock(loop.clock);
+    }
+
     pub fn waitMs(loop: *Loop) i32 {
         if (loop.stop_requested) return 0;
         const next = loop.nextTimer(std.math.maxInt(u64)) orelse return -1;

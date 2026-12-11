@@ -8,8 +8,13 @@ const root = @import("interact.zig");
 const ted = @import("edit.zig");
 const kbd = @import("keys.zig");
 const controls = @import("../layout/controls.zig");
+const layout = @import("../layout/layout.zig");
 const units = @import("../units.zig");
 const dmg = @import("damage.zig");
+const loop = @import("loop");
+const glass = @import("../features.zig").active.glass;
+const stage = if (glass) @import("../glass/stage.zig") else struct {};
+const lens = if (glass) @import("../glass/lens.zig") else struct {};
 
 const Interact = root.Interact;
 const Hit = root.Hit;
@@ -27,6 +32,8 @@ pub const Drag = struct {
     head: ?Head = null,
     width: f32 = 0,
     to: u32 = 0,
+    wet: bool = false,
+    hold: ?loop.Timer = null,
 };
 const edge_zone = [2]f32{ -1, 8 };
 const move_slop: f32 = 4;
@@ -73,6 +80,135 @@ fn far(a: [2]f32, b: [2]f32, d: f32) bool {
     return @abs(a[0] - b[0]) > d or @abs(a[1] - b[1]) > d;
 }
 
+fn nowMs() u64 {
+    return loop.monotonicNs() / std.time.ns_per_ms;
+}
+
+const Rail = struct {
+    group: u32,
+    thumb: u32 = types.none,
+    mine: usize = types.none,
+    count: usize = 0,
+    options: [@typeInfo(@FieldType(stage.Grab, "seats")).array.len]u32 = undefined,
+
+    fn of(i: *const Interact, h: Hit) ?Rail {
+        const sc = i.scenes[h.s];
+        var out: Rail = .{ .group = sc.list[h.n].parent };
+        if (out.group == types.none) return null;
+        var at = out.group + 1;
+        while (at < sc.list[out.group].end) : (at = sc.list[at].end) {
+            const box = &sc.boxes[at];
+            if (if (sc.list[at].style.paint) |p| p.thumb else false) {
+                out.thumb = at;
+                continue;
+            }
+            if (!box.shown or box.hidden) continue;
+            if (!i.interactive(.{ .s = h.s, .n = at }, .press)) continue;
+            if (out.count == out.options.len) return null;
+            if (at == h.n) out.mine = out.count;
+            out.options[out.count] = at;
+            out.count += 1;
+        }
+        return if (out.thumb == types.none or out.mine == types.none) null else out;
+    }
+
+    fn measure(rail: *const Rail, sc: root.Scene, grab: *stage.Grab) void {
+        const home = sc.boxes[rail.group].rect;
+        const round = sc.list[rail.thumb].style.radius;
+        for (rail.options[0..rail.count], grab.seats[0..rail.count]) |n, *seat| {
+            seat.* = .{ .rect = sc.boxes[n].rect, .radius = round };
+            seat.rect.x -= home.x;
+            seat.rect.y -= home.y;
+        }
+        grab.mine = rail.mine;
+        grab.count = rail.count;
+        grab.axis = lens.axisOf(grab.options());
+    }
+};
+
+fn laid(i: *const Interact, h: Hit) [2]f32 {
+    const sc = i.scenes[h.s];
+    return i.rest(sc, sc.boxes[h.n].frame, i.point, units.clock(.MONOTONIC));
+}
+
+fn liquid(i: *const Interact) bool {
+    return i.layout.table == .liquid and i.painter.look.material == .liquid;
+}
+
+fn grasp(i: *Interact, h: Hit, free: bool) void {
+    if (!liquid(i)) return;
+    i.drag.wet = true;
+    i.touchRef(i.press);
+    const sc = i.scenes[h.s];
+    const node = &sc.list[h.n];
+    const grab = &i.painter.stage.grab;
+    const spot = laid(i, h);
+    grab.* = .{ .key = stage.keyOf(sc.id, node.id), .start = spot, .at = spot };
+    if (!free or stage.quiet(i.painter)) return;
+    if (node.widget == .toggle) {
+        grab.kind = .knob;
+    } else if (Rail.of(i, h)) |rail| {
+        rail.measure(sc, grab);
+        grab.kind = .lens;
+        grab.key = stage.keyOf(sc.id, sc.list[rail.thumb].id);
+        grab.fixed = !sc.list[rail.thumb].style.paint.?.thumb_drag;
+        if (node.active) grab.phase = .grown else wait(i);
+    } else return;
+    grab.trail.note(nowMs(), spot[grab.lane()]);
+}
+
+fn wait(i: *Interact) void {
+    const timer = i.drag.hold orelse (i.win.events.addTimer(.init(i, swell)) catch return);
+    i.drag.hold = timer;
+    i.win.events.arm(timer, stage.hold_ms);
+}
+
+fn swell(i: *Interact) void {
+    const grab = &i.painter.stage.grab;
+    if (!i.drag.wet or grab.phase != .down) return;
+    grab.phase = .grown;
+    i.touchRef(i.press);
+}
+
+fn pull(i: *Interact, h: Hit) void {
+    if (!i.drag.wet) return;
+    const grab = &i.painter.stage.grab;
+    if (grab.fixed) return;
+    grab.at = laid(i, h);
+    const kind = grab.kind orelse return;
+    const k = grab.lane();
+    grab.trail.note(nowMs(), grab.at[k]);
+    if (grab.phase != .pulled and @abs(grab.at[k] - grab.start[k]) < move_slop) return;
+    grab.phase = .pulled;
+    if (kind == .lens) if (Rail.of(i, h)) |rail| rail.measure(i.scenes[h.s], grab);
+    i.touchRef(i.press);
+}
+
+const Landing = struct { on: ?Hit = null };
+
+fn letGo(i: *Interact) ?Landing {
+    if (!i.drag.wet) return null;
+    i.drag.wet = false;
+    if (i.drag.hold) |timer| i.win.events.disarm(timer);
+    const grab = &i.painter.stage.grab;
+    grab.over = true;
+    if (grab.phase != .pulled or !liquid(i)) return null;
+    const h = i.findRef(i.press) orelse return .{};
+    if (i.used) return .{};
+    grab.at = laid(i, h);
+    const sc = i.scenes[h.s];
+    if (grab.kind == .knob) {
+        const turns = grab.turns(nowMs(), sc.list[h.n].widget.toggle.checked);
+        return .{ .on = if (turns) h else null };
+    }
+    const rail = Rail.of(i, h) orelse return .{};
+    rail.measure(sc, grab);
+    const home = sc.boxes[rail.group].rect;
+    const at = if (grab.axis == .x) grab.at[0] - home.x else grab.at[1] - home.y;
+    const n = rail.options[lens.nearest(grab.axis, grab.options(), at) orelse return .{}];
+    return .{ .on = if (sc.list[n].active) null else .{ .s = h.s, .n = n } };
+}
+
 fn rangeAt(i: *Interact, arena: Allocator, h: Hit) void {
     const sc = i.scenes[h.s];
     const w = sc.list[h.n].widget.range;
@@ -93,16 +229,19 @@ fn rangeAt(i: *Interact, arena: Allocator, h: Hit) void {
     i.send(arena, h.s, h.n, .edit, .{ .text = text });
 }
 
-fn barAt(i: *Interact, h: Hit) void {
+fn barAt(i: *Interact, h: Hit, pressed: bool) void {
     const sc = i.scenes[h.s];
     const box = &sc.boxes[h.n];
     const a: usize = i.drag.axis orelse return;
-    const size = (controls.barSpan(&sc.list[h.n], box, a) orelse return)[0];
-    const len = if (a == 1) box.rect.h else box.rect.w;
-    const start = if (a == 1) box.rect.y else box.rect.x;
-    var to = box.scroll;
-    const frac = std.math.clamp((i.point[a] - start - i.drag.grab) / @max(len - size, 1), 0, 1);
-    to[a] = frac * (box.content[a] - len);
+    const size, const pace = controls.barSpan(&sc.list[h.n], box, a) orelse return;
+    const e = i.layout.find(sc.id, sc.list[h.n].id) orelse return;
+    layout.current(e, @as(f64, @floatFromInt(units.clock(.MONOTONIC))) / 1e6);
+    var to = e.scroll;
+    const at = laid(i, h)[a] - if (a == 1) box.rect.y else box.rect.x;
+    const lo = at - pace * to[a];
+    const held = pressed and lo >= 0 and lo <= size;
+    if (pressed) i.drag.grab = if (held) lo else size / 2;
+    if (!held) to[a] = std.math.clamp((at - i.drag.grab) / @max(pace, 1e-6), 0, e.limit[a]);
     i.layout.scrollTo(sc.id, sc.list[h.n].id, to, units.clock(.MONOTONIC));
     i.follow();
 }
@@ -114,21 +253,16 @@ fn grabBar(i: *Interact, from: Hit) bool {
         const n = &sc.list[b.n];
         const box = &sc.boxes[b.n];
         const g = [2]f32{ box.rect.x + box.rect.w - 12, box.rect.y + box.rect.h - 12 };
-        if (controls.locateRect(n, box)) |t| if (root.inside(t, i.point)) {
-            i.used = true;
+        const p = laid(i, b);
+        if (controls.locateRect(n, box)) |t| if (root.inside(t, p)) {
             i.layout.locate(sc.id, n.id);
             i.follow();
             return true;
         };
-        for (0..2) |a| if (controls.barThumb(n, box, a)) |t| if (i.point[1 - a] >= g[1 - a]) {
-            const lo = if (a == 1) t.y else t.x;
-            const size = if (a == 1) t.h else t.w;
-            const in_thumb = i.point[a] >= lo and i.point[a] <= lo + size;
-            i.drag.grab = if (in_thumb) i.point[a] - lo else size / 2;
+        for (0..2) |a| if (p[1 - a] >= g[1 - a] and controls.barSpan(n, box, a) != null) {
             i.drag.axis = @intCast(a);
-            i.used = true;
             i.assign(&i.press, sc.id, n.id);
-            barAt(i, b);
+            barAt(i, b, true);
             return true;
         };
         b.n = if (n.parent == types.none) return false else n.parent;
@@ -174,13 +308,13 @@ pub fn press(i: *Interact, arena: Allocator, p: window.Pointer) void {
     }
     if (p.button != 1) return;
     i.down = true;
-    i.used = false;
     i.drag.head = null;
-    const now = @import("loop").monotonicNs() / std.time.ns_per_ms;
+    const now = nowMs();
     const dbl = i.clicked_ms != 0 and now - i.clicked_ms < 400 and !far(i.point, i.clicked_at, 6);
     i.clicked_ms = if (dbl) 0 else now;
     i.clicked_at = i.point;
-    if (grabBar(i, h)) return;
+    i.used = grabBar(i, h);
+    if (i.used) return;
     if (heading(i, h, i.point)) |found| {
         const scene = i.scenes[h.s];
         i.used = true;
@@ -234,6 +368,7 @@ pub fn press(i: *Interact, arena: Allocator, p: window.Pointer) void {
     if (ancestor(i, h, isRange)) |r| {
         i.used = true;
         i.assign(&i.press, sc.id, sc.list[r.n].id);
+        if (comptime glass) grasp(i, r, false);
         return rangeAt(i, arena, r);
     }
     const t = i.target(h, &pressable);
@@ -244,8 +379,10 @@ pub fn press(i: *Interact, arena: Allocator, p: window.Pointer) void {
         i.send(arena, a.s, a.n, .activate, .{});
         return;
     };
-    if (ancestor(i, h, isSource)) |s| i.assign(&i.drag.source, sc.id, sc.list[s.n].id);
+    const source = ancestor(i, h, isSource);
+    if (source) |s| i.assign(&i.drag.source, sc.id, sc.list[s.n].id);
     i.drag.start = i.point;
+    if (comptime glass) if (t) |v| grasp(i, v, source == null);
 }
 
 fn heading(i: *const Interact, h: Hit, p: [2]f32) ?struct { head: Head, cell: u32 } {
@@ -254,7 +391,7 @@ fn heading(i: *const Interact, h: Hit, p: [2]f32) ?struct { head: Head, cell: u3
     if (list.widget != .window_list or list.widget.window_list.columns.len == 0) return null;
     const box = sc.boxes[h.n];
     const q = i.rest(sc, box.frame, p, units.clock(.MONOTONIC));
-    const top_pad = @import("../layout/layout.zig").padEdges(list.style)[0];
+    const top_pad = layout.padEdges(list.style)[0];
     if (q[1] >= box.rect.y + top_pad + dmg.band - box.scroll[1]) return null;
     var found: [dmg.most]u32 = undefined;
     for (found[0..dmg.cells(sc, h.n, &found)], 0..) |cell, k| {
@@ -335,6 +472,7 @@ pub fn release(i: *Interact, arena: Allocator, p: window.Pointer) void {
         i.send(arena, h.s, h.n, .drag, .{ .text = ended });
     };
     i.drag.local = false;
+    const landing: ?Landing = if (comptime glass) letGo(i) else null;
     const pressed = i.press;
     i.press = null;
     defer if (pressed) |r| i.gpa.free(r.id);
@@ -342,6 +480,8 @@ pub fn release(i: *Interact, arena: Allocator, p: window.Pointer) void {
     if (was_drag) {
         i.drag.active = false;
         finishDrag(i, arena);
+    } else if (landing) |end| {
+        if (end.on) |h| _ = kbd.press(i, arena, h);
     } else if (!i.used) if (pressed) |r| if (i.hit(i.point)) |h| if (i.target(h, &.{.press})) |t| {
         const list = i.scenes[t.s].list;
         if (Interact.is(r, i.scenes[t.s].id, list[t.n].id)) {
@@ -463,7 +603,7 @@ pub fn motion(i: *Interact, arena: Allocator, p: window.Pointer) void {
     }
     if (i.drag.head != null) return columnMove(i);
     if (i.drag.axis != null) {
-        if (i.findRef(i.press)) |h| barAt(i, h);
+        if (i.findRef(i.press)) |h| barAt(i, h, false);
         return;
     }
     if (i.drag.local) {
@@ -473,7 +613,10 @@ pub fn motion(i: *Interact, arena: Allocator, p: window.Pointer) void {
         return i.send(arena, h.s, h.n, .drag, .{ .text = moved });
     }
     if (ted.drag(i)) return;
-    if (i.findRef(i.press)) |h| if (isRange(&i.scenes[h.s].list[h.n])) return rangeAt(i, arena, h);
+    if (i.findRef(i.press)) |h| {
+        if (comptime glass) pull(i, h);
+        if (isRange(&i.scenes[h.s].list[h.n])) return rangeAt(i, arena, h);
+    }
     dragMove(i, arena);
 }
 
@@ -1397,4 +1540,105 @@ test "a grid scroll that moves the rows under a hovered tile leaves no tile hove
     try std.testing.expectEqual(50, map.get(key).?.scroll[1]);
     try std.testing.expect(i.hover == null);
     try std.testing.expectEqualStrings("", l.hover.id);
+}
+
+test "a press on a thumb that slid on the GPU holds the list, a drag moves the thumb 1:1" {
+    const gpa = std.testing.allocator;
+    const Painter = @import("../paint/paint.zig").Painter;
+    const Drawn = @typeInfo(@FieldType(Painter, "scene")).pointer.child;
+    const outer: types.Style = .{ .scroll_y = true, .hide_scroll_bar = true };
+    const both: types.Style = .{ .scroll_x = true, .scroll_y = true };
+    var list = [_]root.Node{
+        fixtures.node("page", .container, &outer),
+        fixtures.node("list", .container, &both),
+    };
+    list[0].end = 2;
+    list[1].end = 2;
+    list[1].parent = 0;
+    var boxes = [_]root.Box{ fixtures.box(0, 0, 100, 100, 0), fixtures.box(0, 0, 100, 100, 0) };
+    boxes[1].frame = 0;
+    boxes[1].content = .{ 400, 400 };
+    boxes[1].scroll = .{ 40, 50 };
+    const frames = [_]layout.Frame{
+        .{ .tag = 5, .parent = types.none, .node = 0, .scroll = true },
+        .{ .tag = 7, .parent = 0, .node = 1, .scroll = true },
+    };
+    const scenes = [_]root.Scene{.{ .id = 1, .list = &list, .boxes = &boxes, .frames = &frames }};
+    var l: layout.Layout = .{ .gpa = gpa, .texts = undefined };
+    defer {
+        l.forget(1);
+        l.scenes.deinit(gpa);
+        l.motions.deinit(gpa);
+    }
+    try l.scenes.put(gpa, 1, .{});
+    const map = &l.scenes.getPtr(1).?.map;
+    try map.put(gpa, std.hash.Wyhash.hash(0, "page"), .{ .scroll = .{ 0, 10 } });
+    const pace = controls.barSpan(&list[1], &boxes[1], 1).?[1];
+    try map.put(gpa, std.hash.Wyhash.hash(0, "list"), .{
+        .view = .{ 100, 100 },
+        .limit = .{ 300, 300 },
+        .base = .{ 40, 50 },
+        .scroll = .{ 40, 50 },
+        .reach = .{ .{ 0, 200 }, .{ 0, 200 } },
+        .pace = .{ pace, pace },
+        .tags = .{ 7, 8 },
+    });
+    var events: loop.Loop = try .init(gpa, .{});
+    defer events.deinit();
+    var win: window.Window = undefined;
+    try fixtures.idleWindow(&win, &events);
+    var drawn: Drawn = .init(gpa, undefined, 0);
+    defer drawn.deinit();
+    var painter: Painter = .{
+        .gpa = gpa,
+        .canvas = undefined,
+        .scene = &drawn,
+        .arena = .init(gpa),
+        .trace = false,
+    };
+    defer painter.arena.deinit();
+    var i: Interact = .{
+        .gpa = gpa,
+        .win = &win,
+        .painter = &painter,
+        .texts = undefined,
+        .layout = &l,
+        .sink = undefined,
+        .scenes = &scenes,
+    };
+    defer i.assign(&i.press, 0, null);
+    var state = std.heap.ArenaAllocator.init(gpa);
+    defer state.deinit();
+    const arena = state.allocator();
+    try std.testing.expect(scroll(&i, .{
+        .x = 50,
+        .y = 20,
+        .dx = 40,
+        .dy = 20,
+        .lines = .{ 0, 0 },
+        .wheel = false,
+        .modifiers = .{},
+    }));
+    const e = l.find(1, "list").?;
+    const rest = controls.barThumb(&list[1], &boxes[1], 1).?;
+    const top = rest.y - 10 - l.drift(1, frames[1], &list[1], 0)[1] * pace;
+    const centre = top + rest.h / 2;
+    const edge = top + rest.h - 1;
+    for ([_]f32{ centre, edge }) |y| {
+        press(&i, arena, .{ .x = 98, .y = y, .button = 1 });
+        try std.testing.expect(i.used and Interact.is(i.press, 1, "list"));
+        try std.testing.expectEqual([2]f32{ 80, 70 }, e.scroll);
+        release(&i, arena, .{ .x = 98, .y = y, .button = 1 });
+        try std.testing.expectEqual([2]f32{ 80, 70 }, e.scroll);
+    }
+    press(&i, arena, .{ .x = 98, .y = centre, .button = 1 });
+    for ([_]f32{ 1, 19, -10 }) |by| {
+        motion(&i, arena, .{ .x = 98, .y = centre + by, .button = 1 });
+        const now = rest.y - 10 - l.drift(1, frames[1], &list[1], 0)[1] * pace;
+        try std.testing.expectApproxEqAbs(top + by, now, 0.001);
+        try std.testing.expectEqual(80, e.scroll[0]);
+    }
+    release(&i, arena, .{ .x = 98, .y = centre - 10, .button = 1 });
+    try std.testing.expectEqual([2]f32{ 40, 50 }, boxes[1].scroll);
+    try std.testing.expect(!l.stale and !i.stale);
 }

@@ -3,6 +3,7 @@
 const std = @import("std");
 const zui = @import("zui");
 const units = @import("../units.zig");
+const presets = @import("presets.zig");
 
 pub const Style = enum(u8) { regular, clear };
 
@@ -28,6 +29,9 @@ pub const Options = struct {
     light_angle: f32 = std.math.pi * 0.5,
     merge: f32 = 0,
     panes: []const zui.GlassPane = &.{},
+    preset: presets.Preset = .custom,
+    pane: ?*const presets.Pane = null,
+    optics: ?*const zui.Glass = null,
 };
 
 pub const ProgressiveOptions = struct {
@@ -159,7 +163,16 @@ pub fn toZuiGlass(
     access: Access,
     state: Interaction,
 ) zui.Glass {
+    if (opt.optics) |ready| return ready.*;
     const radii = interactiveRadii(opt, state, access);
+    const own: presets.Pane = .{
+        .size = size,
+        .radii = radii,
+        .color = opt.tint,
+        .dark = access.dark,
+        .press = state.press,
+    };
+    if (presets.resolve(opt.preset, opt.pane orelse &own)) |made| return made.glass;
     const hover = if (opt.interactive) std.math.clamp(state.hover, 0, 1) else 0;
     var out: zui.Glass = .{
         .tint = opt.tint,
@@ -240,6 +253,23 @@ pub fn dyadicBlurSchedule(most: f32, least: f32, out: []f32) []f32 {
         count += 1;
     }
     return out[0..count];
+}
+
+test "a preset gives its own optics, custom keeps the options, and ready optics go unchanged" {
+    const tint: units.Color = .{ 1, 1, 1, 0.07 };
+    const size = [2]f32{ 240, 120 };
+    const sheet = toZuiGlass(.{ .preset = .sheet, .tint = tint, .radius = 12 }, size, .{}, .{});
+    try std.testing.expectEqual(.none, sheet.source);
+    try std.testing.expectEqual(tint, sheet.fill);
+    try std.testing.expectEqual([4]f32{ 12, 12, 12, 12 }, sheet.radii);
+    const pane: presets.Pane = .{ .size = size, .color = tint, .pixel = 0.5 };
+    const given = toZuiGlass(.{ .preset = .sheet, .pane = &pane }, size, .{}, .{});
+    try std.testing.expectEqual(@as(f32, 0.5), given.rim_width);
+    const custom = toZuiGlass(.{ .preset = .custom, .tint = tint }, size, .{}, .{});
+    try std.testing.expectEqual(.blur, custom.source);
+    try std.testing.expectEqual(tint, custom.tint);
+    const ready: zui.Glass = .{ .bend = 7, .radii = @splat(3) };
+    try std.testing.expectEqualDeep(ready, toZuiGlass(.{ .optics = &ready }, size, .{}, .{}));
 }
 
 test "liquid glass resolves light dark clear interactive and accessibility parameters" {

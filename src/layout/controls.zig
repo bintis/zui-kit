@@ -9,6 +9,8 @@ const Painter = @import("../paint/paint.zig").Painter;
 const text = @import("../text/text.zig");
 const layout = @import("layout.zig");
 const motion = @import("motion.zig");
+const features = @import("../features.zig");
+const liquid = if (features.active.glass) @import("../glass/stage.zig") else struct {};
 
 const Allocator = std.mem.Allocator;
 const Rect = units.Rect;
@@ -41,6 +43,13 @@ fn paintOf(n: *const Node) *const types.Paint {
 fn boxy(n: *const Node) bool {
     return switch (n.widget) {
         .button, .choice, .menu, .file_picker => true,
+        else => false,
+    };
+}
+
+fn iconLeads(n: *const Node) bool {
+    return switch (n.widget) {
+        .choice, .button, .file_picker => true,
         else => false,
     };
 }
@@ -89,7 +98,7 @@ pub fn textRect(n: *const Node, box: *const Box) Rect {
             r.x += tokens.size.toggle_chrome;
             r.w = @max(0, r.w - tokens.size.toggle_chrome);
         },
-        .choice, .button => {
+        .choice, .button, .file_picker => {
             const lead: f32 = if (paintOf(n).symbol != null) tokens.size.lead_room else 0;
             r.x += lead;
             r.w = @max(0, r.w - lead - @as(f32, if (n.widget == .choice) 24 else 0));
@@ -115,7 +124,7 @@ pub fn track(n: *const Node, box: *const Box) Rect {
     return .{ .x = left, .y = top + (room - height) / 2, .w = w, .h = height };
 }
 
-fn dim(c: units.Color, a: f32) units.Color {
+pub fn dim(c: units.Color, a: f32) units.Color {
     return .{ c[0], c[1], c[2], c[3] * a };
 }
 
@@ -353,6 +362,11 @@ fn controlEaseTag(scene: u32, id: []const u8, r: Rect, is_thumb: bool) u32 {
     return @max(1, @as(u32, @truncate(h.final())));
 }
 
+fn switchTrack(n: *const Node, r: Rect) Rect {
+    const pad = layout.padEdges(n.style);
+    return .{ .x = r.x + pad[3], .y = r.y + (r.h - 20) / 2, .w = 36, .h = 20 };
+}
+
 fn drawToggle(
     p: *Painter,
     scene: u32,
@@ -362,8 +376,7 @@ fn drawToggle(
     tag: u32,
     pace: ?types.Transition,
 ) void {
-    const pad = layout.padEdges(n.style);
-    const at = Rect{ .x = r.x + pad[3], .y = r.y + (r.h - 20) / 2, .w = 36, .h = 20 };
+    const at = switchTrack(n, r);
     const shift: f32 = if (checked) 18 else 2;
     const knob = Rect{ .x = at.x + shift, .y = at.y + 2, .w = 16, .h = 16 };
     p.eased(tag +% 7, pace);
@@ -394,56 +407,73 @@ pub fn draw(
     const pt = paintOf(n);
     const r = box.rect;
     const rad: @Vector(4, f32) = s.corners orelse @splat(s.radius);
+    const wet = if (comptime features.active.glass) p.look.material == .liquid else false;
+    defer if (wet) liquid.cover(p, n);
     p.save();
     defer p.restore();
-    const pace = if (state.pressed and pt.ease != null) motion.linear else pt.ease;
-    const eased = pt.ease != null;
+    const grown = if (wet) boxy(n) and !pt.hide_lift else false;
+    const ease = if (grown or (wet and pt.thumb)) null else pt.ease;
+    const pace = if (state.pressed and ease != null) motion.linear else ease;
+    const eased = ease != null;
     const tag = controlEaseTag(scene, n.id, r, pt.thumb);
     defer p.eased(0, null);
     if (!n.enabled) p.opacity(pt.disabled_alpha orelse tokens.opacity.disabled);
+    if (wet) if (pt.thumb and liquid.segment(p, scene, n, box)) return;
     const seg = if (pt.thumb and pt.shadow != null) p.look.under.segment else null;
     if (seg) |under| {
         p.eased(tag, pace);
         p.shadow(r, rad, under);
     }
-    if (pt.shadow) |sh| {
+    if (pt.shadow) |sh| if (!grown) {
         p.eased(tag +% 2, pace);
         p.shadow(r, rad, sh);
-    }
+    };
     const ground = if (box.unstuck) dim(s.background, 0) else s.background;
-    if (s.background[3] > 0 or eased) {
+    const poured = if (wet) !grown and liquid.pane(p, n, r, rad, ground) else false;
+    const dressed = grown or poured;
+    if (!dressed and (s.background[3] > 0 or eased)) {
         p.eased(tag +% 4, pace);
         p.fill(r, rad, ground);
     }
     const lit = !pt.hide_lift and (boxy(n) or n.widget == .item);
-    const held = state.pressed and !pt.hide_lift and n.widget != .range;
+    const carried = if (wet) n.widget == .toggle or liquid.carried(p) else false;
+    const moves = n.widget == .range or carried;
+    const held = state.pressed and !pt.hide_lift and !moves;
     const lift: f32 = if (held) 0.12 else if (lit and state.hovered) 0.06 else 0;
-    if (lift > 0 or (lit and eased)) {
+    if (!grown and (lift > 0 or (lit and eased))) {
         p.eased(tag +% 5, pace);
         p.fill(r, rad, dim(s.foreground, lift));
     }
     p.eased(0, null);
+    const lit_ink = if (state.hovered and !n.selected) pt.hover_ink else null;
+    const focused = state.focused and s.focus_width != null;
+    const lit_edge = lit_ink orelse s.border_color;
+    const edge = if (focused) p.theme.accent_line else lit_edge;
+    const line = if (focused and s.border > 0) focus_line else s.border;
+    if (grown) liquid.button(p, scene, n, &.{
+        .rect = r,
+        .radii = rad,
+        .fill = ground,
+        .line = edge,
+        .width = line,
+    }, state);
+    var tone = lit_ink orelse s.foreground;
+    if (wet) tone = liquid.inked(p, r, tone);
     for (pt.gradients) |g| p.gradient(r, rad, g);
     if (pt.image) |url| _ = p.picture(url, r, pt.image_fit, rad, 1, false);
-    const lit_ink = if (state.hovered and !n.selected) pt.hover_ink else null;
     if (pt.symbol) |sy| {
         const pad = layout.padEdges(s);
-        const leads = n.widget == .choice or n.widget == .button;
-        const lead = leads and !pt.hide_label and n.label.len > 0;
+        const lead = iconLeads(n) and !pt.hide_label and n.label.len > 0;
         const fit = @min(r.w - pad[1] - pad[3], r.h - pad[0] - pad[2]);
         const side = if (lead) tokens.size.lead_icon else fit;
         const inset: [2]f32 = .{ if (lead) pad[3] else (r.w - side) / 2, (r.h - side) / 2 };
         const spot: Rect = .{ .x = r.x + inset[0], .y = r.y + inset[1], .w = side, .h = side };
-        p.symbol(sy, spot, lit_ink orelse s.foreground);
+        p.symbol(sy, spot, tone);
     }
     if (pt.polyline.len > 0) p.polyline(pt.polyline, r, s.foreground, 1.5);
-    const focused = state.focused and s.focus_width != null;
-    const lit_edge = lit_ink orelse s.border_color;
-    const edge = if (focused) p.theme.accent_line else lit_edge;
-    if (s.border > 0 or (eased and !pt.thumb)) {
+    if (!dressed and (s.border > 0 or (eased and !pt.thumb))) {
         p.eased(tag +% 6, pace);
-        const bw = if (s.border > 0) (if (focused) focus_line else s.border) else 1;
-        p.outline(r, rad, if (s.border > 0) edge else dim(edge, 0), bw);
+        p.outline(r, rad, if (s.border > 0) edge else dim(edge, 0), if (s.border > 0) line else 1);
         p.eased(0, null);
     }
     const ring: Rect = .{ .x = r.x - 1, .y = r.y - 1, .w = r.w + 2, .h = r.h + 2 };
@@ -454,8 +484,10 @@ pub fn draw(
             label = false;
             _ = p.picture(im.url, r, pt.image_fit, rad, im.opacity, im.flip_y);
         },
-        .toggle => |w| drawToggle(p, scene, n, r, w.checked, tag, pace),
-        .range => |w| {
+        .toggle => |w| if (wet) {
+            liquid.toggle(p, scene, n, switchTrack(n, r), w.checked, state.pressed);
+        } else drawToggle(p, scene, n, r, w.checked, tag, pace),
+        .range => |w| part: {
             const spec = pt.range;
             const tr = track(n, box);
             const span = w.max - w.min;
@@ -465,6 +497,15 @@ pub fn draw(
             const knob = if (spec) |g| g.thumb else s.foreground;
             const rest: f32 = if (spec) |g| g.thumb_size else 14;
             const active: f32 = if (spec) |g| g.active_thumb_size else rest;
+            if (wet) break :part liquid.slider(p, scene, n, &.{
+                .track = tr,
+                .value = frac,
+                .size = if (rest > 0) rest else active,
+                .room = rest,
+                .back = back,
+                .lead = s.foreground,
+                .knob = knob,
+            }, state);
             const size = if (rest == 0 or state.pressed) active else rest;
             const seen: f32 = if (rest > 0 or state.hovered or state.pressed) 1 else 0;
             const lead = if (frac > 0) s.foreground else dim(s.foreground, 0);
@@ -488,11 +529,11 @@ pub fn draw(
         .popup => |w| {
             label = false;
             const round: @Vector(4, f32) = @splat(tokens.radius.xl);
-            if (w.open and s.background[3] == 0) {
+            if (w.open and !poured and s.background[3] == 0) {
                 p.shadow(r, round, tokens.shadow.dark.float);
                 p.fill(r, round, p.theme.popover);
             }
-            if (w.open and s.border == 0) p.outline(r, round, p.theme.border, 1);
+            if (w.open and !poured and s.border == 0) p.outline(r, round, p.theme.border, 1);
         },
         .text_input => |w| {
             label = false;
@@ -514,7 +555,7 @@ pub fn draw(
     if (pt.hide_label and n.widget != .text) label = false;
     if (label) {
         var ts = textStyle(n);
-        if (lit_ink) |col| ts.color = col;
+        ts.color = tone;
         texts.draw(n.label, textRect(n, box), &ts);
     }
 }
@@ -553,6 +594,122 @@ test "a text field insets its text by the padding and the field margin" {
     const box: Box = .{ .rect = .{ .x = 10, .y = 20, .w = 200, .h = 40 } };
     try fixtures.expectRect(.{ .x = 22, .y = 22, .w = 176, .h = 36 }, textRect(&node, &box));
     try fixtures.expectRect(.{ .x = 58, .y = 22, .w = 148, .h = 36 }, textRect(&toggle, &box));
+}
+
+test "a file picker with an icon puts its label after the icon, as a button does" {
+    const paint: types.Paint = .{ .symbol = .{} };
+    const style: types.Style = .{ .paint = &paint };
+    const picker = fixtures.node("", .{ .file_picker = .{ .label = "Add folder" } }, &style);
+    const button = fixtures.node("", .{ .button = "Add folder" }, &style);
+    const box: Box = .{ .rect = .{ .x = 10, .y = 20, .w = 200, .h = 40 } };
+    const lead = tokens.size.lead_room;
+    const want: Rect = .{ .x = 10 + lead, .y = 20, .w = 200 - lead, .h = 40 };
+    try fixtures.expectRect(want, textRect(&picker, &box));
+    try fixtures.expectRect(want, textRect(&button, &box));
+    try std.testing.expect(iconLeads(&picker) and iconLeads(&button));
+    try std.testing.expect(!iconLeads(&fixture(.{ .text = "Add folder" })));
+}
+
+test "flat looks draw each control with no effect and with the 200 ms curves of today" {
+    const curves = [2][4]f32{ .{ 0.2, 0.7, 0.2, 1 }, .{ 0, 0, 1, 1 } };
+    const slid: types.Paint = .{
+        .ease = tokens.motion.slide,
+        .thumb = true,
+        .shadow = tokens.shadow.dark.thumb,
+    };
+    const tinted: types.Paint = .{ .ease = tokens.motion.tint };
+    const lifted: types.Paint = .{
+        .shadow = tokens.shadow.dark.float,
+        .glass = &.{ .preset = .surface },
+    };
+    const ground: units.Color = .{ 0.2, 0.2, 0.2, 1 };
+    const pill: types.Style = .{ .background = ground, .radius = 16, .paint = &slid };
+    const plate: types.Style = .{ .background = ground, .border = 1, .paint = &tinted };
+    const floating: types.Style = .{ .background = ground, .radius = 12, .paint = &lifted };
+    var list = [_]Node{
+        fixtures.node("segment", .container, &fixtures.plain),
+        fixtures.node("thumb", .{ .surface = "" }, &pill),
+        fixtures.node("option", .{ .surface = "" }, &plate),
+        fixtures.node("button", .{ .button = "" }, &plate),
+        fixtures.node("switch", .{ .toggle = .{ .checked = true } }, &plate),
+        fixtures.node("slider", fixtures.slider(), &plate),
+        fixtures.node("popup", fixtures.popup(true), &fixtures.plain),
+        fixtures.node("toast", .container, &floating),
+        fixtures.node("dialog", .container, &floating),
+    };
+    list[0].end = 3;
+    for (list[1..3], 2..) |*node, end| {
+        node.parent = 0;
+        node.end = @intCast(end);
+    }
+    list[2].active = true;
+    const box = fixtures.box(10, 10, 80, 32, 0);
+    var painter: Painter = .{
+        .gpa = std.testing.allocator,
+        .canvas = undefined,
+        .scene = undefined,
+        .arena = .init(std.testing.allocator),
+        .trace = false,
+        .depth = 1,
+    };
+    defer painter.arena.deinit();
+    const states = [_]State{ .{}, .{ .hovered = true }, .{ .hovered = true, .pressed = true } };
+    for ([_]tokens.Look{ tokens.look.dark, tokens.look.light }) |look| for (states) |state| {
+        painter.look = look;
+        painter.layers[0].clearRetainingCapacity();
+        for (&list) |*node| draw(&painter, undefined, 1, node, &box, state, null);
+        const span: f32 = if (state.pressed) 0 else 200;
+        var count: usize = 0;
+        for (painter.layers[0].items) |op| switch (op) {
+            .push => |value| {
+                const g = value.group;
+                try std.testing.expect(g.glass == null and g.progressive_blur == null);
+                try std.testing.expect(g.theme_wave == null and g.blur + g.backdrop_blur == 0);
+            },
+            .item => |one| {
+                const given: ?@import("zui").Ease = switch (one.value) {
+                    .box => |b| b.ease,
+                    .shadow => |b| b.ease,
+                    else => null,
+                };
+                const ease = given orelse continue;
+                count += 1;
+                try std.testing.expectEqual(span, ease.duration_ms);
+                const control = ease.curve.cubic;
+                const known = std.mem.eql(f32, &control, &curves[0]) or
+                    std.mem.eql(f32, &control, &curves[1]);
+                try std.testing.expect(known);
+            },
+            .pop => {},
+        };
+        try std.testing.expect(count >= 10);
+    };
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const l = try layout.Layout.open(std.testing.allocator, undefined);
+    defer l.close();
+    l.screen = .{ .w = 400, .h = 300 };
+    const room: types.Style = .{ .width = 100, .height = 40 };
+    var menu = [_]Node{
+        fixtures.node("bar", .container, &room),
+        fixtures.node("menu", fixtures.popup(true), &fixtures.plain),
+        fixtures.node("body", .container, &room),
+    };
+    for (&menu, [_]u32{ types.none, 0, 1 }) |*node, up| {
+        node.parent = up;
+        node.end = menu.len;
+    }
+    _ = l.arrange(arena.allocator(), .{
+        .scene = 1,
+        .list = &menu,
+        .area = l.screen,
+        .now_ns = 1_000_000,
+    });
+    try std.testing.expect(l.motions.items.len > 0);
+    for (l.motions.items) |sent| {
+        try std.testing.expectEqual(@as(f64, 200), sent.transition.cubic.duration_ms);
+        try std.testing.expectEqual([4]f64{ 0.2, 0.7, 0.2, 1 }, sent.transition.cubic.control);
+    }
 }
 
 test "a range track keeps room for the label and the thumb" {
