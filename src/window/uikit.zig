@@ -306,7 +306,6 @@ pub const Window = struct {
         send(void, w.layer, "setOpaque:", .{@as(u8, 0)});
         send(void, controller, "setView:", .{view});
         send(void, window, "setRootViewController:", .{controller});
-        w.deliver(.{ .resize = w.readSize() });
         w.current_appearance = w.detect();
         send(void, window, "makeKeyAndVisible", .{});
         s.window = w;
@@ -604,6 +603,7 @@ pub const Window = struct {
         if (w.background) return;
         if (!w.shown) {
             w.shown = true;
+            w.emit(.{ .resize = w.readSize() });
             w.emit(.{ .insets = w.safeInsets() });
         }
         w.emit(.{ .frame = w.events.now() });
