@@ -10,6 +10,9 @@ const lint = @import("build-support/line-limit.zig");
 pub fn notices(b: *std.Build, dir: []const u8) void {
     locale_build.notices(b, dir);
     window_build.notices(b, dir);
+    const credit = b.dependency("zui_kit", .{}).path("src/glass/licenses/LIQUID-GLASS.txt");
+    const target = b.pathJoin(&.{ dir, "glass", "LIQUID-GLASS.txt" });
+    b.getInstallStep().dependOn(&b.addInstallFileWithDir(credit, .prefix, target).step);
 }
 
 const Archive = struct { name: []const u8, files: []const []const u8, include: []const u8 };
@@ -208,6 +211,8 @@ pub fn build(b: *std.Build) void {
         test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = view })).step);
     }
 
+    addLiquidDemo(b, main.kit);
+
     const win_target = b.resolveTargetQuery(.{
         .cpu_arch = .x86_64,
         .os_tag = .windows,
@@ -263,6 +268,23 @@ pub fn build(b: *std.Build) void {
     addGen(b);
 }
 
+fn addLiquidDemo(b: *std.Build, kit: *std.Build.Module) void {
+    const module = b.createModule(.{
+        .root_source_file = b.path("examples/liquid/main.zig"),
+        .target = kit.resolved_target,
+        .optimize = kit.optimize,
+        .link_libc = true,
+        .imports = &.{.{ .name = "zui_kit", .module = kit }},
+    });
+    for ([_][]const u8{ "ZUI_VULKAN_LOADER_LIB", "ZUI_DRIVER_LIB" }) |name| {
+        const dir = b.graph.environ_map.get(name) orelse continue;
+        if (dir.len > 0) module.addRPath(.{ .cwd_relative = dir });
+    }
+    const demo = b.addExecutable(.{ .name = "liquid-demo", .root_module = module });
+    const step = b.step("liquid-demo", "Build the liquid glass example page");
+    step.dependOn(&b.addInstallArtifact(demo, .{}).step);
+}
+
 fn addGen(b: *std.Build) void {
     const gen_step = b.step("gen", "Write the unicode tables from a UCD 17.0.0 directory");
     const ucd = b.option([]const u8, "ucd", "Unpacked UCD 17.0.0 directory") orelse {
@@ -302,10 +324,22 @@ fn createBundle(
 
     const loop_libc: ?bool = if (apple) true else null;
     const loop_mod = makeMod(
-        b, export_modules, "loop", b.path("src/loop/root.zig"), target, optimize, loop_libc,
+        b,
+        export_modules,
+        "loop",
+        b.path("src/loop/root.zig"),
+        target,
+        optimize,
+        loop_libc,
     );
     const unicode_mod = makeMod(
-        b, export_modules, "unicode", b.path("src/unicode/unicode.zig"), target, optimize, null,
+        b,
+        export_modules,
+        "unicode",
+        b.path("src/unicode/unicode.zig"),
+        target,
+        optimize,
+        null,
     );
     const values_mod = makeMod(
         b,
@@ -317,10 +351,22 @@ fn createBundle(
         null,
     );
     const locale_mod = makeMod(
-        b, export_modules, "locale", b.path("src/locale/root.zig"), target, optimize, null,
+        b,
+        export_modules,
+        "locale",
+        b.path("src/locale/root.zig"),
+        target,
+        optimize,
+        null,
     );
     const pictures = makeMod(
-        b, export_modules, "pictures", b.path("src/paint/pictures.zig"), target, optimize, true,
+        b,
+        export_modules,
+        "pictures",
+        b.path("src/paint/pictures.zig"),
+        target,
+        optimize,
+        true,
     );
     for ([_]*std.Build.Module{ locale_mod, pictures }) |m| m.addImport("kit_options", kit_options);
     const pic_env = if (apple) "ZUI_MACOS_PICTURES" else "ZUI_WINDOWS_PICTURES";
@@ -332,7 +378,13 @@ fn createBundle(
         pictures.linkSystemLibrary(name, .{ .use_pkg_config = if (native) .no else .yes });
     }
     const tui_mod = makeMod(
-        b, export_modules, "tui", b.path("src/tui/tui.zig"), target, optimize, true,
+        b,
+        export_modules,
+        "tui",
+        b.path("src/tui/tui.zig"),
+        target,
+        optimize,
+        true,
     );
     tui_mod.addImport("unicode", unicode_mod);
     tui_mod.addImport("pictures", pictures);

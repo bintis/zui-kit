@@ -429,7 +429,7 @@ fn decodeGifLzw(
     return out;
 }
 
-fn decodeGifInternal(gpa: Allocator, bytes: []const u8, first_only: bool) ![]Frame {
+fn decodeGifInternal(gpa: Allocator, out: ?Allocator, bytes: []const u8) ![]Frame {
     if (bytes.len < 13) return error.InvalidGif;
     if (!std.mem.eql(u8, bytes[0..6], "GIF87a") and !std.mem.eql(u8, bytes[0..6], "GIF89a")) {
         return error.InvalidGif;
@@ -451,17 +451,18 @@ fn decodeGifInternal(gpa: Allocator, bytes: []const u8, first_only: bool) ![]Fra
     }
 
     const canvas_len = @as(usize, screen_w) * screen_h * 4;
-    const canvas = try gpa.alloc(u8, canvas_len);
-    defer gpa.free(canvas);
+    const canvas = try (out orelse gpa).alloc(u8, canvas_len);
+    defer if (out == null) gpa.free(canvas);
     @memset(canvas, 0);
     var backup: []u8 = &.{};
     defer if (backup.len > 0) gpa.free(backup);
 
     var frames: std.ArrayList(Frame) = .empty;
     errdefer {
-        for (frames.items) |f| gpa.free(f.rgba);
+        for (frames.items) |f| (out orelse gpa).free(f.rgba);
         frames.deinit(gpa);
     }
+    errdefer if (out) |o| if (frames.items.len == 0) o.free(canvas);
 
     var disposal: u8 = 0;
     var has_trans = false;
@@ -560,6 +561,12 @@ fn decodeGifInternal(gpa: Allocator, bytes: []const u8, first_only: bool) ![]Fra
             }
         }
 
+        if (out != null) {
+            const first: Frame =
+                .{ .width = screen_w, .height = screen_h, .delay_ms = delay_ms, .rgba = canvas };
+            try frames.append(gpa, first);
+            break;
+        }
         const snap = try gpa.dupe(u8, canvas);
         try frames.append(gpa, .{
             .width = screen_w,
@@ -567,7 +574,6 @@ fn decodeGifInternal(gpa: Allocator, bytes: []const u8, first_only: bool) ![]Fra
             .delay_ms = delay_ms,
             .rgba = snap,
         });
-        if (first_only) break;
 
         if (disposal == 2) {
             const x_end = @min(screen_w, left + img_w);
@@ -616,19 +622,19 @@ fn paintGifRow(
     }
 }
 
-pub fn decodeGif(gpa: Allocator, bytes: []const u8) !Image {
-    const frames = try decodeGifInternal(gpa, bytes, true);
+pub fn decodeGif(gpa: Allocator, out: Allocator, bytes: []const u8) !Image {
+    const frames = try decodeGifInternal(gpa, out, bytes);
     const first = frames[0];
     gpa.free(frames);
     return .{ .width = first.width, .height = first.height, .rgba = first.rgba };
 }
 
 pub fn decodeGifFrames(gpa: Allocator, bytes: []const u8) ![]Frame {
-    return decodeGifInternal(gpa, bytes, false);
+    return decodeGifInternal(gpa, null, bytes);
 }
 
-pub fn decodeWebpLossless(gpa: Allocator, bytes: []const u8) !Image {
-    const img = try webp.decodeLossless(gpa, bytes);
+pub fn decodeWebpLossless(gpa: Allocator, out: Allocator, bytes: []const u8) !Image {
+    const img = try webp.decodeLossless(gpa, out, bytes);
     return .{ .width = img.width, .height = img.height, .rgba = img.rgba };
 }
 
@@ -636,8 +642,8 @@ pub fn parseSvg(arena: Allocator, bytes: []const u8) !SvgDoc {
     return svg.parseSvg(arena, bytes);
 }
 
-pub fn rasterizeSvg(gpa: Allocator, doc: SvgDoc, width: u32, height: u32) !Image {
-    const img = try svg.rasterizeSvg(gpa, doc, width, height);
+pub fn rasterizeSvg(gpa: Allocator, out: Allocator, doc: SvgDoc, width: u32, height: u32) !Image {
+    const img = try svg.rasterizeSvg(gpa, out, doc, width, height);
     return .{ .width = img.width, .height = img.height, .rgba = img.rgba };
 }
 
@@ -696,15 +702,16 @@ test "decodeGifFrames decodes multi-frame GIF89a with transparency and delays" {
     const gpa = std.testing.allocator;
     const gif = [_]u8{
         'G',  'I',  'F',  '8',  '9',  'a',
-        2,    0,    1,    0,    0x80, 0,    0,
-        255,  0,    0,    0,    255,  0,
-        0x21, 0xf9, 4,    0x00, 10,   0,    0,    0,
-        0x2c, 0,    0,    0,    0,    2,    0,    1,    0,    0,
-        2,    2,    0x44, 0x0a, 0,
-        0x21, 0xf9, 4,    0x01, 20,   0,    0,    0,
-        0x2c, 0,    0,    0,    0,    2,    0,    1,    0,    0,
-        2,    2,    0x44, 0x0a, 0,
-        0x3b,
+        2,    0,    1,    0,    0x80, 0,
+        0,    255,  0,    0,    0,    255,
+        0,    0x21, 0xf9, 4,    0x00, 10,
+        0,    0,    0,    0x2c, 0,    0,
+        0,    0,    2,    0,    1,    0,
+        0,    2,    2,    0x44, 0x0a, 0,
+        0x21, 0xf9, 4,    0x01, 20,   0,
+        0,    0,    0x2c, 0,    0,    0,
+        0,    2,    0,    1,    0,    0,
+        2,    2,    0x44, 0x0a, 0,    0x3b,
     };
     const frames = try decodeGifFrames(gpa, &gif);
     defer freeFrames(gpa, frames);
@@ -748,7 +755,7 @@ test "decodeApngInfo detects acTL, fcTL delays, and fdAT chunks" {
 test "decodeWebpLossless decodes valid VP8L bitstream and rejects lossy VP8 cleanly" {
     const gpa = std.testing.allocator;
     const lossy = "RIFF\x0c\x00\x00\x00WEBPVP8 \x00\x00\x00\x00";
-    try std.testing.expectError(error.UnsupportedWebpFormat, decodeWebpLossless(gpa, lossy));
+    try std.testing.expectError(error.UnsupportedWebpFormat, decodeWebpLossless(gpa, gpa, lossy));
 
     const BitWriter = struct {
         out: std.ArrayList(u8) = .empty,
@@ -815,8 +822,8 @@ test "decodeWebpLossless decodes valid VP8L bitstream and rejects lossy VP8 clea
     try riff.appendSlice(gpa, bw.out.items);
     if (pad == 1) try riff.append(gpa, 0);
 
-    const img = try decodeWebpLossless(gpa, riff.items);
-    defer gpa.free(img.rgba);
+    const img = try decodeWebpLossless(gpa, std.heap.page_allocator, riff.items);
+    defer std.heap.page_allocator.free(img.rgba);
     try std.testing.expectEqual(@as(u32, 2), img.width);
     try std.testing.expectEqual(@as(u32, 1), img.height);
     try std.testing.expectEqualSlices(u8, &.{ 100, 40, 60, 255 }, img.rgba[0..4]);
@@ -836,7 +843,7 @@ test "parseSvg and rasterizeSvg render shapes, paths, arcs, and colors to RGBA8"
     ;
     const doc = try parseSvg(arena.allocator(), doc_src);
     try std.testing.expectEqual(@as(usize, 3), doc.shapes.len);
-    const img = try rasterizeSvg(std.testing.allocator, doc, 24, 24);
+    const img = try rasterizeSvg(std.testing.allocator, std.testing.allocator, doc, 24, 24);
     defer std.testing.allocator.free(img.rgba);
     try std.testing.expectEqual(@as(u32, 24), img.width);
     try std.testing.expectEqual(@as(u32, 24), img.height);
@@ -850,4 +857,79 @@ test "parseSvg and rasterizeSvg render shapes, paths, arcs, and colors to RGBA8"
     try std.testing.expectEqual(@as(u8, 0x80), bg[2]);
     const corner = img.rgba[0..4];
     try std.testing.expectEqual(@as(u8, 0), corner[3]);
+}
+
+test "a decode asks gpa for no block of the picture size" {
+    const Counting = struct {
+        child: Allocator,
+        picture: usize,
+        count: usize = 0,
+        same: usize = 0,
+        const vtable: Allocator.VTable =
+            .{ .alloc = alloc, .resize = resize, .remap = remap, .free = free };
+        fn allocator(c: *@This()) Allocator {
+            return .{ .ptr = c, .vtable = &vtable };
+        }
+        fn note(ctx: *anyopaque, len: usize) *@This() {
+            const c: *@This() = @ptrCast(@alignCast(ctx));
+            c.count += 1;
+            if (len == c.picture) c.same += 1;
+            return c;
+        }
+        fn alloc(ctx: *anyopaque, len: usize, a: std.mem.Alignment, ra: usize) ?[*]u8 {
+            return note(ctx, len).child.rawAlloc(len, a, ra);
+        }
+        fn resize(ctx: *anyopaque, m: []u8, a: std.mem.Alignment, n: usize, ra: usize) bool {
+            return note(ctx, n).child.rawResize(m, a, n, ra);
+        }
+        fn remap(ctx: *anyopaque, m: []u8, a: std.mem.Alignment, n: usize, ra: usize) ?[*]u8 {
+            return note(ctx, n).child.rawRemap(m, a, n, ra);
+        }
+        fn free(ctx: *anyopaque, m: []u8, a: std.mem.Alignment, ra: usize) void {
+            const c: *@This() = @ptrCast(@alignCast(ctx));
+            c.child.rawFree(m, a, ra);
+        }
+    };
+    const pages = std.heap.page_allocator;
+    var scratch: Counting = .{ .child = std.testing.allocator, .picture = 64 * 64 * 4 };
+    var result: Counting = .{ .child = pages, .picture = 64 * 64 * 4 };
+
+    const riff = "RIFF\x18\x00\x00\x00WEBPVP8L\x0c\x00\x00\x00" ++
+        "\x2f\x3f\xc0\x0f\x10\x45\x51\xca\x53\x8a\xfe\x07";
+    const webp_img = try decodeWebpLossless(scratch.allocator(), result.allocator(), riff);
+    defer pages.free(webp_img.rgba);
+    try std.testing.expectEqual(@as(u32, 64), webp_img.width);
+    try std.testing.expectEqual(@as(u32, 64), webp_img.height);
+    try std.testing.expectEqualSlices(u8, &.{ 100, 40, 60, 255 }, webp_img.rgba[0..4]);
+    try std.testing.expectEqualSlices(u8, &.{ 100, 40, 60, 255 }, webp_img.rgba[16380..]);
+    try std.testing.expectEqual(@as(usize, 0), scratch.same);
+    try std.testing.expectEqual(@as(usize, 1), result.count);
+    try std.testing.expectEqual(@as(usize, 1), result.same);
+
+    scratch = .{ .child = std.testing.allocator, .picture = 64 * 64 * 4 };
+    result = .{ .child = pages, .picture = 64 * 64 * 4 };
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const svg_src =
+        \\<svg viewBox="0 0 24 24"><rect x="2" y="2" width="20" height="20" fill="#204080"/>
+        \\<path d="M 4 4 L 20 20" fill="none" stroke="#ffffff" stroke-width="2"/></svg>
+    ;
+    const doc = try parseSvg(arena.allocator(), svg_src);
+    const svg_img = try rasterizeSvg(scratch.allocator(), result.allocator(), doc, 64, 64);
+    defer pages.free(svg_img.rgba);
+    try std.testing.expectEqual(@as(u8, 255), svg_img.rgba[(8 * 64 + 56) * 4 + 3]);
+    try std.testing.expectEqual(@as(usize, 0), scratch.same);
+    try std.testing.expectEqual(@as(usize, 1), result.count);
+    try std.testing.expectEqual(@as(usize, 1), result.same);
+
+    scratch = .{ .child = std.testing.allocator, .picture = 2 * 1 * 4 };
+    result = .{ .child = pages, .picture = 2 * 1 * 4 };
+    const gif = "GIF89a\x02\x00\x01\x00\x80\x00\x00\xff\x00\x00\x00\xff\x00" ++
+        "\x2c\x00\x00\x00\x00\x02\x00\x01\x00\x00\x02\x02\x44\x0a\x00\x3b";
+    const gif_img = try decodeGif(scratch.allocator(), result.allocator(), gif);
+    defer pages.free(gif_img.rgba);
+    try std.testing.expectEqualSlices(u8, &.{ 255, 0, 0, 255 }, gif_img.rgba[0..4]);
+    try std.testing.expectEqual(@as(usize, 0), scratch.same);
+    try std.testing.expectEqual(@as(usize, 1), result.count);
+    try std.testing.expectEqual(@as(usize, 1), result.same);
 }

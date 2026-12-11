@@ -3,6 +3,7 @@
 const std = @import("std");
 const kit_options = @import("kit_options");
 const windows = @import("builtin").os.tag == .windows;
+const map_flags: c_int = if (@import("builtin").os.tag == .linux) 0x8002 else 2;
 
 pub const formats = @import("formats.zig");
 
@@ -227,9 +228,9 @@ fn extraFormat(bytes: []const u8, limit: u32) ?Image {
     if (comptime !kit_options.image_formats) return null;
     const gpa = std.heap.c_allocator;
     const decoded: formats.Image = switch (formats.detectFormat(bytes)) {
-        .gif => formats.decodeGif(gpa, bytes) catch return null,
-        .ico => formats.decodeIcoWithPng(gpa, bytes, pngForIco) catch return null,
-        .webp => formats.decodeWebpLossless(gpa, bytes) catch return null,
+        .gif => formats.decodeGif(gpa, pages, bytes) catch return null,
+        .ico => formats.decodeIcoWithPng(pages, bytes, pngForIco) catch return null,
+        .webp => formats.decodeWebpLossless(gpa, pages, bytes) catch return null,
         .svg => blk: {
             var arena = std.heap.ArenaAllocator.init(gpa);
             defer arena.deinit();
@@ -241,33 +242,28 @@ fn extraFormat(bytes: []const u8, limit: u32) ?Image {
                 tw = @max(1, @as(u32, @intFromFloat(@round(@as(f32, @floatFromInt(tw)) * sc))));
                 th = @max(1, @as(u32, @intFromFloat(@round(@as(f32, @floatFromInt(th)) * sc))));
             }
-            break :blk formats.rasterizeSvg(gpa, doc, tw, th) catch return null;
+            break :blk formats.rasterizeSvg(gpa, pages, doc, tw, th) catch return null;
         },
         else => return null,
     };
-    defer gpa.free(decoded.rgba);
-    const data = pages.alloc(u8, decoded.rgba.len) catch return null;
-    premultiply(data, decoded.rgba);
-    const img: Image = .{ .width = decoded.width, .height = decoded.height, .data = data };
+    premultiply(decoded.rgba, decoded.rgba);
+    const img: Image = .{ .width = decoded.width, .height = decoded.height, .data = decoded.rgba };
     return if (limit > 0) reduce(img, limit) else img;
 }
 
-fn texture(bytes: []const u8) ?[2]u32 {
-    if (bytes.len < 128) return null;
-    const height = std.mem.readInt(u32, bytes[12..16], .little);
-    const width = std.mem.readInt(u32, bytes[16..20], .little);
-    const expected = 128 + @as(usize, width) * height * 4;
-    if (width < 1 or height < 1 or width > 4096 or height > 4096 or bytes.len != expected) {
-        return null;
-    }
+pub fn texture(head: []const u8, size: u64) ?[2]u32 {
+    if (head.len < 20 or !std.mem.startsWith(u8, head, "DDS ")) return null;
+    const height = std.mem.readInt(u32, head[12..16], .little);
+    const width = std.mem.readInt(u32, head[16..20], .little);
+    if (@min(width, height) < 1 or @max(width, height) > 4096) return null;
+    if (size != 128 + @as(u64, width) * height * 4) return null;
     return .{ width, height };
 }
 
 fn fromBytesLimit(bytes: []const u8, limit: u32) ?Image {
     if (std.mem.startsWith(u8, bytes, "\x89PNG")) return pngDecoded(bytes, limit);
     if (std.mem.startsWith(u8, bytes, "\xff\xd8\xff")) return jpegDecoded(bytes, limit);
-    if (std.mem.startsWith(u8, bytes, "DDS ")) {
-        const size = texture(bytes) orelse return null;
+    if (texture(bytes, bytes.len)) |size| {
         return .{ .width = size[0], .height = size[1], .data = bytes[128..], .borrowed = true };
     }
     return extraFormat(bytes, limit);
@@ -334,7 +330,7 @@ fn map(gpa: Allocator, path: []const u8) ?[]const u8 {
     defer _ = close(descriptor);
     const size = lseek(descriptor, 0, 2);
     if (size < 1) return null;
-    const address = mmap(null, @intCast(size), 1, 2, descriptor, 0) orelse return null;
+    const address = mmap(null, @intCast(size), 1, map_flags, descriptor, 0) orelse return null;
     if (@intFromPtr(address) == std.math.maxInt(usize)) return null;
     return @as([*]const u8, @ptrCast(address))[0..@intCast(size)];
 }
@@ -355,7 +351,7 @@ pub fn fromFileFullRes(gpa: Allocator, path: []const u8) ?Image {
 
 fn fromFileLimit(gpa: Allocator, path: []const u8, limit: u32) ?Image {
     const whole = map(gpa, path) orelse return null;
-    if (std.mem.startsWith(u8, whole, "DDS ")) if (texture(whole)) |size| return .{
+    if (texture(whole, whole.len)) |size| return .{
         .width = size[0],
         .height = size[1],
         .data = whole[128..],
@@ -415,6 +411,33 @@ test "thumbnail downscales oversized JPEGs and keeps small JPEGs" {
     try std.testing.expectEqualSlices(u8, small, kept);
 }
 
+test "a texture file is mapped without a copy, and a short or damaged one gives no picture" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buffer: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buffer[0..try tmp.dir.realPath(io, &buffer)];
+    const path = try std.fs.path.join(gpa, &.{ root, "a.2" });
+    defer gpa.free(path);
+    var bytes: [128 + 2 * 2 * 4]u8 = @splat(7);
+    bytes[0..4].* = "DDS ".*;
+    std.mem.writeInt(u32, bytes[12..16], 2, .little);
+    std.mem.writeInt(u32, bytes[16..20], 2, .little);
+    try tmp.dir.writeFile(io, .{ .sub_path = "a.2", .data = &bytes });
+    const image = fromFile(gpa, path) orelse return error.TestUnexpectedResult;
+    try std.testing.expect(image.mapping != null and image.width == 2 and image.height == 2);
+    try std.testing.expectEqualSlices(u8, bytes[128..], image.data);
+    image.release();
+    for ([_]usize{ 4, 19, 20, 128, bytes.len - 1 }) |size| {
+        try tmp.dir.writeFile(io, .{ .sub_path = "a.2", .data = bytes[0..size] });
+        try std.testing.expect(fromFile(gpa, path) == null);
+    }
+    @memset(bytes[12..20], 0xff);
+    try tmp.dir.writeFile(io, .{ .sub_path = "a.2", .data = &bytes });
+    try std.testing.expect(fromFile(gpa, path) == null);
+}
+
 test "fromBytes decodes SVG and GIF seamlessly when image_formats is enabled" {
     if (comptime !kit_options.image_formats) return;
     const svg_bytes =
@@ -430,12 +453,12 @@ test "fromBytes decodes SVG and GIF seamlessly when image_formats is enabled" {
     try std.testing.expectEqual(@as(u8, 255), svg_img.data[3]);
 
     const gif_bytes = [_]u8{
-        'G',  'I',  'F',  '8',  '9',  'a',
-        2,    0,    1,    0,    0x80, 0,    0,
-        0,    255,  0,    0,    0,    255,
-        0x2c, 0,    0,    0,    0,    2,    0,    1,    0,    0,
-        2,    2,    0x44, 0x0a, 0,
-        0x3b,
+        'G', 'I',  'F',  '8', '9',  'a',
+        2,   0,    1,    0,   0x80, 0,
+        0,   0,    255,  0,   0,    0,
+        255, 0x2c, 0,    0,   0,    0,
+        2,   0,    1,    0,   0,    2,
+        2,   0x44, 0x0a, 0,   0x3b,
     };
     const gif_img = fromBytes(&gif_bytes) orelse return error.TestUnexpectedResult;
     defer gif_img.release();

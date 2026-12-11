@@ -254,26 +254,26 @@ const HuffGroup = struct {
 };
 
 const dist_map = [120][2]i8{
-    .{ 0, 1 },   .{ 1, 0 },   .{ 1, 1 },   .{ -1, 1 },  .{ 0, 2 },   .{ 2, 0 },
-    .{ 1, 2 },   .{ -1, 2 },  .{ 2, 1 },   .{ -2, 1 },  .{ 2, 2 },   .{ -2, 2 },
-    .{ 0, 3 },   .{ 3, 0 },   .{ 1, 3 },   .{ -1, 3 },  .{ 3, 1 },   .{ -3, 1 },
-    .{ 2, 3 },   .{ -2, 3 },  .{ 3, 2 },   .{ -3, 2 },  .{ 0, 4 },   .{ 4, 0 },
-    .{ 1, 4 },   .{ -1, 4 },  .{ 4, 1 },   .{ -4, 1 },  .{ 3, 3 },   .{ -3, 3 },
-    .{ 2, 4 },   .{ -2, 4 },  .{ 4, 2 },   .{ -4, 2 },  .{ 0, 5 },   .{ 3, 4 },
-    .{ -3, 4 },  .{ 4, 3 },   .{ -4, 3 },  .{ 5, 0 },   .{ 1, 5 },   .{ -1, 5 },
-    .{ 5, 1 },   .{ -5, 1 },  .{ 2, 5 },   .{ -2, 5 },  .{ 5, 2 },   .{ -5, 2 },
-    .{ 4, 4 },   .{ -4, 4 },  .{ 3, 5 },   .{ -3, 5 },  .{ 5, 3 },   .{ -5, 3 },
-    .{ 0, 6 },   .{ 6, 0 },   .{ 1, 6 },   .{ -1, 6 },  .{ 6, 1 },   .{ -6, 1 },
-    .{ 2, 6 },   .{ -2, 6 },  .{ 6, 2 },   .{ -6, 2 },  .{ 4, 5 },   .{ -4, 5 },
-    .{ 5, 4 },   .{ -5, 4 },  .{ 3, 6 },   .{ -3, 6 },  .{ 6, 3 },   .{ -6, 3 },
-    .{ 0, 7 },   .{ 7, 0 },   .{ 1, 7 },   .{ -1, 7 },  .{ 5, 5 },   .{ -5, 5 },
-    .{ 7, 1 },   .{ -7, 1 },  .{ 4, 6 },   .{ -4, 6 },  .{ 6, 4 },   .{ -6, 4 },
-    .{ 2, 7 },   .{ -2, 7 },  .{ 7, 2 },   .{ -7, 2 },  .{ 3, 7 },   .{ -3, 7 },
-    .{ 7, 3 },   .{ -7, 3 },  .{ 5, 6 },   .{ -5, 6 },  .{ 6, 5 },   .{ -6, 5 },
-    .{ 8, 0 },   .{ 4, 7 },   .{ -4, 7 },  .{ 7, 4 },   .{ -7, 4 },  .{ 8, 1 },
-    .{ 8, 2 },   .{ 6, 6 },   .{ -6, 6 },  .{ 8, 3 },   .{ 5, 7 },   .{ -5, 7 },
-    .{ 7, 5 },   .{ -7, 5 },  .{ 8, 4 },   .{ 6, 7 },   .{ -6, 7 },  .{ 7, 6 },
-    .{ -7, 6 },  .{ 8, 5 },   .{ 7, 7 },   .{ -7, 7 },  .{ 8, 6 },   .{ 8, 7 },
+    .{ 0, 1 },  .{ 1, 0 },  .{ 1, 1 },  .{ -1, 1 }, .{ 0, 2 },  .{ 2, 0 },
+    .{ 1, 2 },  .{ -1, 2 }, .{ 2, 1 },  .{ -2, 1 }, .{ 2, 2 },  .{ -2, 2 },
+    .{ 0, 3 },  .{ 3, 0 },  .{ 1, 3 },  .{ -1, 3 }, .{ 3, 1 },  .{ -3, 1 },
+    .{ 2, 3 },  .{ -2, 3 }, .{ 3, 2 },  .{ -3, 2 }, .{ 0, 4 },  .{ 4, 0 },
+    .{ 1, 4 },  .{ -1, 4 }, .{ 4, 1 },  .{ -4, 1 }, .{ 3, 3 },  .{ -3, 3 },
+    .{ 2, 4 },  .{ -2, 4 }, .{ 4, 2 },  .{ -4, 2 }, .{ 0, 5 },  .{ 3, 4 },
+    .{ -3, 4 }, .{ 4, 3 },  .{ -4, 3 }, .{ 5, 0 },  .{ 1, 5 },  .{ -1, 5 },
+    .{ 5, 1 },  .{ -5, 1 }, .{ 2, 5 },  .{ -2, 5 }, .{ 5, 2 },  .{ -5, 2 },
+    .{ 4, 4 },  .{ -4, 4 }, .{ 3, 5 },  .{ -3, 5 }, .{ 5, 3 },  .{ -5, 3 },
+    .{ 0, 6 },  .{ 6, 0 },  .{ 1, 6 },  .{ -1, 6 }, .{ 6, 1 },  .{ -6, 1 },
+    .{ 2, 6 },  .{ -2, 6 }, .{ 6, 2 },  .{ -6, 2 }, .{ 4, 5 },  .{ -4, 5 },
+    .{ 5, 4 },  .{ -5, 4 }, .{ 3, 6 },  .{ -3, 6 }, .{ 6, 3 },  .{ -6, 3 },
+    .{ 0, 7 },  .{ 7, 0 },  .{ 1, 7 },  .{ -1, 7 }, .{ 5, 5 },  .{ -5, 5 },
+    .{ 7, 1 },  .{ -7, 1 }, .{ 4, 6 },  .{ -4, 6 }, .{ 6, 4 },  .{ -6, 4 },
+    .{ 2, 7 },  .{ -2, 7 }, .{ 7, 2 },  .{ -7, 2 }, .{ 3, 7 },  .{ -3, 7 },
+    .{ 7, 3 },  .{ -7, 3 }, .{ 5, 6 },  .{ -5, 6 }, .{ 6, 5 },  .{ -6, 5 },
+    .{ 8, 0 },  .{ 4, 7 },  .{ -4, 7 }, .{ 7, 4 },  .{ -7, 4 }, .{ 8, 1 },
+    .{ 8, 2 },  .{ 6, 6 },  .{ -6, 6 }, .{ 8, 3 },  .{ 5, 7 },  .{ -5, 7 },
+    .{ 7, 5 },  .{ -7, 5 }, .{ 8, 4 },  .{ 6, 7 },  .{ -6, 7 }, .{ 7, 6 },
+    .{ -7, 6 }, .{ 8, 5 },  .{ 7, 7 },  .{ -7, 7 }, .{ 8, 6 },  .{ 8, 7 },
 };
 
 fn decodePrefix(br: *BitReader, code: u32) Error!u32 {
@@ -304,7 +304,7 @@ fn decodeImageStream(
     br: *BitReader,
     width: u32,
     height: u32,
-    top_level: bool,
+    out: ?Allocator,
 ) Error![]u32 {
     var cache_bits: u5 = 0;
     var cache: []u32 = &.{};
@@ -322,11 +322,11 @@ fn decodeImageStream(
     var entropy_img: []u32 = &.{};
     defer if (entropy_img.len > 0) gpa.free(entropy_img);
     var num_groups: usize = 1;
-    if (top_level and (try br.readBits(1)) == 1) {
+    if (out != null and (try br.readBits(1)) == 1) {
         huff_bits = @intCast((try br.readBits(3)) + 2);
         huff_w = divCeilPow2(width, huff_bits);
         const huff_h = divCeilPow2(height, huff_bits);
-        entropy_img = try decodeImageStream(gpa, br, huff_w, huff_h, false);
+        entropy_img = try decodeImageStream(gpa, br, huff_w, huff_h, null);
         var max_id: usize = 0;
         for (entropy_img) |px| {
             const gid: usize = (px >> 8) & 0xffff;
@@ -349,8 +349,8 @@ fn decodeImageStream(
     }
 
     const total = @as(usize, width) * @as(usize, height);
-    const pixels = try gpa.alloc(u32, total);
-    errdefer gpa.free(pixels);
+    const pixels = try (out orelse gpa).alloc(u32, total);
+    errdefer (out orelse gpa).free(pixels);
 
     var pos: usize = 0;
     while (pos < total) {
@@ -481,7 +481,7 @@ const Transform = struct {
     data: []u32 = &.{},
 };
 
-fn decodeVp8l(gpa: Allocator, data: []const u8) Error!Image {
+fn decodeVp8l(gpa: Allocator, out: Allocator, data: []const u8) Error!Image {
     var br: BitReader = .{ .data = data };
     if ((try br.readBits(8)) != 0x2f) return error.InvalidWebp;
     const width = (try br.readBits(14)) + 1;
@@ -508,7 +508,7 @@ fn decodeVp8l(gpa: Allocator, data: []const u8) Error!Image {
                 const sb: u5 = @intCast((try br.readBits(3)) + 2);
                 const tw = divCeilPow2(cur_w, sb);
                 const th = divCeilPow2(height, sb);
-                const sub = try decodeImageStream(gpa, &br, tw, th, false);
+                const sub = try decodeImageStream(gpa, &br, tw, th, null);
                 transforms[t_count] = .{
                     .kind = kind,
                     .size_bits = sb,
@@ -523,7 +523,7 @@ fn decodeVp8l(gpa: Allocator, data: []const u8) Error!Image {
             },
             3 => {
                 const pal_len = (try br.readBits(8)) + 1;
-                const pal = try decodeImageStream(gpa, &br, pal_len, 1, false);
+                const pal = try decodeImageStream(gpa, &br, pal_len, 1, null);
                 for (1..pal_len) |i| pal[i] = addPixels(pal[i], pal[i - 1]);
                 const wb: u5 = if (pal_len <= 2)
                     3
@@ -545,8 +545,8 @@ fn decodeVp8l(gpa: Allocator, data: []const u8) Error!Image {
         }
     }
 
-    var pixels = try decodeImageStream(gpa, &br, cur_w, height, true);
-    errdefer gpa.free(pixels);
+    var pixels = try decodeImageStream(gpa, &br, cur_w, height, out);
+    errdefer out.free(pixels);
 
     var ti = t_count;
     while (ti > 0) {
@@ -602,7 +602,7 @@ fn decodeVp8l(gpa: Allocator, data: []const u8) Error!Image {
             },
             3 => {
                 const out_w = tr.orig_width;
-                const expanded = try gpa.alloc(u32, @as(usize, out_w) * height);
+                const expanded = try out.alloc(u32, @as(usize, out_w) * height);
                 const bits_per_px: u5 = @as(u5, 8) >> @as(u3, @intCast(tr.width_bits));
                 const mask: u32 = (@as(u32, 1) << bits_per_px) - 1;
                 const per_pack = @as(usize, 1) << tr.width_bits;
@@ -614,25 +614,21 @@ fn decodeVp8l(gpa: Allocator, data: []const u8) Error!Image {
                         expanded[y * out_w + x] = if (idx < tr.data.len) tr.data[idx] else 0;
                     }
                 }
-                gpa.free(pixels);
+                out.free(pixels);
                 pixels = expanded;
                 cur_w = out_w;
             },
         }
     }
 
-    const rgba = try gpa.alloc(u8, @as(usize, width) * height * 4);
-    for (pixels, 0..) |px, i| {
-        rgba[i * 4 + 0] = @truncate(px >> 16);
-        rgba[i * 4 + 1] = @truncate(px >> 8);
-        rgba[i * 4 + 2] = @truncate(px);
-        rgba[i * 4 + 3] = @truncate(px >> 24);
+    for (pixels) |*px| {
+        const swapped = (px.* & 0xff00ff00) | ((px.* >> 16) & 0xff) | ((px.* & 0xff) << 16);
+        px.* = std.mem.nativeToLittle(u32, swapped);
     }
-    gpa.free(pixels);
-    return .{ .width = width, .height = height, .rgba = rgba };
+    return .{ .width = width, .height = height, .rgba = std.mem.sliceAsBytes(pixels) };
 }
 
-pub fn decodeLossless(gpa: Allocator, bytes: []const u8) Error!Image {
+pub fn decodeLossless(gpa: Allocator, out: Allocator, bytes: []const u8) Error!Image {
     if (bytes.len < 12) return error.InvalidWebp;
     if (!std.mem.eql(u8, bytes[0..4], "RIFF")) return error.InvalidWebp;
     if (!std.mem.eql(u8, bytes[8..12], "WEBP")) return error.InvalidWebp;
@@ -645,7 +641,7 @@ pub fn decodeLossless(gpa: Allocator, bytes: []const u8) Error!Image {
         const end = start + size;
         if (end > bytes.len) return error.InvalidWebp;
         if (std.mem.eql(u8, tag, "VP8L")) {
-            return decodeVp8l(gpa, bytes[start..end]);
+            return decodeVp8l(gpa, out, bytes[start..end]);
         }
         if (std.mem.eql(u8, tag, "VP8 ") or std.mem.eql(u8, tag, "ANIM")) {
             saw_lossy = true;

@@ -5,6 +5,7 @@ const linux = std.os.linux;
 const loop = @import("loop");
 const c = @import("wayland");
 const L = @import("linux.zig");
+const units = @import("../units.zig");
 
 pub const State = struct {
     context: ?*c.struct_xkb_context = null,
@@ -17,6 +18,7 @@ pub const State = struct {
     repeating: bool = false,
     rate: i32 = 25,
     delay: i32 = 600,
+    heap: i64 = 0,
 };
 
 pub const listener = L.listener(c.struct_wl_keyboard_listener, .{
@@ -43,6 +45,8 @@ fn onKeymap(data: ?*anyopaque, _: ?*anyopaque, format: u32, fd: i32, size: u32) 
     defer win.gpa.free(text);
     if (linux.pread(fd, text.ptr, size, 0) != size or text[size - 1] != 0) return;
     const k = &win.kb;
+    const before = if (units.meter.on) units.heapInUse() else 0;
+    defer k.heap += if (units.meter.on) units.heapInUse() - before else 0;
     if (k.context == null) k.context = c.xkb_context_new(0);
     const context = k.context orelse return;
     const keymap = c.xkb_keymap_new_from_string(context, text.ptr, 1, 0) orelse return;
@@ -212,4 +216,26 @@ pub fn deinit(win: *L.Window) void {
     if (k.keymap) |v| c.xkb_keymap_unref(v);
     if (k.context) |v| c.xkb_context_unref(v);
     k.* = .{};
+}
+
+test "a traced keymap adds the heap of the keymap, its state and the compose table" {
+    var events = try loop.Loop.init(std.testing.allocator, .{});
+    defer events.deinit();
+    var win: L.Window = undefined;
+    try @import("../fixtures.zig").idleWindow(&win, &events);
+    win.gpa = std.testing.allocator;
+    win.kb = .{};
+    defer deinit(&win);
+    const was = units.meter.on;
+    defer units.meter.on = was;
+    units.meter.on = true;
+    const text = "xkb_keymap { xkb_keycodes { <A> = 38; }; xkb_types { }; xkb_compat { };" ++
+        " xkb_symbols { key <A> { [ a ] }; }; };";
+    const made = linux.memfd_create("zui-keymap", linux.MFD.CLOEXEC);
+    if (linux.errno(made) != .SUCCESS) return error.SkipZigTest;
+    const fd: i32 = @intCast(made);
+    _ = linux.pwrite(fd, text, text.len + 1, 0);
+    onKeymap(&win, null, 1, fd, text.len + 1);
+    if (win.kb.keymap == null) return error.SkipZigTest;
+    try std.testing.expect(win.kb.heap > 0);
 }

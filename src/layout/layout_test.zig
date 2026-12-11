@@ -321,6 +321,52 @@ test "a scroll inside the built reach slides the content on the GPU without a re
     try std.testing.expect(l.stale);
 }
 
+test "a glide at 160 Hz has each visible row one frame before and a far jump asks for its target" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var l: Layout = .{ .gpa = std.testing.allocator, .texts = undefined };
+    defer dropScenes(&l);
+    const wrap: types.Style = .{ .width = 200, .height = 400, .scroll_y = true };
+    const wide: types.Style = .{ .full_width = true };
+    var all = [_]Node{
+        fixtures.node("wrap", .container, &wrap),
+        fixtures.node("list", .{ .window_list = list.flat(50_000, 0) }, &wide),
+    };
+    adopt(&all);
+    var task: Arrange = .{
+        .scene = 1,
+        .list = &all,
+        .area = .{ .x = 0, .y = 0, .w = 400, .h = 500 },
+        .now_ns = 0,
+    };
+    _ = l.arrange(arena.allocator(), task);
+    const view = 400 / 20;
+    var held = l.rows(1, "list").?;
+    for ([_]f32{ 1, 8, 24, -24, -8, -1 }) |notches| for (0..40) |_| {
+        task.now_ns += std.time.ns_per_s / 160;
+        _ = l.scrollBy(1, "wrap", .{ 0, 0 }, .{ 0, notches }, task.now_ns);
+        if (l.stale) _ = l.arrange(arena.allocator(), task);
+        l.stale = false;
+        const top = l.find(1, "wrap").?.scroll[1] / 20;
+        const low: u64 = @intFromFloat(@floor(top));
+        const high: u64 = @intFromFloat(@ceil(top + view));
+        try std.testing.expect(held.first <= low and high <= held.end);
+        held = l.rows(1, "list").?;
+        try std.testing.expect(held.end - held.first <= 4 * view + 4);
+    };
+    for ([_]f32{ 760, -760 }) |notches| {
+        task.now_ns += std.time.ns_per_s;
+        try std.testing.expect(l.scrollBy(1, "wrap", .{ 0, 0 }, .{ 0, notches }, task.now_ns));
+        _ = l.arrange(arena.allocator(), task);
+        const e = l.find(1, "wrap").?;
+        const target: u64 = @intFromFloat(@floor(e.glide[1].to / 20));
+        const asked = l.rows(1, "list").?;
+        try std.testing.expect(asked.first <= target and target + view <= asked.end);
+        try std.testing.expect(asked.end - asked.first <= 3 * view + 4);
+        try std.testing.expectApproxEqAbs(800, @abs(e.glide[1].to - e.scroll[1]), 0.1);
+    }
+}
+
 fn dropScenes(l: *Layout) void {
     var it = l.scenes.valueIterator();
     while (it.next()) |sc| l.release(sc);
@@ -366,6 +412,25 @@ test "a column places its fixed children one under the other with the gap and th
     try fixtures.expectRect(.{ .x = 5, .y = 95, .w = 80, .h = 20 }, boxes[3].rect);
     try std.testing.expectEqual([2]f32{ 110, 120 }, boxes[0].content);
     try std.testing.expect(boxes[1].shown and boxes[2].shown and boxes[3].shown);
+}
+
+test "a square container takes its width as its height and a plain one only its content" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var l: Layout = .{ .gpa = std.testing.allocator, .texts = undefined };
+    defer dropScenes(&l);
+    const wrapped: types.Style = .{ .width = 200, .height = 400, .row = true, .wrap = true };
+    const square: types.Style = .{ .full_width = true, .square = true };
+    const flat: types.Style = .{ .full_width = true };
+    var all = [_]Node{
+        fixtures.node("root", .container, &wrapped),
+        fixtures.node("blank", .container, &square),
+        fixtures.node("flat", .container, &flat),
+    };
+    adopt(&all);
+    const boxes = arranged(&l, arena.allocator(), &all);
+    try fixtures.expectRect(.{ .x = 0, .y = 0, .w = 200, .h = 200 }, boxes[1].rect);
+    try fixtures.expectRect(.{ .x = 0, .y = 200, .w = 200, .h = 0 }, boxes[2].rect);
 }
 
 test "a box with a focus width takes it while a node inside it has the focus" {
@@ -622,6 +687,66 @@ test "follow list shows locate state when target is out of view and scrolls to i
     try std.testing.expect(arranged(&l, arena.allocator(), &nested)[0].away);
 }
 
+test "a scroll limit, a scroll offset and a built base stay on the device px grid" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var l: Layout = .{ .gpa = std.testing.allocator, .texts = undefined, .scale = 2 };
+    defer dropScenes(&l);
+    const pane: types.Style = .{ .width = 200, .height = 100, .scroll_y = true };
+    const row: types.Style = .{ .width = 100, .height = 40.15 };
+    var all: [10]Node = undefined;
+    all[0] = fixtures.node("root", .container, &pane);
+    for (all[1..]) |*n| n.* = fixtures.node("r", .container, &row);
+    adopt(&all);
+    _ = arranged(&l, arena.allocator(), &all);
+    const e = l.find(1, "root").?;
+    try std.testing.expect(e.limit[1] > 0);
+    try std.testing.expectEqual(@round(e.limit[1] * 2), e.limit[1] * 2);
+    try std.testing.expect(l.scrollBy(1, "root", .{ 0, 13.3 }, null, 0));
+    try std.testing.expectEqual(13.5, e.scroll[1]);
+    l.scrollTo(1, "root", .{ 0, 40.3 }, 0);
+    _ = arranged(&l, arena.allocator(), &all);
+    const built = l.find(1, "root").?;
+    try std.testing.expectEqual(40.5, built.base[1]);
+    try std.testing.expect(l.scrollBy(1, "root", .{ 0, 1e4 }, null, 0));
+    try std.testing.expectEqual(built.limit[1], built.scroll[1]);
+}
+
+test "a follow with reach brings the first and the last row to the align point" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var l: Layout = .{ .gpa = std.testing.allocator, .texts = undefined, .reduced = true };
+    defer dropScenes(&l);
+    var pane: types.Style = .{
+        .width = 200,
+        .height = 100,
+        .scroll_y = true,
+        .scroll_follow = .{ .identity = "f", .target = "a", .enabled = true, .reach = true },
+    };
+    const row: types.Style = .{ .width = 100, .height = 40 };
+    var all: [10]Node = undefined;
+    all[0] = fixtures.node("root", .container, &pane);
+    for (all[1..], 1..) |*n, at| {
+        const id = if (at == 1) "a" else if (at == 9) "z" else "r";
+        n.* = fixtures.node(id, .container, &row);
+    }
+    adopt(&all);
+    const first = arranged(&l, arena.allocator(), &all);
+    try std.testing.expectEqual(460, first[0].content[1]);
+    try std.testing.expectEqual(360, l.find(1, "root").?.limit[1]);
+    try std.testing.expectEqual(20, l.find(1, "root").?.scroll[1]);
+    try std.testing.expectEqual(30, first[1].rect.y - first[0].rect.y);
+    pane.scroll_follow.?.target = "z";
+    const last = arranged(&l, arena.allocator(), &all);
+    try std.testing.expectEqual(340, l.find(1, "root").?.scroll[1]);
+    try std.testing.expectEqual(30, last[9].rect.y - last[0].rect.y);
+    pane.scroll_follow.?.reach = false;
+    pane.scroll_follow.?.target = "a";
+    const plain = arranged(&l, arena.allocator(), &all);
+    try std.testing.expectEqual(0, l.find(1, "root").?.scroll[1]);
+    try std.testing.expectEqual(0, plain[1].rect.y - plain[0].rect.y);
+}
+
 test "a hovered page or tile lights only the play button of the tile under the pointer" {
     var all: [6]Node = undefined;
     const ends = [_]u32{ 6, 6, 4, 4, 6, 6 };
@@ -730,6 +855,32 @@ test "min_width is enforced in measurement and flex row grow distribution" {
     try std.testing.expectApproxEqAbs(@as(f32, 90), floor_w, 0.001);
 }
 
+test "a row stacks when the min_width of a growing child and the fixed children do not fit" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var l: Layout = .{ .gpa = std.testing.allocator, .texts = undefined };
+    defer dropScenes(&l);
+    const narrow: types.Style = .{ .row = true, .width = 300 };
+    const wide: types.Style = .{ .row = true, .width = 400 };
+    const a_s: types.Style = .{ .grow = 1, .min_width = 200, .height = 20 };
+    const b_s: types.Style = .{ .width = 150, .height = 20 };
+    var all = [_]Node{
+        fixtures.node("row", .container, &narrow),
+        fixtures.node("a", .container, &a_s),
+        fixtures.node("b", .container, &b_s),
+    };
+    adopt(&all);
+    const boxes = arranged(&l, arena.allocator(), &all);
+    try fixtures.expectRect(.{ .x = 0, .y = 0, .w = 200, .h = 20 }, boxes[1].rect);
+    try fixtures.expectRect(.{ .x = 0, .y = 20, .w = 150, .h = 20 }, boxes[2].rect);
+    var l2: Layout = .{ .gpa = std.testing.allocator, .texts = undefined };
+    defer dropScenes(&l2);
+    all[0].style = &wide;
+    const fit = arranged(&l2, arena.allocator(), &all);
+    try fixtures.expectRect(.{ .x = 0, .y = 0, .w = 250, .h = 20 }, fit[1].rect);
+    try fixtures.expectRect(.{ .x = 250, .y = 0, .w = 150, .h = 20 }, fit[2].rect);
+}
+
 test "shrink zero preserves width and positive shrink scales overflow proportionally" {
     if (!@import("../features.zig").active.flex_shrink) return;
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
@@ -799,4 +950,43 @@ test "grid style lays out flow children with tracks, spans, and gaps" {
     try fixtures.expectRect(.{ .x = 200, .y = 10, .w = 200, .h = 30 }, boxes[3].rect);
     try fixtures.expectRect(.{ .x = 0, .y = 50, .w = 190, .h = 30 }, boxes[4].rect);
     try fixtures.expectRect(.{ .x = 200, .y = 50, .w = 200, .h = 30 }, boxes[5].rect);
+}
+
+test "a hover sends its motion over the shared motion token and reduced motion sends it at once" {
+    const tokens = @import("../tokens.zig");
+    const paint = @import("../paint/paint.zig");
+    var l: Layout = .{ .gpa = std.testing.allocator, .texts = undefined };
+    defer dropScenes(&l);
+    defer std.testing.allocator.free(l.hover.id);
+    const lift: types.Motion = .{ .hover = .{
+        .opacity = .{ 0.5, 1 },
+        .duration_ms = tokens.motion.ms,
+    } };
+    const row: types.Style = .{ .width = 400, .height = 40, .motion = &lift };
+    var all = [_]Node{
+        fixtures.node("list", .container, &fixtures.plain),
+        fixtures.node("row", .container, &row),
+    };
+    adopt(&all);
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const tag = tagOf(1, "row", 0);
+    const steps = [_]struct { ns: u64, id: []const u8, reduced: bool, span: ?f64 }{
+        .{ .ns = 0, .id = "", .reduced = false, .span = 0 },
+        .{ .ns = 16_000_000, .id = "row", .reduced = false, .span = tokens.motion.ms },
+        .{ .ns = 400_000_000, .id = "", .reduced = true, .span = 0 },
+    };
+    for (steps) |step| {
+        l.motions.clearRetainingCapacity();
+        l.reduced = step.reduced;
+        l.mark(&l.hover, 1, step.id);
+        const area: Rect = .{ .x = 0, .y = 0, .w = 400, .h = 500 };
+        const task: Arrange = .{ .scene = 1, .list = &all, .area = area, .now_ns = step.ns };
+        _ = l.arrange(arena.allocator(), task);
+        const span: ?f64 = for (l.motions.items) |m| {
+            if (m.tag == tag and m.property == .opacity) break paint.spanOf(m.transition);
+        } else null;
+        try std.testing.expectEqual(step.span, span);
+    }
+    try std.testing.expectEqual(@as(f64, 200), tokens.motion.ms);
 }
