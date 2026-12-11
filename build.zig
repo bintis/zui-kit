@@ -410,7 +410,7 @@ fn createBundle(
         .link_libc = !android,
     });
     const ios = target.result.os.tag == .ios;
-    if (android or ios) addNdkIncludes(b, target, text_c);
+    if (android or ios) addLibcIncludes(b, target, text_c);
     if (!native) {
         for ([_][]const u8{ "freetype2", "harfbuzz", "fontconfig" }) |name| {
             text_c.linkSystemLibrary(name, .{});
@@ -604,7 +604,7 @@ fn resolveZui(
             .link_libc = !android,
         });
         const ios = target.result.os.tag == .ios;
-        if (android or ios) addNdkIncludes(b, target, vulkan);
+        if (android or ios) addLibcIncludes(b, target, vulkan);
         if (env.get("ZUI_VULKAN_INCLUDE")) |path| vulkan.addIncludePath(.{ .cwd_relative = path });
         zui.addImport("vulkan", vulkan.createModule());
         const os = target.result.os.tag;
@@ -716,17 +716,23 @@ fn addIosChecks(b: *std.Build, optimize: std.builtin.OptimizeMode, kit: *std.Bui
 
 const android_libs = [_][]const u8{ "m", "dl", "android", "log" };
 
-fn addNdkIncludes(
+fn addLibcIncludes(
     b: *std.Build,
     target: std.Build.ResolvedTarget,
     item: *std.Build.Step.TranslateC,
 ) void {
-    const path = b.graph.environ_map.get(b.fmt("{s}LIBC", .{prefixOf(target)})) orelse return;
-    const libc = std.zig.LibCInstallation.parse(b.allocator, b.graph.io, path, &target.result) catch
+    const variable = b.fmt("{s}LIBC", .{prefixOf(target)});
+    const path = b.graph.environ_map.get(variable) orelse return;
+    const parsed = std.zig.LibCInstallation.parse(b.allocator, b.graph.io, path, &target.result);
+    const libc = parsed catch |err| {
+        const text = b.fmt("{s}={s}: the libc file does not parse ({t})", .{ variable, path, err });
+        item.step.dependOn(&b.addFail(text).step);
         return;
+    };
     for ([_]?[]const u8{ libc.include_dir, libc.sys_include_dir }) |dir| {
         item.addSystemIncludePath(.{ .cwd_relative = dir orelse continue });
     }
+    if (!target.result.abi.isAndroid()) return;
     const level = b.fmt("{d}", .{target.result.os.version_range.linux.android});
     for ([_][]const u8{ "__ANDROID_MIN_SDK_VERSION__", "__ANDROID_API__" }) |name| {
         item.defineCMacro(name, level);
