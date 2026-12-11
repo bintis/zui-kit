@@ -7,6 +7,7 @@ const api = @import("window.zig");
 const units = @import("../units.zig");
 const apple_text = @import("apple_text.zig");
 const input = @import("uikit_input.zig");
+const log = std.log.scoped(.uikit);
 
 const Id = objc.Id;
 const Sel = objc.Sel;
@@ -26,6 +27,11 @@ const return_usage = 40;
 const backspace_usage = 42;
 
 const Flag = *const fn () callconv(.c) u8;
+const Work = *const fn (?*anyopaque) callconv(.c) void;
+
+extern "c" var _dispatch_main_q: u8;
+extern "c" fn dispatch_sync_f(queue: *anyopaque, context: ?*anyopaque, work: Work) void;
+extern "c" fn pthread_main_np() c_int;
 
 const Shared = struct {
     rt: *const objc.Runtime,
@@ -253,13 +259,14 @@ pub const Window = struct {
         options: api.Options,
         sink: api.Sink,
     ) api.Error!*Window {
+        if (pthread_main_np() == 0) return onMain(open, .{ gpa, events, options, sink });
         _ = options;
-        const s = try load();
+        const s = load() catch return failed("load");
         const pool = s.rt.objc_autoreleasePoolPush();
         defer s.rt.objc_autoreleasePoolPop(pool);
         const w = try gpa.create(Window);
         errdefer gpa.destroy(w);
-        const scene = s.scene orelse return error.Unavailable;
+        const scene = s.scene orelse return failed("scene");
         const window_made = send(Id, classOf("UIWindow"), "alloc", .{});
         const window = send(Id, window_made, "initWithWindowScene:", .{scene});
         const bounds = objc.rect(window, "bounds");
@@ -267,7 +274,9 @@ pub const Window = struct {
         const controller = send(Id, controller_made, "init", .{});
         const view_made = send(Id, classOf("ZuiView"), "alloc", .{});
         const view = send(Id, view_made, "initWithFrame:", .{bounds});
-        if (window == null or controller == null or view == null) return error.Unavailable;
+        if (window == null) return failed("UIWindow");
+        if (controller == null) return failed("UIViewController");
+        if (view == null) return failed("ZuiView");
         w.* = .{
             .gpa = gpa,
             .events = events,
@@ -280,7 +289,7 @@ pub const Window = struct {
         };
         objc.slot(Window, view, s.view_offset).* = w;
         errdefer w.release();
-        w.timer = events.addTimer(.init(w, frameReady)) catch return error.Unavailable;
+        w.timer = events.addTimer(.init(w, frameReady)) catch return failed("timer");
         send(void, view, "setMultipleTouchEnabled:", .{@as(u8, 1)});
         send(void, w.layer, "setOpaque:", .{@as(u8, 0)});
         send(void, controller, "setView:", .{view});
@@ -310,6 +319,7 @@ pub const Window = struct {
     }
 
     pub fn close(w: *Window) void {
+        if (pthread_main_np() == 0) return onMain(close, .{w});
         w.release();
         w.gpa.destroy(w);
     }
@@ -362,6 +372,7 @@ pub const Window = struct {
     pub fn setMaximizeRect(_: *Window, _: ?[4]f32, _: bool) void {}
 
     pub fn requestPaste(w: *Window) void {
+        if (pthread_main_np() == 0) return onMain(requestPaste, .{w});
         const pool = w.shared.rt.objc_autoreleasePoolPush();
         defer w.shared.rt.objc_autoreleasePoolPop(pool);
         const board = send(Id, classOf("UIPasteboard"), "generalPasteboard", .{});
@@ -369,6 +380,7 @@ pub const Window = struct {
     }
 
     pub fn setClipboard(w: *Window, text: []const u8) void {
+        if (pthread_main_np() == 0) return onMain(setClipboard, .{ w, text });
         const pool = w.shared.rt.objc_autoreleasePoolPush();
         defer w.shared.rt.objc_autoreleasePoolPop(pool);
         const board = send(Id, classOf("UIPasteboard"), "generalPasteboard", .{});
@@ -409,6 +421,7 @@ pub const Window = struct {
     }
 
     pub fn setTextInput(w: *Window, state: ?api.TextInput) void {
+        if (pthread_main_np() == 0) return onMain(setTextInput, .{ w, state });
         if (state == null and w.text_input != null) w.discard();
         const kind_changed = if (w.text_input) |old|
             state == null or old.kind != state.?.kind
@@ -468,6 +481,7 @@ pub const Window = struct {
     }
 
     fn safeInsets(w: *const Window) [4]f32 {
+        if (pthread_main_np() == 0) return onMain(safeInsets, .{w});
         return input.insets(send(input.EdgeInsets, w.view, "safeAreaInsets", .{}));
     }
 
@@ -885,7 +899,38 @@ fn disconnected(_: Id, _: Sel, _: Id) callconv(.c) void {
 fn started(_: Id, _: Sel) callconv(.c) void {
     const given = start orelse return;
     start = null;
+    const thread = std.Thread.spawn(.{}, finish, .{given}) catch |err| {
+        log.err("start thread failed: {s}", .{@errorName(err)});
+        return finish(given);
+    };
+    thread.detach();
+}
+
+fn finish(given: Start) void {
     std.process.exit(given.run(given.context));
+}
+
+fn failed(step: []const u8) error{Unavailable} {
+    log.err("window open failed at {s}", .{step});
+    return error.Unavailable;
+}
+
+fn onMain(
+    comptime function: anytype,
+    args: std.meta.ArgsTuple(@TypeOf(function)),
+) @typeInfo(@TypeOf(function)).@"fn".return_type.? {
+    const Call = struct {
+        args: @TypeOf(args),
+        result: @typeInfo(@TypeOf(function)).@"fn".return_type.? = undefined,
+
+        fn run(raw: ?*anyopaque) callconv(.c) void {
+            const call: *@This() = @ptrCast(@alignCast(raw.?));
+            call.result = @call(.auto, function, call.args);
+        }
+    };
+    var call: Call = .{ .args = args };
+    dispatch_sync_f(&_dispatch_main_q, &call, Call.run);
+    return call.result;
 }
 
 fn backgrounded(_: Id, _: Sel, _: Id) callconv(.c) void {
