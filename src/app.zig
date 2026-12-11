@@ -137,6 +137,7 @@ pub const Driver = struct {
     release_timer: ?loop.Timer = null,
     ready: bool = false,
     hidden: bool = false,
+    detached: bool = false,
     stale: bool = true,
     drawn: bool = false,
     reported: bool = false,
@@ -221,11 +222,24 @@ pub const Driver = struct {
     }
 
     pub fn requestFrame(d: *Driver) void {
-        if (d.ready and !d.hidden) {
+        if (d.ready and !d.hidden and !d.detached) {
             d.stale = true;
             d.window.requestFrame(0);
             d.armRelease();
         }
+    }
+
+    fn swapSurface(d: *Driver, given: ?window.Surface) void {
+        const surface = given orelse {
+            if (!d.detached) d.painter.canvas.detach();
+            d.detached = true;
+            return;
+        };
+        if (!d.detached) return;
+        const target: zui.Surface = .{ .display = surface.connection, .window = surface.window };
+        d.painter.canvas.attach(target) catch return d.host.close(d.host.context, .failed);
+        d.detached = false;
+        d.requestFrame();
     }
 
     pub fn closeOverlay(d: *Driver) void {
@@ -365,7 +379,7 @@ pub const Driver = struct {
         d.painter.pictureTrim(paint.picture_budget);
         const resumed = d.refitting;
         defer if (d.trace) d.traceMemory(!resumed);
-        d.refitting = d.painter.canvas.rest();
+        d.refitting = !d.detached and d.painter.canvas.rest();
         if (d.refitting) d.events.arm(d.rest_timer, features.active.rest_ms);
         if (resumed) return;
         d.warmGlass();
@@ -378,7 +392,7 @@ pub const Driver = struct {
 
     fn warmGlass(d: *Driver) void {
         if (comptime !features.active.glass) return;
-        if (d.painter.stage.ready or d.interact.down) return;
+        if (d.painter.stage.ready or d.interact.down or d.detached) return;
         const style = d.host.style(d.host.context) orelse return;
         if (style.look.material != .liquid) return;
         d.painter.canvas.warmGlass(true) catch |err| {
@@ -501,6 +515,7 @@ pub const Driver = struct {
             .close => d.host.close(d.host.context, .requested),
             .disconnected => d.host.close(d.host.context, .failed),
             .token => |token| d.window.activate(if (token.len == 0) null else token),
+            .surface => |given| if (d.ready) d.swapSurface(given),
             .lifecycle => |phase| {
                 if (d.ready) switch (phase) {
                     .background => {
@@ -581,7 +596,7 @@ pub const Driver = struct {
     }
 
     pub fn frame(d: *Driver, ns: u64) void {
-        if (d.hidden or !d.ready) return d.window.presented(false);
+        if (d.hidden or d.detached or !d.ready) return d.window.presented(false);
         const style = d.host.style(d.host.context) orelse return d.window.presented(false);
         if (d.pacer.due(ns, d.interact.input_ns)) |wait_ns| {
             d.window.presented(false);
@@ -796,7 +811,7 @@ pub const Driver = struct {
 
     fn decodeStep(d: *Driver, _: loop.Readiness) void {
         _ = d.wake.drain();
-        if (d.closing or !d.ready or d.hidden) return;
+        if (d.closing or !d.ready or d.hidden or d.detached) return;
         const q = d.decoder orelse return;
         var urls: [8][]const u8 = undefined;
         var count: usize = 0;
@@ -1453,4 +1468,94 @@ test "a lifecycle phase reaches the host; insets and keyboard reach the layout i
         try std.testing.expectEqual(window.Lifecycle.foreground, stub.phase.?);
         try std.testing.expect(!d.hidden and d.stale and target.whole);
     }
+}
+
+test "a lost surface detaches the canvas once; a ready surface attaches it once, then one frame" {
+    const Gpu = struct {
+        var calls: [8]u8 = undefined;
+        var count: usize = 0;
+
+        fn note(mark: u8) void {
+            calls[count] = mark;
+            count += 1;
+        }
+
+        fn drop(comptime F: type, comptime mark: u8) F {
+            const P = @typeInfo(@typeInfo(F).pointer.child).@"fn".param_types;
+            return &struct {
+                fn call(_: P[0].?, _: P[1].?, _: P[2].?) callconv(.c) void {
+                    note(mark);
+                }
+            }.call;
+        }
+
+        fn make(comptime F: type) F {
+            const info = @typeInfo(@typeInfo(F).pointer.child).@"fn";
+            const P = info.param_types;
+            const Result = info.return_type.?;
+            return &struct {
+                fn call(_: P[0].?, _: P[1].?, _: P[2].?, out: P[3].?) callconv(.c) Result {
+                    note('a');
+                    out.* = @ptrFromInt(64);
+                    return 0;
+                }
+            }.call;
+        }
+    };
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var events: loop.Loop = try .init(std.testing.allocator, .{});
+    defer events.deinit();
+    var win: window.Window = undefined;
+    try fixtures.idleWindow(&win, &events);
+    const Canvas = @typeInfo(@FieldType(paint.Painter, "canvas")).pointer.child;
+    const Target = @typeInfo(@FieldType(Canvas, "target")).pointer.child;
+    const Device = @typeInfo(@FieldType(Target, "device")).pointer.child;
+    var device: Device = undefined;
+    device.d.vkDestroySwapchainKHR = Gpu.drop(@TypeOf(device.d.vkDestroySwapchainKHR), 's');
+    device.i.vkDestroySurfaceKHR = Gpu.drop(@TypeOf(device.i.vkDestroySurfaceKHR), 'd');
+    const Calls = @TypeOf(device.s);
+    const names = @typeInfo(Calls).@"struct".field_names;
+    const create = names[names.len - 1];
+    @field(device.s, create) = Gpu.make(@FieldType(Calls, create));
+    var target: Target = .{ .device = &device, .width = 1, .height = 1, .whole = false };
+    var canvas: Canvas = undefined;
+    canvas.target = &target;
+    var painter: paint.Painter = .{
+        .gpa = a,
+        .canvas = &canvas,
+        .scene = undefined,
+        .arena = .init(a),
+        .scale = 1,
+        .trace = false,
+    };
+    var lay: layout_module.Layout = .{ .gpa = a, .texts = undefined };
+    var stub: StubHost = .{};
+    var d: Driver = .{
+        .gpa = a,
+        .events = loop.EventLoop.from(&events),
+        .host = stub.host(),
+        .window = &win,
+        .painter = &painter,
+        .layout = &lay,
+        .frame_arena = .init(a),
+        .event_arena = .init(a),
+        .overlay_arena = .init(a),
+        .ready = true,
+        .stale = false,
+    };
+    var native: u8 = 0;
+    const surface: window.Surface = .{ .connection = &native, .window = &native };
+    d.onEvent(.{ .surface = null });
+    d.onEvent(.{ .surface = null });
+    d.requestFrame();
+    try std.testing.expectEqualStrings("sd", Gpu.calls[0..Gpu.count]);
+    try std.testing.expect(d.detached and !d.stale and !win.frame_wanted);
+    d.onEvent(.{ .surface = surface });
+    d.onEvent(.{ .surface = surface });
+    try std.testing.expectEqualStrings("sda", Gpu.calls[0..Gpu.count]);
+    try std.testing.expect(!d.detached and d.stale and win.frame_wanted);
+    try std.testing.expect(target.surface != null and target.stale and target.whole);
+    try std.testing.expect(stub.closed == null);
 }

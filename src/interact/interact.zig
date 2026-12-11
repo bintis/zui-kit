@@ -271,7 +271,7 @@ pub const Interact = struct {
             .resize => lost = true,
             .touch => |t| lost = tch.event(i, arena, t, units.clock(.MONOTONIC)),
             .frame, .close, .disconnected, .token, .appearance, .paste_image => {},
-            .lifecycle, .insets, .keyboard => {},
+            .lifecycle, .surface, .insets, .keyboard => {},
         }
         if (!lost) return;
         const menu = ptr.openPopup(i) orelse return;

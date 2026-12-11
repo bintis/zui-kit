@@ -432,11 +432,13 @@ pub const Window = struct {
 
     fn sync(win: *Window) void {
         const now = snapshot();
+        const renewed = now.serial != win.serial and now.window != null;
         if (now.serial != win.serial) {
             win.serial = now.serial;
             if (win.native) |old| {
                 win.native = null;
                 win.enter(.background);
+                win.emit(.{ .surface = null });
                 ANativeWindow_release(old);
             }
             if (now.window) |fresh| {
@@ -452,6 +454,7 @@ pub const Window = struct {
         win.density = now.density;
         win.rect = now.rect;
         win.resumed = now.resumed;
+        if (renewed) win.emit(.{ .surface = win.surface() });
         const shown = win.resumed and win.native != null;
         win.enter(if (shown) .foreground else .background);
         const moved = old_density != win.density or !std.meta.eql(old_pixels, win.pixels);

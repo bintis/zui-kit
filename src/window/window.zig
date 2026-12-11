@@ -112,6 +112,7 @@ pub const Event = union(enum) {
     paste_image: ClipboardImage,
     touch: Touch,
     lifecycle: Lifecycle,
+    surface: ?Surface,
     insets: [4]f32,
     keyboard: units.Rect,
 };
