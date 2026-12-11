@@ -34,6 +34,7 @@ const Shared = struct {
     range_offset: usize,
     reduce_motion: ?Flag,
     window: ?*Window = null,
+    scene: Id = null,
 };
 
 var shared: ?Shared = null;
@@ -97,11 +98,17 @@ const range_methods = .{
 
 const delegate_methods = .{
     .{ "application:didFinishLaunchingWithOptions:", &launched, "c@:@@" },
-    .{ "zuiStart", &started, "v@:" },
-    .{ "applicationDidEnterBackground:", &backgrounded, "v@:@" },
-    .{ "applicationWillEnterForeground:", &foregrounded, "v@:@" },
+    .{ "application:configurationForConnectingSceneSession:options:", &configure, "@@:@@@" },
     .{ "applicationDidReceiveMemoryWarning:", &warned, "v@:@" },
     .{ "keyboardChanged:", &keyboardChanged, "v@:@" },
+};
+
+const scene_methods = .{
+    .{ "scene:willConnectToSession:options:", &connected, "v@:@@@" },
+    .{ "sceneDidDisconnect:", &disconnected, "v@:@" },
+    .{ "sceneDidEnterBackground:", &backgrounded, "v@:@" },
+    .{ "sceneWillEnterForeground:", &foregrounded, "v@:@" },
+    .{ "zuiStart", &started, "v@:" },
 };
 
 fn load() error{Unavailable}!*Shared {
@@ -111,8 +118,10 @@ fn load() error{Unavailable}!*Shared {
     const position_offset = try objc.subclass("UITextPosition", "ZuiTextPosition", .{});
     const range_offset = try objc.subclass("UITextRange", "ZuiTextRange", range_methods);
     _ = try objc.subclass("UIResponder", "ZuiAppDelegate", delegate_methods);
+    _ = try objc.subclass("UIResponder", "ZuiSceneDelegate", scene_methods);
     objc.adopt("ZuiView", &.{ "UIKeyInput", "UITextInput", "UITextInputTraits" });
     objc.adopt("ZuiAppDelegate", &.{"UIApplicationDelegate"});
+    objc.adopt("ZuiSceneDelegate", &.{ "UIWindowSceneDelegate", "UISceneDelegate" });
     const layer_sel = rt.sel_registerName("layerClass");
     const meta = rt.objc_getMetaClass("ZuiView");
     _ = rt.class_addMethod(meta, layer_sel, @ptrCast(&layerClass), "#@:");
@@ -250,10 +259,10 @@ pub const Window = struct {
         defer s.rt.objc_autoreleasePoolPop(pool);
         const w = try gpa.create(Window);
         errdefer gpa.destroy(w);
-        const screen = send(Id, classOf("UIScreen"), "mainScreen", .{});
-        const bounds = objc.rect(screen, "bounds");
+        const scene = s.scene orelse return error.Unavailable;
         const window_made = send(Id, classOf("UIWindow"), "alloc", .{});
-        const window = send(Id, window_made, "initWithFrame:", .{bounds});
+        const window = send(Id, window_made, "initWithWindowScene:", .{scene});
+        const bounds = objc.rect(window, "bounds");
         const controller_made = send(Id, classOf("UIViewController"), "alloc", .{});
         const controller = send(Id, controller_made, "init", .{});
         const view_made = send(Id, classOf("ZuiView"), "alloc", .{});
@@ -846,13 +855,36 @@ fn launched(self: Id, _: Sel, _: Id, _: Id) callconv(.c) u8 {
     const observe = "addObserver:selector:name:object:";
     const changed = rt.sel_registerName("keyboardChanged:");
     send(void, center, observe, .{ self, changed, name, @as(Id, null) });
-    const later = "performSelector:withObject:afterDelay:";
-    send(void, self, later, .{ rt.sel_registerName("zuiStart"), @as(Id, null), @as(f64, 0) });
     return 1;
+}
+
+fn configure(_: Id, _: Sel, _: Id, session: Id, _: Id) callconv(.c) Id {
+    const role = send(Id, session, "role", .{});
+    const kind = classOf("UISceneConfiguration");
+    const made = send(Id, kind, "configurationWithName:sessionRole:", .{ @as(Id, null), role });
+    send(void, made, "setDelegateClass:", .{classOf("ZuiSceneDelegate")});
+    return made;
+}
+
+fn connected(self: Id, _: Sel, scene: Id, _: Id, _: Id) callconv(.c) void {
+    const s = &shared.?;
+    s.scene = scene;
+    if (s.window) |w| {
+        send(void, w.window, "setWindowScene:", .{scene});
+        send(void, w.window, "makeKeyAndVisible", .{});
+    }
+    const later = "performSelector:withObject:afterDelay:";
+    const begin = s.rt.sel_registerName("zuiStart");
+    send(void, self, later, .{ begin, @as(Id, null), @as(f64, 0) });
+}
+
+fn disconnected(_: Id, _: Sel, _: Id) callconv(.c) void {
+    shared.?.scene = null;
 }
 
 fn started(_: Id, _: Sel) callconv(.c) void {
     const given = start orelse return;
+    start = null;
     std.process.exit(given.run(given.context));
 }
 
@@ -864,6 +896,7 @@ fn backgrounded(_: Id, _: Sel, _: Id) callconv(.c) void {
 
 fn foregrounded(_: Id, _: Sel, _: Id) callconv(.c) void {
     const w = current() orelse return;
+    if (!w.background) return;
     w.background = false;
     w.emit(.{ .lifecycle = .foreground });
     w.requestFrame(0);
