@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="org.zui.kitcheck"
+    android:versionCode="1"
+    android:versionName="1">
+    <uses-sdk android:minSdkVersion="30" android:targetSdkVersion="37" />
+    <application android:label="ZuiKitCheck" android:hasCode="false" android:extractNativeLibs="true">
+        <activity android:name="android.app.NativeActivity"
+            android:exported="true"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|keyboard|density|smallestScreenSize|uiMode">
+            <meta-data android:name="android.app.lib_name" android:value="zui-kit-check" />
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

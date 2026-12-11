@@ -262,6 +262,7 @@ pub fn build(b: *std.Build) void {
     partCheck(b, check_macos, mac_bundle, "backdrop-macos-check", mac_backdrop, true);
 
     addIosChecks(b, optimize, kit_options);
+    addAndroidChecks(b, optimize, kit_options);
     const check = lint.addCheck(b);
     check.dependOn(test_step);
     check.dependOn(check_windows);
@@ -321,7 +322,8 @@ fn createBundle(
     const env = &b.graph.environ_map;
     const windows = target.result.os.tag == .windows;
     const apple = target.result.os.tag.isDarwin();
-    const native = windows or apple;
+    const android = target.result.abi.isAndroid();
+    const native = windows or apple or android;
 
     const loop_libc: ?bool = if (apple) true else null;
     const loop_mod = makeMod(
@@ -346,14 +348,14 @@ fn createBundle(
         b, export_modules, "pictures", b.path("src/paint/pictures.zig"), target, optimize, true,
     );
     for ([_]*std.Build.Module{ locale_mod, pictures }) |m| m.addImport("kit_options", kit_options);
-    const pic_env = if (apple)
+    const pic_env = if (apple or android)
         b.fmt("{s}PICTURES", .{prefixOf(target)})
     else
         "ZUI_WINDOWS_PICTURES";
     const own_pic = if (native) env.get(pic_env) else null;
     if (own_pic) |root| pictures.addLibraryPath(.{ .cwd_relative = b.pathJoin(&.{ root, "lib" }) });
     const all_dec: []const []const u8 = &.{ "png", "z", "turbojpeg" };
-    const decoders = if (apple and own_pic == null) all_dec[0..0] else all_dec;
+    const decoders = if ((apple or android) and own_pic == null) all_dec[0..0] else all_dec;
     for (decoders) |name| {
         pictures.linkSystemLibrary(name, .{ .use_pkg_config = if (native) .no else .yes });
     }
@@ -405,8 +407,9 @@ fn createBundle(
         .root_source_file = b.path("src/text/c.h"),
         .target = target,
         .optimize = optimize,
-        .link_libc = true,
+        .link_libc = !android,
     });
+    if (android) addNdkIncludes(b, target, text_c);
     if (!native) {
         for ([_][]const u8{ "freetype2", "harfbuzz", "fontconfig" }) |name| {
             text_c.linkSystemLibrary(name, .{});
@@ -458,6 +461,12 @@ fn createBundle(
 
     if (apple) {
         linkArchives(b, kit, text_c, prefixOf(target));
+        return bundle;
+    }
+
+    if (android) {
+        linkArchives(b, kit, text_c, prefixOf(target));
+        for (android_libs) |name| kit.linkSystemLibrary(name, .{ .use_pkg_config = .no });
         return bundle;
     }
 
@@ -586,19 +595,21 @@ fn resolveZui(
             .optimize = optimize,
             .link_libc = true,
         });
+        const android = target.result.abi.isAndroid();
         const vulkan = b.addTranslateC(.{
             .root_source_file = pair[1],
             .target = target,
             .optimize = optimize,
-            .link_libc = true,
+            .link_libc = !android,
         });
+        if (android) addNdkIncludes(b, target, vulkan);
         if (env.get("ZUI_VULKAN_INCLUDE")) |path| vulkan.addIncludePath(.{ .cwd_relative = path });
         zui.addImport("vulkan", vulkan.createModule());
         const os = target.result.os.tag;
-        if (os == .linux) {
+        if (os == .linux and !android) {
             zui.linkSystemLibrary("freetype", .{});
         } else {
-            const ft_env = if (os.isDarwin())
+            const ft_env = if (os.isDarwin() or android)
                 b.fmt("{s}FREETYPE", .{prefixOf(target)})
             else
                 "ZUI_WINDOWS_FREETYPE";
@@ -632,7 +643,8 @@ fn linkArchives(
         const own = if (prefix) |p| env.get(b.fmt("{s}{s}", .{ p, part.name })) else null;
         const named = prefix orelse "";
         const apple = std.mem.startsWith(u8, named, "ZUI_MACOS_") or
-            std.mem.startsWith(u8, named, "ZUI_IOS_");
+            std.mem.startsWith(u8, named, "ZUI_IOS_") or
+            std.mem.startsWith(u8, named, "ZUI_ANDROID_");
         const shared = env.get(b.fmt("ZUI_{s}", .{part.name}));
         const root = own orelse shared orelse continue;
         const files: []const []const u8 = if (own != null or !apple) part.files else &.{};
@@ -646,6 +658,9 @@ fn linkArchives(
 }
 
 fn prefixOf(target: std.Build.ResolvedTarget) []const u8 {
+    if (target.result.abi.isAndroid()) {
+        return if (target.result.cpu.arch == .x86_64) "ZUI_ANDROID_X86_64_" else "ZUI_ANDROID_";
+    }
     if (target.result.os.tag != .ios) return "ZUI_MACOS_";
     return if (target.result.abi == .simulator) "ZUI_IOS_SIMULATOR_" else "ZUI_IOS_";
 }

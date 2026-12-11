@@ -164,37 +164,37 @@ fn number(comptime T: type, text: ?[]const u8) ?T {
 }
 
 const sample =
-    \<?xml version="1.0" encoding="utf-8"?>
-    \<familyset version="23">
-    \    <!-- first family is default <family name="fake"> -->
-    \    <family name="sans-serif">
-    \        <font weight="400" style="normal">Roboto-Regular.ttf
-    \            <axis tag="wght" stylevalue="400" />
-    \        </font>
-    \        <font weight="700" style="normal">Roboto-Bold.ttf</font>
-    \        <font weight="400" style="italic">Roboto-Italic.ttf</font>
-    \    </family>
-    \    <alias name="sans-serif-medium" to="sans-serif" weight="500" />
-    \    <family name="monospace">
-    \        <font weight="400" style="normal">DroidSansMono.ttf</font>
-    \    </family>
-    \    <family lang="und-Zsye">
-    \        <font weight="400" style="normal">NotoColorEmoji.ttf</font>
-    \    </family>
-    \    <family lang="zh-Hans">
-    \        <font weight="400" style="normal" index="2"
-    \              postScriptName="NotoSansCJKjp-Regular">NotoSansCJK-Regular.ttc</font>
-    \    </family>
-    \    <family lang="zh-Hant zh-Bopo">
-    \        <font weight="400" style="normal" index="3">NotoSansCJK-Regular.ttc</font>
-    \    </family>
-    \    <family lang="ja">
-    \        <font weight="400" style="normal" index="0">NotoSansCJK-Regular.ttc</font>
-    \    </family>
-    \    <family lang="ko">
-    \        <font weight="400" style="normal" index="1">NotoSansCJK-Regular.ttc</font>
-    \    </family>
-    \</familyset>
+    \\<?xml version="1.0" encoding="utf-8"?>
+    \\<familyset version="23">
+    \\    <!-- first family is default <family name="fake"> -->
+    \\    <family name="sans-serif">
+    \\        <font weight="400" style="normal">Roboto-Regular.ttf
+    \\            <axis tag="wght" stylevalue="400" />
+    \\        </font>
+    \\        <font weight="700" style="normal">Roboto-Bold.ttf</font>
+    \\        <font weight="400" style="italic">Roboto-Italic.ttf</font>
+    \\    </family>
+    \\    <alias name="sans-serif-medium" to="sans-serif" weight="500" />
+    \\    <family name="monospace">
+    \\        <font weight="400" style="normal">DroidSansMono.ttf</font>
+    \\    </family>
+    \\    <family lang="und-Zsye">
+    \\        <font weight="400" style="normal">NotoColorEmoji.ttf</font>
+    \\    </family>
+    \\    <family lang="zh-Hans">
+    \\        <font weight="400" style="normal" index="2"
+    \\              postScriptName="NotoSansCJKjp-Regular">NotoSansCJK-Regular.ttc</font>
+    \\    </family>
+    \\    <family lang="zh-Hant zh-Bopo">
+    \\        <font weight="400" style="normal" index="3">NotoSansCJK-Regular.ttc</font>
+    \\    </family>
+    \\    <family lang="ja">
+    \\        <font weight="400" style="normal" index="0">NotoSansCJK-Regular.ttc</font>
+    \\    </family>
+    \\    <family lang="ko">
+    \\        <font weight="400" style="normal" index="1">NotoSansCJK-Regular.ttc</font>
+    \\    </family>
+    \\</familyset>
 ;
 
 test "fonts.xml gives families, fonts, aliases and collection indexes" {

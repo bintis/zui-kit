@@ -305,11 +305,11 @@ pub const Window = struct {
     }
 
     pub fn size(win: *const Window) api.Size {
-        const scale = input.scaleOf(win.density);
+        const factor = input.scaleOf(win.density);
         return .{
-            .width = input.logical(win.pixels[0], scale),
-            .height = input.logical(win.pixels[1], scale),
-            .scale = scale,
+            .width = input.logical(win.pixels[0], factor),
+            .height = input.logical(win.pixels[1], factor),
+            .scale = factor,
         };
     }
 
@@ -359,8 +359,9 @@ pub const Window = struct {
         win.text_input = state;
         if (was == (state != null)) return;
         const s = hold();
-        defer unhold(s);
-        const activity = s.activity orelse return;
+        const known = s.activity;
+        unhold(s);
+        const activity = known orelse return;
         if (state != null) ANativeActivity_showSoftInput(activity, 1) else {
             ANativeActivity_hideSoftInput(activity, 0);
         }
@@ -492,20 +493,20 @@ pub const Window = struct {
     }
 
     fn deliver(win: *Window, note: Note) void {
-        const scale = win.scale();
+        const factor = win.scale();
         switch (note) {
             .touch => |t| win.emit(.{ .touch = .{
                 .id = t.id,
                 .phase = t.phase,
-                .x = t.x / scale,
-                .y = t.y / scale,
+                .x = t.x / factor,
+                .y = t.y / factor,
             } }),
-            .motion => |at| win.emit(.{ .motion = .{ .x = at[0] / scale, .y = at[1] / scale } }),
-            .press => |p| win.emit(.{ .press = pointerAt(p.at, scale, p.button, p.meta) }),
-            .release => |p| win.emit(.{ .release = pointerAt(p.at, scale, p.button, p.meta) }),
+            .motion => |at| win.emit(.{ .motion = .{ .x = at[0] / factor, .y = at[1] / factor } }),
+            .press => |p| win.emit(.{ .press = pointerAt(p.at, factor, p.button, p.meta) }),
+            .release => |p| win.emit(.{ .release = pointerAt(p.at, factor, p.button, p.meta) }),
             .scroll => |w| win.emit(.{ .scroll = .{
-                .x = w.at[0] / scale,
-                .y = w.at[1] / scale,
+                .x = w.at[0] / factor,
+                .y = w.at[1] / factor,
                 .dx = w.delta[0] * wheel_step,
                 .dy = -w.delta[1] * wheel_step,
                 .lines = .{ w.delta[0], -w.delta[1] },
