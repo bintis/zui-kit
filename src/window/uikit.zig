@@ -260,7 +260,6 @@ pub const Window = struct {
         sink: api.Sink,
     ) api.Error!*Window {
         if (pthread_main_np() == 0) return onMain(open, .{ gpa, events, options, sink });
-        _ = options;
         const s = load() catch return failed("load");
         const pool = s.rt.objc_autoreleasePoolPush();
         defer s.rt.objc_autoreleasePoolPop(pool);
