@@ -102,7 +102,12 @@ test "UTF-16 offsets count a pair for each point above the basic plane" {
 }
 
 test "the selection is low to high in UTF-16 units for a reversed anchor" {
-    const ti: api.TextInput = .{ .text = "\u{4E2D}\u{6587}ab", .cursor = 3, .anchor = 7, .caret = .{} };
+    const ti: api.TextInput = .{
+        .text = "\u{4E2D}\u{6587}ab",
+        .cursor = 3,
+        .anchor = 7,
+        .caret = .{},
+    };
     const got = selection(ti);
     try std.testing.expectEqual(@as(usize, 1), got.location);
     try std.testing.expectEqual(@as(usize, 2), got.length);

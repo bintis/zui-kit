@@ -5,7 +5,6 @@ const loop = @import("loop");
 const objc = @import("objc");
 const api = @import("window.zig");
 const units = @import("../units.zig");
-const ime = @import("macos_ime.zig");
 const apple_text = @import("apple_text.zig");
 const input = @import("uikit_input.zig");
 
@@ -232,8 +231,9 @@ pub const Window = struct {
     factor: f32 = 1,
     text_input: ?api.TextInput = null,
     current_appearance: api.Appearance = .{},
-    ime: ime.State = .{},
-    kept: std.ArrayList(u8) = .empty,
+    marked: Id = null,
+    marked_loc: usize = 0,
+    clip: Id = null,
     contacts: input.Contacts = .{},
     input_delegate: Id = null,
     text_tokenizer: Id = null,
@@ -286,8 +286,8 @@ pub const Window = struct {
 
     fn release(w: *Window) void {
         if (w.timer) |t| w.events.removeTimer(t);
-        w.ime.deinit(w.gpa);
-        w.kept.deinit(w.gpa);
+        if (w.marked != null) send(void, w.marked, "release", .{});
+        if (w.clip != null) send(void, w.clip, "release", .{});
         objc.slot(Window, w.view, w.shared.view_offset).* = null;
         if (w.shared.window) |active| {
             if (active == w) w.shared.window = null;
@@ -368,7 +368,7 @@ pub const Window = struct {
         send(void, board, "setString:", .{value});
     }
 
-    pub fn readClipboardImage(w: *Window, arena: std.mem.Allocator) ?api.ClipboardImage {
+    pub fn readClipboardImage(w: *Window, _: std.mem.Allocator) ?api.ClipboardImage {
         const pool = w.shared.rt.objc_autoreleasePoolPush();
         defer w.shared.rt.objc_autoreleasePoolPop(pool);
         const board = send(Id, classOf("UIPasteboard"), "generalPasteboard", .{}) orelse
@@ -379,8 +379,9 @@ pub const Window = struct {
         const len = send(usize, data, "length", .{});
         if (len == 0) return null;
         const bytes = send(?[*]const u8, data, "bytes", .{}) orelse return null;
-        const copy = arena.dupe(u8, bytes[0..len]) catch return null;
-        return .{ .png = copy };
+        if (w.clip != null) send(void, w.clip, "release", .{});
+        w.clip = send(Id, data, "retain", .{});
+        return .{ .png = bytes[0..len] };
     }
 
     pub fn writeClipboardImage(w: *Window, img: api.ClipboardImage) bool {
@@ -435,14 +436,14 @@ pub const Window = struct {
     }
 
     fn notify(w: *Window, name: [*:0]const u8) void {
-        if (w.input_delegate == null or w.ime.has_marked) return;
+        if (w.input_delegate == null or w.marked != null) return;
         send(void, w.input_delegate, name, .{w.view});
     }
 
     fn discard(w: *Window) void {
-        if (!w.ime.has_marked) return;
-        w.ime.marked.clearRetainingCapacity();
-        w.ime.has_marked = false;
+        if (w.marked == null) return;
+        send(void, w.marked, "release", .{});
+        w.marked = null;
         w.emit(.{ .preedit = .{ .text = "", .cursor = 0, .anchor = 0 } });
     }
 
@@ -674,12 +675,12 @@ fn replaceRange(self: Id, _: Sel, value: Id, text_obj: Id) callconv(.c) void {
     const from = apple_text.utf16ToUtf8(ti.text, bounds[0]);
     const to = apple_text.utf16ToUtf8(ti.text, bounds[1]);
     const plan = input.replacement(ti.cursor, from, to);
-    w.kept.clearRetainingCapacity();
-    w.kept.appendSlice(w.gpa, ti.text[plan.gap[0]..plan.gap[1]]) catch return;
+    const gap = string(ti.text[plan.gap[0]..plan.gap[1]]);
+    defer send(void, gap, "release", .{});
     if (plan.delete[0] > 0 or plan.delete[1] > 0) w.emit(.{ .delete_text = plan.delete });
-    if (plan.gap_first) w.put(w.kept.items);
+    if (plan.gap_first) w.put(utf8(gap));
     w.put(utf8(text_obj));
-    if (!plan.gap_first) w.put(w.kept.items);
+    if (!plan.gap_first) w.put(utf8(gap));
 }
 
 fn selectedTextRange(self: Id, _: Sel) callconv(.c) Id {
@@ -691,8 +692,8 @@ fn selectedTextRange(self: Id, _: Sel) callconv(.c) Id {
 
 fn markedTextRange(self: Id, _: Sel) callconv(.c) Id {
     const w = owner(self) orelse return null;
-    if (!w.ime.has_marked) return null;
-    return range(w.ime.marked_loc, w.ime.marked_loc + length(w.ime.marked.items));
+    if (w.marked == null) return null;
+    return range(w.marked_loc, w.marked_loc + length(utf8(w.marked)));
 }
 
 fn setMarkedText(self: Id, _: Sel, text_obj: Id, selected: Range) callconv(.c) void {
@@ -702,20 +703,19 @@ fn setMarkedText(self: Id, _: Sel, text_obj: Id, selected: Range) callconv(.c) v
         w.discard();
         return;
     }
-    w.ime.marked.clearRetainingCapacity();
-    w.ime.marked.appendSlice(w.gpa, text) catch return;
-    w.ime.has_marked = true;
-    w.ime.marked_loc = if (w.text_input) |ti| apple_text.selection(ti).location else 0;
-    w.emit(.{ .preedit = apple_text.preedit(w.ime.marked.items, selected) });
+    if (w.marked != null) send(void, w.marked, "release", .{});
+    w.marked = send(Id, text_obj, "copy", .{});
+    w.marked_loc = if (w.text_input) |ti| apple_text.selection(ti).location else 0;
+    w.emit(.{ .preedit = apple_text.preedit(utf8(w.marked), selected) });
 }
 
 fn unmarkText(self: Id, _: Sel) callconv(.c) void {
     const w = owner(self) orelse return;
-    if (!w.ime.has_marked) return;
+    const marked = w.marked orelse return;
+    w.marked = null;
+    defer send(void, marked, "release", .{});
     w.emit(.{ .preedit = .{ .text = "", .cursor = 0, .anchor = 0 } });
-    w.put(w.ime.marked.items);
-    w.ime.marked.clearRetainingCapacity();
-    w.ime.has_marked = false;
+    w.put(utf8(marked));
 }
 
 fn beginning(_: Id, _: Sel) callconv(.c) Id {
