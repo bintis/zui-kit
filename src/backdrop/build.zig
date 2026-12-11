@@ -64,6 +64,7 @@ pub fn module(
         .optimize = mode,
         .link_libc = true,
     });
+    if (target.result.abi.isAndroid()) return backdrop;
     var xmls: [specs.len][]const u8 = undefined;
     for (specs, 0..) |spec, i| {
         xmls[i] = xmlPath(b, spec[1], spec[2]) orelse return backdrop;

@@ -45,7 +45,8 @@ const Smoke = struct {
             },
             .touch => |touch| {
                 s.touches += 1;
-                if (touch.phase == .up) say("touch id={d} x={d} y={d}", .{ touch.id, touch.x, touch.y });
+                if (touch.phase != .up) return;
+                say("touch id={d} x={d} y={d}", .{ touch.id, touch.x, touch.y });
             },
             .close => s.events.stop(),
             else => {},

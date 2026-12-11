@@ -711,3 +711,65 @@ fn addIosChecks(b: *std.Build, optimize: std.builtin.OptimizeMode, kit: *std.Bui
         step.dependOn(&b.addInstallArtifact(artifact, .{}).step);
     }
 }
+
+const android_libs = [_][]const u8{ "m", "dl", "android", "log" };
+
+fn addNdkIncludes(
+    b: *std.Build,
+    target: std.Build.ResolvedTarget,
+    item: *std.Build.Step.TranslateC,
+) void {
+    const path = b.graph.environ_map.get(b.fmt("{s}LIBC", .{prefixOf(target)})) orelse return;
+    const libc = std.zig.LibCInstallation.parse(b.allocator, b.graph.io, path, &target.result) catch
+        return;
+    for ([_]?[]const u8{ libc.include_dir, libc.sys_include_dir }) |dir| {
+        item.addSystemIncludePath(.{ .cwd_relative = dir orelse continue });
+    }
+}
+
+fn addAndroidChecks(
+    b: *std.Build,
+    optimize: std.builtin.OptimizeMode,
+    kit: *std.Build.Module,
+) void {
+    for ([_]struct { []const u8, std.Target.Cpu.Arch, []const u8 }{
+        .{ "check-android", .aarch64, "arm64-v8a" },
+        .{ "check-android-x86_64", .x86_64, "x86_64" },
+    }) |entry| {
+        const target = b.resolveTargetQuery(.{
+            .cpu_arch = entry[1],
+            .os_tag = .linux,
+            .abi = .android,
+            .android_api_level = 30,
+        });
+        const about = b.fmt("Compile zui-kit for {t}-linux-android", .{entry[1]});
+        const step = b.step(entry[0], about);
+        const prefix = prefixOf(target);
+        const libc_env = b.fmt("{s}LIBC", .{prefix});
+        const libc = b.graph.environ_map.get(libc_env) orelse {
+            const text = b.fmt("{s} needs {s}: the path of an NDK libc file", .{
+                entry[0],
+                libc_env,
+            });
+            step.dependOn(&b.addFail(text).step);
+            continue;
+        };
+        const bundle = createBundle(b, target, optimize, false, kit);
+        const module = b.createModule(.{
+            .root_source_file = b.path("src/android_check.zig"),
+            .target = target,
+            .optimize = optimize,
+            .link_libc = true,
+        });
+        wireCheck(b, module, bundle, prefix);
+        for (android_libs) |name| module.linkSystemLibrary(name, .{ .use_pkg_config = .no });
+        const library = b.addLibrary(.{
+            .linkage = .dynamic,
+            .name = "zui-kit-check",
+            .root_module = module,
+        });
+        library.setLibCFile(.{ .cwd_relative = libc });
+        const dir: std.Build.InstallDir = .{ .custom = b.fmt("android/lib/{s}", .{entry[2]}) };
+        step.dependOn(&b.addInstallArtifact(library, .{ .dest_dir = .{ .override = dir } }).step);
+    }
+}

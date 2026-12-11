@@ -126,7 +126,7 @@ pub fn preferredTag(locale: []const u8) []const u8 {
     const primary = locale[0..end];
     if (!std.ascii.eqlIgnoreCase(primary, "zh")) return primary;
     for ([_][]const u8{ "Hant", "TW", "HK", "MO" }) |mark| {
-        if (std.ascii.indexOfIgnoreCase(locale[end..], mark) != null) return "zh-Hant";
+        if (std.ascii.findIgnoreCase(locale[end..], mark) != null) return "zh-Hant";
     }
     return "zh-Hans";
 }

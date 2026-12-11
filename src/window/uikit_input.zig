@@ -71,7 +71,9 @@ pub fn step(at: usize, direction: isize, offset: isize, length: usize) ?usize {
 
 pub fn pack(from: usize, to: usize) usize {
     const most: usize = std.math.maxInt(u32);
-    return @min(from, most) | (@min(to, most) << 32);
+    const low: usize = @min(from, most);
+    const high: usize = @min(to, most);
+    return low | (high << 32);
 }
 
 pub fn unpack(value: usize) [2]usize {
