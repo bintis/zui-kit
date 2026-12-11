@@ -261,6 +261,7 @@ pub fn build(b: *std.Build) void {
     const mac_backdrop = "src/backdrop/macos_check.zig";
     partCheck(b, check_macos, mac_bundle, "backdrop-macos-check", mac_backdrop, true);
 
+    addIosChecks(b, optimize, kit_options);
     const check = lint.addCheck(b);
     check.dependOn(test_step);
     check.dependOn(check_windows);
@@ -319,7 +320,7 @@ fn createBundle(
 ) Bundle {
     const env = &b.graph.environ_map;
     const windows = target.result.os.tag == .windows;
-    const apple = target.result.os.tag == .macos;
+    const apple = target.result.os.tag.isDarwin();
     const native = windows or apple;
 
     const loop_libc: ?bool = if (apple) true else null;
@@ -345,7 +346,10 @@ fn createBundle(
         b, export_modules, "pictures", b.path("src/paint/pictures.zig"), target, optimize, true,
     );
     for ([_]*std.Build.Module{ locale_mod, pictures }) |m| m.addImport("kit_options", kit_options);
-    const pic_env = if (apple) "ZUI_MACOS_PICTURES" else "ZUI_WINDOWS_PICTURES";
+    const pic_env = if (apple)
+        b.fmt("{s}PICTURES", .{prefixOf(target)})
+    else
+        "ZUI_WINDOWS_PICTURES";
     const own_pic = if (native) env.get(pic_env) else null;
     if (own_pic) |root| pictures.addLibraryPath(.{ .cwd_relative = b.pathJoin(&.{ root, "lib" }) });
     const all_dec: []const []const u8 = &.{ "png", "z", "turbojpeg" };
@@ -453,7 +457,7 @@ fn createBundle(
     };
 
     if (apple) {
-        linkArchives(b, kit, text_c, "ZUI_MACOS_");
+        linkArchives(b, kit, text_c, prefixOf(target));
         return bundle;
     }
 
@@ -594,7 +598,10 @@ fn resolveZui(
         if (os == .linux) {
             zui.linkSystemLibrary("freetype", .{});
         } else {
-            const ft_env = if (os == .macos) "ZUI_MACOS_FREETYPE" else "ZUI_WINDOWS_FREETYPE";
+            const ft_env = if (os.isDarwin())
+                b.fmt("{s}FREETYPE", .{prefixOf(target)})
+            else
+                "ZUI_WINDOWS_FREETYPE";
             if (env.get(ft_env)) |ft| {
                 for ([_][]const u8{ "freetype", "brotlidec", "brotlicommon" }) |name| {
                     const archive = b.fmt("{s}/lib/lib{s}.a", .{ ft, name });
@@ -623,7 +630,9 @@ fn linkArchives(
     const env = &b.graph.environ_map;
     for (archives) |part| {
         const own = if (prefix) |p| env.get(b.fmt("{s}{s}", .{ p, part.name })) else null;
-        const apple = std.mem.eql(u8, prefix orelse "", "ZUI_MACOS_");
+        const named = prefix orelse "";
+        const apple = std.mem.startsWith(u8, named, "ZUI_MACOS_") or
+            std.mem.startsWith(u8, named, "ZUI_IOS_");
         const shared = env.get(b.fmt("ZUI_{s}", .{part.name}));
         const root = own orelse shared orelse continue;
         const files: []const []const u8 = if (own != null or !apple) part.files else &.{};
@@ -633,5 +642,49 @@ fn linkArchives(
         const include = headers orelse continue;
         const inc = b.pathJoin(&.{ root, "include", part.include });
         include.addIncludePath(.{ .cwd_relative = inc });
+    }
+}
+
+fn prefixOf(target: std.Build.ResolvedTarget) []const u8 {
+    if (target.result.os.tag != .ios) return "ZUI_MACOS_";
+    return if (target.result.abi == .simulator) "ZUI_IOS_SIMULATOR_" else "ZUI_IOS_";
+}
+
+fn addIosChecks(b: *std.Build, optimize: std.builtin.OptimizeMode, kit: *std.Build.Module) void {
+    const frameworks = [_][]const u8{
+        "UIKit",
+        "QuartzCore",
+        "Metal",
+        "CoreText",
+        "Foundation",
+        "CoreGraphics",
+        "CoreFoundation",
+    };
+    for ([_][2][]const u8{
+        .{ "check-ios", "aarch64-ios" },
+        .{ "check-ios-simulator", "aarch64-ios-simulator" },
+    }) |entry| {
+        const query = std.Target.Query.parse(.{ .arch_os_abi = entry[1] }) catch unreachable;
+        const target = b.resolveTargetQuery(query);
+        const bundle = createBundle(b, target, optimize, false, kit);
+        const module = b.createModule(.{
+            .root_source_file = b.path("src/ios_check.zig"),
+            .target = target,
+            .optimize = optimize,
+            .link_libc = true,
+        });
+        const prefix = prefixOf(target);
+        wireCheck(b, module, bundle, prefix);
+        const linked = b.graph.environ_map.get(b.fmt("{s}FREETYPE", .{prefix})) != null;
+        const name = b.fmt("zui-kit-{s}", .{entry[0]});
+        const artifact = if (linked)
+            b.addExecutable(.{ .name = name, .root_module = module })
+        else
+            b.addObject(.{ .name = name, .root_module = module });
+        const step = b.step(entry[0], b.fmt("Compile zui-kit for {s}", .{entry[1]}));
+        step.dependOn(&artifact.step);
+        if (!linked) continue;
+        for (frameworks) |framework| module.linkFramework(framework, .{});
+        step.dependOn(&b.addInstallArtifact(artifact, .{}).step);
     }
 }

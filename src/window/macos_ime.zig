@@ -3,6 +3,7 @@
 const std = @import("std");
 const objc = @import("objc");
 const macos = @import("macos.zig");
+const apple_text = @import("apple_text.zig");
 
 const Id = objc.Id;
 const Sel = objc.Sel;
@@ -14,9 +15,11 @@ const classOf = objc.classOf;
 const string = objc.string;
 const utf8 = objc.utf8;
 
-pub const Range = extern struct { location: usize = 0, length: usize = 0 };
-pub const not_found: usize = @bitCast(@as(isize, std.math.maxInt(isize)));
-pub const empty_range: Range = .{ .location = not_found, .length = 0 };
+pub const Range = apple_text.Range;
+pub const not_found = apple_text.not_found;
+pub const empty_range = apple_text.empty_range;
+const utf8ToUtf16 = apple_text.utf8ToUtf16;
+const utf16ToUtf8 = apple_text.utf16ToUtf8;
 
 pub const State = struct {
     marked: std.ArrayList(u8) = .empty,
@@ -65,15 +68,7 @@ pub const methods = .{
 };
 
 pub fn attachProtocols(class_name: [*:0]const u8) void {
-    var lib = std.DynLib.open("/usr/lib/libobjc.A.dylib") catch return;
-    const GetProto = *const fn ([*:0]const u8) callconv(.c) Id;
-    const AddProto = *const fn (Id, Id) callconv(.c) u8;
-    const get_proto = lib.lookup(GetProto, "objc_getProtocol") orelse return;
-    const add_proto = lib.lookup(AddProto, "class_addProtocol") orelse return;
-    const cls = classOf(class_name) orelse return;
-    for ([_][*:0]const u8{ "NSTextInputClient", "NSDraggingDestination" }) |name| {
-        if (get_proto(name)) |proto| _ = add_proto(cls, proto);
-    }
+    objc.adopt(class_name, &.{ "NSTextInputClient", "NSDraggingDestination" });
 }
 
 pub fn registerDragTypes(view: Id) void {
@@ -107,51 +102,6 @@ fn extractText(obj: Id) []const u8 {
     return utf8(str);
 }
 
-fn utf8ToUtf16(text: []const u8, byte_limit: usize) usize {
-    const end = @min(byte_limit, text.len);
-    var i: usize = 0;
-    var units: usize = 0;
-    while (i < end) {
-        const len = std.unicode.utf8ByteSequenceLength(text[i]) catch {
-            i += 1;
-            units += 1;
-            continue;
-        };
-        if (i + len > end) break;
-        const cp = std.unicode.utf8Decode(text[i .. i + len]) catch {
-            i += 1;
-            units += 1;
-            continue;
-        };
-        units += if (cp >= 0x10000) 2 else 1;
-        i += len;
-    }
-    return units;
-}
-
-fn utf16ToUtf8(text: []const u8, target_units: usize) usize {
-    var i: usize = 0;
-    var units: usize = 0;
-    while (i < text.len and units < target_units) {
-        const len = std.unicode.utf8ByteSequenceLength(text[i]) catch {
-            i += 1;
-            units += 1;
-            continue;
-        };
-        if (i + len > text.len) break;
-        const cp = std.unicode.utf8Decode(text[i .. i + len]) catch {
-            i += 1;
-            units += 1;
-            continue;
-        };
-        const step: usize = if (cp >= 0x10000) 2 else 1;
-        if (units + step > target_units) break;
-        units += step;
-        i += len;
-    }
-    return i;
-}
-
 fn acceptsFirstResponder(_: Id, _: Sel) callconv(.c) u8 {
     return 1;
 }
@@ -181,8 +131,7 @@ fn insertText(self: Id, _: Sel, text_obj: Id, _: Range) callconv(.c) void {
         w.emit(.{ .preedit = .{ .text = "", .cursor = 0, .anchor = 0 } });
     }
     const text = extractText(text_obj);
-    const point = macos.firstPoint(text) orelse return;
-    if (point < 32 or point == 127 or (point >= 0xf700 and point <= 0xf8ff)) return;
+    if (!apple_text.printable(text)) return;
     w.emit(.{ .text = text });
 }
 
@@ -200,14 +149,8 @@ fn setMarkedText(self: Id, _: Sel, text_obj: Id, selected: Range, _: Range) call
     w.ime.marked.clearRetainingCapacity();
     w.ime.marked.appendSlice(w.gpa, text) catch return;
     w.ime.has_marked = true;
-    w.ime.marked_loc = if (w.text_input) |ti|
-        utf8ToUtf16(ti.text, @min(ti.cursor, ti.anchor))
-    else
-        0;
-    const marked = w.ime.marked.items;
-    const anchor: u32 = @intCast(utf16ToUtf8(marked, selected.location));
-    const cursor: u32 = @intCast(utf16ToUtf8(marked, selected.location +| selected.length));
-    w.emit(.{ .preedit = .{ .text = marked, .cursor = cursor, .anchor = anchor } });
+    w.ime.marked_loc = if (w.text_input) |ti| apple_text.selection(ti).location else 0;
+    w.emit(.{ .preedit = apple_text.preedit(w.ime.marked.items, selected) });
 }
 
 fn unmarkText(self: Id, _: Sel) callconv(.c) void {
@@ -220,10 +163,7 @@ fn unmarkText(self: Id, _: Sel) callconv(.c) void {
 
 fn selectedRange(self: Id, _: Sel) callconv(.c) Range {
     const w = macos.viewOwner(self) orelse return empty_range;
-    const ti = w.text_input orelse return empty_range;
-    const low = utf8ToUtf16(ti.text, @min(ti.cursor, ti.anchor));
-    const high = utf8ToUtf16(ti.text, @max(ti.cursor, ti.anchor));
-    return .{ .location = low, .length = high -| low };
+    return apple_text.selection(w.text_input orelse return empty_range);
 }
 
 fn markedRange(self: Id, _: Sel) callconv(.c) Range {

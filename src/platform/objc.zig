@@ -24,14 +24,22 @@ pub const Runtime = struct {
     ivar_getOffset: *const fn (?*anyopaque) callconv(.c) isize,
     objc_autoreleasePoolPush: *const fn () callconv(.c) ?*anyopaque,
     objc_autoreleasePoolPop: *const fn (?*anyopaque) callconv(.c) void,
+    objc_getMetaClass: *const fn ([*:0]const u8) callconv(.c) Id,
+    objc_getProtocol: *const fn ([*:0]const u8) callconv(.c) Id,
+    class_addProtocol: *const fn (Id, Id) callconv(.c) u8,
+    objc_msgSendSuper: Message,
 };
+
+const Super = extern struct { receiver: Id, class: Id };
 
 const graphics = "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics";
 const foundation = "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation";
 
+const interface = if (builtin.os.tag == .ios) "UIKit" else "AppKit";
+
 const libraries = [_][:0]const u8{
     "/usr/lib/libobjc.A.dylib",
-    "/System/Library/Frameworks/AppKit.framework/AppKit",
+    "/System/Library/Frameworks/" ++ interface ++ ".framework/" ++ interface,
     "/System/Library/Frameworks/QuartzCore.framework/QuartzCore",
 };
 
@@ -72,6 +80,14 @@ pub fn subclass(
     return @intCast(rt.ivar_getOffset(rt.class_getInstanceVariable(class, "owner")));
 }
 
+pub fn adopt(name: [*:0]const u8, protocols: []const [*:0]const u8) void {
+    const rt = &(runtime orelse return);
+    const class = rt.objc_getClass(name) orelse return;
+    for (protocols) |protocol| {
+        if (rt.objc_getProtocol(protocol)) |found| _ = rt.class_addProtocol(class, found);
+    }
+}
+
 pub fn slot(comptime T: type, object: Id, offset: usize) *?*T {
     return @ptrFromInt(@intFromPtr(object.?) + offset);
 }
@@ -86,6 +102,21 @@ pub fn send(comptime R: type, target: Id, name: [*:0]const u8, args: anytype) R 
     const F = @Fn(params, &@splat(.{}), R, .{ .@"callconv" = .c });
     const call: *const F = @ptrCast(rt.objc_msgSend);
     return @call(.auto, call, .{ target, rt.sel_registerName(name) } ++ args);
+}
+
+pub fn sendSuper(
+    comptime R: type,
+    target: Id,
+    base: [*:0]const u8,
+    name: [*:0]const u8,
+    args: anytype,
+) R {
+    const rt = &runtime.?;
+    var parent: Super = .{ .receiver = target, .class = rt.objc_getClass(base) };
+    const params = [_]type{ *Super, Sel } ++ @typeInfo(@TypeOf(args)).@"struct".field_types;
+    const F = @Fn(params, &@splat(.{}), R, .{ .@"callconv" = .c });
+    const call: *const F = @ptrCast(rt.objc_msgSendSuper);
+    return @call(.auto, call, .{ &parent, rt.sel_registerName(name) } ++ args);
 }
 
 pub fn rect(target: Id, name: [*:0]const u8) Rect {

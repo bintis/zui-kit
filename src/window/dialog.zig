@@ -35,7 +35,7 @@ fn parseLines(
     }
 }
 
-const linux_impl = if (builtin.os.tag != .windows and builtin.os.tag != .macos) struct {
+const linux_impl = if (builtin.os.tag == .linux) struct {
     const linux = std.os.linux;
 
     pub const Impl = struct {
@@ -741,7 +741,8 @@ const mac_impl = if (builtin.os.tag == .macos) struct {
 pub const Dialog = switch (builtin.os.tag) {
     .windows => win_impl.Impl,
     .macos => mac_impl.Impl,
-    else => linux_impl.Impl,
+    .ios => @import("unsupported.zig").Dialog,
+    else => if (builtin.abi.isAndroid()) @import("unsupported.zig").Dialog else linux_impl.Impl,
 };
 
 test "parseLines extracts non-empty newline separated paths" {

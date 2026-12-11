@@ -59,8 +59,8 @@ pub fn double(gap_ms: ?u64, window_ms: u32) bool {
     return window_ms > 0 and gap < window_ms;
 }
 
-pub fn commits(shift: f32, speed: f32, distance: f32, fling: f32) bool {
-    return shift > distance or speed > fling;
+pub fn commits(shift: f32, speed: f32, distance: f32, quick: f32) bool {
+    return shift > distance or speed > quick;
 }
 
 pub fn rubber(x: f64, max: f64) f64 {
@@ -78,7 +78,7 @@ pub fn snap(start: f64, at: f64, speed: f64, last: u16) u16 {
 
 pub const fling: f32 = 0.5;
 
-pub const Kind = enum(u8) { slide, depth, cube };
+pub const Kind = enum(u8) { slide, depth };
 
 pub const Look = struct {
     x: f32,
@@ -112,9 +112,9 @@ pub const Pager = struct {
         return to;
     }
 
-    pub fn go(p: *Pager, index: u16) void {
+    pub fn go(p: *Pager, pane: u16) void {
         p.from = p.at;
-        p.at = @floatFromInt(@min(index, p.count -| 1));
+        p.at = @floatFromInt(@min(pane, p.count -| 1));
     }
 
     pub fn index(p: Pager) u16 {
@@ -137,7 +137,7 @@ pub const Pager = struct {
         const d: f32 = @floatCast(@as(f64, @floatFromInt(pane)) - p.at);
         const ad = @min(@abs(d), 1);
         return switch (kind) {
-            .slide, .cube => .{ .x = d * width },
+            .slide => .{ .x = d * width },
             .depth => if (d < 0) .{
                 .x = d * width * 0.3,
                 .scale = 1 + d * 0.09,
@@ -266,8 +266,8 @@ test "a report survives its text form" {
         .double,
     };
     for (reports) |report| {
-        const back = parse(format(&buf, report)).?;
-        try std.testing.expect(std.meta.eql(report, back));
+        const again = parse(format(&buf, report)).?;
+        try std.testing.expect(std.meta.eql(report, again));
     }
     try std.testing.expectEqual(@as(?Report, null), parse("move 1"));
     try std.testing.expectEqual(@as(?Report, null), parse("swipe sideways"));
@@ -294,6 +294,10 @@ test "a pager lays out only the pane in view, and the neighbour while it moves" 
     try std.testing.expect(p.at > 0.49 and p.at < 0.51);
     p.go(9);
     try std.testing.expectEqual(@as(u16, 3), p.index());
+    p.go(1);
+    try std.testing.expectEqual(@as(u16, 1), p.index());
+    try std.testing.expectApproxEqAbs(@as(f32, 800), p.away(400), 1e-3);
+    try std.testing.expectEqual([2]u16{ 1, 1 }, p.shown());
 }
 
 test "a depth pager scales and shades the pane that leaves, and the back stack follows the edge" {

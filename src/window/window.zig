@@ -121,5 +121,6 @@ pub const Error = error{Unavailable} || std.mem.Allocator.Error;
 pub const Window = switch (builtin.os.tag) {
     .windows => @import("windows.zig").Window,
     .macos => @import("macos.zig").Window,
-    else => @import("linux.zig").Window,
+    .ios => @import("uikit.zig").Window,
+    else => if (builtin.abi.isAndroid()) @import("android.zig").Window else @import("linux.zig").Window,
 };

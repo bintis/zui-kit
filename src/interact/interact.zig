@@ -137,7 +137,8 @@ pub const Interact = struct {
         if (i.drag.hold) |timer| i.win.events.removeTimer(timer);
         if (i.touch.timer) |timer| i.win.events.removeTimer(timer);
         const rs = .{ &i.hover, &i.press, &i.released, &i.focus_ref, &i.lens };
-        const held = .{ &i.drag.source, &i.drag.drop, &i.drag.gesture, &i.touch.from };
+        i.assign(&i.drag.gesture, 0, null);
+        const held = .{ &i.drag.source, &i.drag.drop, &i.touch.from };
         inline for (rs ++ held) |r| i.assign(r, 0, null);
         i.ed.deinit(i.gpa);
         i.sel.deinit(i.gpa);

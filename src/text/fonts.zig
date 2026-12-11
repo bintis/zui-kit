@@ -9,8 +9,8 @@ const packTag = @import("shape.zig").packTag;
 pub const windows = @import("builtin").os.tag == .windows;
 const lookup = switch (@import("builtin").os.tag) {
     .windows => @import("directwrite.zig"),
-    .macos => @import("coretext.zig"),
-    else => @import("fontconfig.zig"),
+    .macos, .ios => @import("coretext.zig"),
+    else => if (@import("builtin").abi.isAndroid()) @import("android_fonts.zig") else @import("fontconfig.zig"),
 };
 
 const Allocator = std.mem.Allocator;

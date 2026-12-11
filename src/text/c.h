@@ -5,6 +5,6 @@
 #include <freetype/ftmodapi.h>
 #include <hb.h>
 #include <hb-ot.h>
-#if !defined(_WIN32) && !defined(__APPLE__)
+#if !defined(_WIN32) && !defined(__APPLE__) && !defined(__ANDROID__)
 #include <fontconfig/fontconfig.h>
 #endif

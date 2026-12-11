@@ -322,7 +322,7 @@ pub fn press(i: *Interact, arena: Allocator, p: window.Pointer) void {
     const dbl = i.clicked_ms != 0 and now - i.clicked_ms < 400 and !far(i.point, i.clicked_at, 6);
     i.clicked_ms = if (dbl) 0 else now;
     i.clicked_at = i.point;
-    grip(i, h);
+    seize(i, h);
     i.used = grabBar(i, h);
     if (i.used) return;
     if (heading(i, h, i.point)) |found| {
@@ -551,8 +551,14 @@ pub fn release(i: *Interact, arena: Allocator, p: window.Pointer) void {
     i.send(arena, at.s, at.n, .drag, .{ .text = said catch return });
 }
 
-pub fn cancel(i: *Interact, arena: Allocator) void {
-    if (i.drag.swiping != null) if (i.findRef(i.drag.gesture)) |h| report(i, arena, h, .cancel);
+pub fn cancel(i: *Interact) void {
+    if (i.drag.swiping != null) {
+        if (i.findRef(i.drag.gesture)) |h| {
+            var state = std.heap.ArenaAllocator.init(i.gpa);
+            defer state.deinit();
+            report(i, state.allocator(), h, .cancel);
+        }
+    }
     i.assign(&i.drag.gesture, 0, null);
     if (comptime glass) _ = letGo(i);
     i.down = false;
@@ -576,7 +582,7 @@ fn swipeOf(i: *const Interact, h: Hit) gesture.Swipe {
     return i.scenes[h.s].list[h.n].widget.gesture.swipe.?;
 }
 
-fn grip(i: *Interact, h: Hit) void {
+fn seize(i: *Interact, h: Hit) void {
     const sc = i.scenes[h.s];
     const found = ancestor(i, h, isSwipe);
     i.assign(&i.drag.gesture, sc.id, if (found) |g| sc.list[g.n].id else null);
@@ -598,7 +604,7 @@ fn taker(i: *const Interact, from: Hit, axis: gesture.Axis) ?Hit {
     return null;
 }
 
-fn pace(i: *Interact) void {
+fn gauge(i: *Interact) void {
     const d = &i.drag;
     const now = nowMs();
     const gap = now -| d.paced_ms;
@@ -618,7 +624,7 @@ fn report(i: *Interact, arena: Allocator, h: Hit, r: gesture.Report) void {
 fn follow(i: *Interact, arena: Allocator) bool {
     const from = i.findRef(i.drag.gesture) orelse return false;
     const shift: [2]f32 = .{ i.point[0] - i.drag.from[0], i.point[1] - i.drag.from[1] };
-    pace(i);
+    gauge(i);
     const h = if (i.drag.swiping != null) from else blk: {
         const axis = gesture.lock(shift) orelse return false;
         const t = taker(i, from, axis) orelse {
@@ -1765,4 +1771,90 @@ test "a press on a thumb that slid on the GPU holds the list, a drag moves the t
     release(&i, arena, .{ .x = 98, .y = centre - 10, .button = 1 });
     try std.testing.expectEqual([2]f32{ 40, 50 }, boxes[1].scroll);
     try std.testing.expect(!l.stale and !i.stale);
+}
+
+const Pad = struct {
+    const rules = [_]Stub.Rule{.{ .id = "row", .event = .drag, .act = .call }};
+    const scrolling: types.Style = .{ .scroll_y = true };
+
+    events: loop.Loop,
+    win: window.Window,
+    l: layout.Layout,
+    v: Stub,
+    list: [2]root.Node,
+    boxes: [2]root.Box,
+    scenes: [1]root.Scene,
+    state: std.heap.ArenaAllocator,
+    i: *Interact,
+
+    fn open(p: *Pad, swipe: gesture.Swipe, tall: f32) !void {
+        const gpa = std.testing.allocator;
+        p.events = try .init(gpa, .{});
+        try fixtures.idleWindow(&p.win, &p.events);
+        p.l = .{ .gpa = gpa, .texts = undefined };
+        p.v = .{ .rules = &rules };
+        const row: types.Widget = .{ .gesture = .{ .pointer = true, .swipe = swipe } };
+        p.list = .{
+            fixtures.node("list", .container, &scrolling),
+            fixtures.node("row", row, &fixtures.plain),
+        };
+        p.list[0].end = 2;
+        p.list[1].parent = 0;
+        p.list[1].end = 2;
+        p.boxes = .{ fixtures.box(0, 0, 300, 200, 0), fixtures.box(0, 0, 300, tall, 0) };
+        for (&p.boxes) |*b| b.clip = .{ .x = 0, .y = 0, .w = 300, .h = 200 };
+        p.scenes = .{.{ .id = 1, .handler = p.v.handler(), .list = &p.list, .boxes = &p.boxes }};
+        p.state = .init(gpa);
+        p.i = try Interact.open(gpa, &p.win, undefined, undefined, &p.l, p.v.sink());
+        p.i.scenes = &p.scenes;
+    }
+
+    fn close(p: *Pad) void {
+        p.i.close();
+        p.l.gpa.free(p.l.hover.id);
+        p.l.gpa.free(p.l.host.id);
+        p.events.deinit();
+        p.state.deinit();
+    }
+
+    fn stroke(p: *Pad, from: [2]f32, to: [2]f32) []const u8 {
+        const arena = p.state.allocator();
+        p.v.len = 0;
+        press(p.i, arena, .{ .x = from[0], .y = from[1], .button = 1 });
+        if (!std.meta.eql(from, to)) motion(p.i, arena, .{ .x = to[0], .y = to[1], .button = 1 });
+        p.i.drag.paced_ms -|= 1000;
+        release(p.i, arena, .{ .x = to[0], .y = to[1], .button = 1 });
+        return p.v.last();
+    }
+};
+
+test "an edge swipe starts only in its zone and commits or cancels by its distance" {
+    var p: Pad = undefined;
+    try p.open(.{ .take = .x, .distance = 90, .edge = 28 }, 200);
+    defer p.close();
+    try std.testing.expectEqualStrings("swipe right", p.stroke(.{ 10, 50 }, .{ 120, 52 }));
+    try std.testing.expectEqualStrings("end 40 0 0 0", p.stroke(.{ 10, 50 }, .{ 50, 50 }));
+    try std.testing.expectEqualStrings("", p.stroke(.{ 100, 50 }, .{ 250, 50 }));
+    try std.testing.expect(p.i.drag.gesture == null and p.i.drag.swiping == null);
+}
+
+test "a row swipe commits past its distance and a vertical drag stays with the list" {
+    var p: Pad = undefined;
+    try p.open(.{ .take = .x, .distance = 80 }, 40);
+    defer p.close();
+    try std.testing.expectEqualStrings("swipe left", p.stroke(.{ 200, 20 }, .{ 100, 30 }));
+    try std.testing.expectEqualStrings("end -30 0 0 0", p.stroke(.{ 200, 20 }, .{ 170, 20 }));
+    try std.testing.expectEqualStrings("", p.stroke(.{ 200, 20 }, .{ 190, 120 }));
+    try std.testing.expect(p.i.drag.gesture == null and p.i.drag.swiping == null);
+}
+
+test "a second tap inside the window is a double tap and a late second tap is not" {
+    var p: Pad = undefined;
+    try p.open(.{ .double_ms = 300 }, 200);
+    defer p.close();
+    try std.testing.expectEqualStrings("", p.stroke(.{ 50, 50 }, .{ 50, 50 }));
+    try std.testing.expectEqualStrings("double", p.stroke(.{ 52, 50 }, .{ 52, 50 }));
+    try std.testing.expectEqualStrings("", p.stroke(.{ 50, 50 }, .{ 50, 50 }));
+    p.i.drag.tapped_ms -= 400;
+    try std.testing.expectEqualStrings("", p.stroke(.{ 50, 50 }, .{ 50, 50 }));
 }
