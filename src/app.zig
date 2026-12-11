@@ -205,11 +205,9 @@ pub const Driver = struct {
     fn probeFrames(d: *Driver) void {
         d.probe[3] += 1;
         const line = "frames at {d} s: {d} events, {d} presented, {d} not presented, " ++
-            "{d} frame requests, {d} refused, {d} dropped in background\n";
+            "{d} frame requests, {d} refused\n";
         const at: u32 = if (d.probe[3] == 1) 5 else 20;
-        const p = d.probe;
-        const dropped = if (builtin.os.tag == .ios) d.window.dropped else 0;
-        const counts = .{ at, p[0], p[1], p[2], p[4], p[5], dropped };
+        const counts = .{ at, d.probe[0], d.probe[1], d.probe[2], d.probe[4], d.probe[5] };
         std.debug.print(line, counts);
         if (d.probe[3] == 1) d.events.arm(d.probe_timer.?, 15_000);
     }

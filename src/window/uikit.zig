@@ -242,7 +242,6 @@ pub const Window = struct {
     draw_now: bool = false,
     shown: bool = false,
     background: bool = false,
-    dropped: u32 = 0,
     pressing: bool = false,
     blur_asked: bool = false,
     blur_offered: bool = false,
@@ -358,8 +357,6 @@ pub const Window = struct {
     }
 
     pub fn requestFrame(w: *Window, delay_ms: u64) void {
-        if (w.background) w.background = w.sceneHidden();
-        w.dropped +%= @intFromBool(w.background);
         if (w.background) return;
         if (w.frame_wanted and delay_ms > 0 and !w.draw_now) return;
         w.frame_wanted = true;
@@ -608,18 +605,9 @@ pub const Window = struct {
         return .{ .width = whole[0], .height = whole[1], .scale = scale, .device = kind };
     }
 
-    fn sceneHidden(w: *const Window) bool {
-        if (pthread_main_np() == 0) return onMain(sceneHidden, .{w});
-        const scene = send(Id, w.window, "windowScene", .{});
-        if (scene == null) return true;
-        const state = send(isize, scene, "activationState", .{});
-        return state < 0 or state > 1;
-    }
-
     fn frameReady(w: *Window) void {
         w.frame_wanted = false;
         w.draw_now = false;
-        w.dropped +%= @intFromBool(w.background);
         if (w.background) return;
         if (!w.shown) {
             w.shown = true;
