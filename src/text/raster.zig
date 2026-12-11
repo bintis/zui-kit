@@ -11,9 +11,9 @@ const Box = outlines.Box;
 
 pub const capacity = 256;
 const batch = 4;
-const free: u8 = 0;
+pub const free: u8 = 0;
 const posted: u8 = 1;
-const running: u8 = 2;
+pub const running: u8 = 2;
 const dropped: u8 = 3;
 const done: u8 = 4;
 const idle: u8 = 0;
@@ -40,10 +40,9 @@ pub const Ring = struct {
     live: u32 = 0,
     library: c.FT_Library = null,
     outline: outlines.Outline = .{},
-    pixels: std.ArrayList(u8) = .empty,
     served: std.atomic.Value(u64) = .init(0),
     served_ns: std.atomic.Value(u64) = .init(0),
-    patience_ns: u64 = std.time.ns_per_ms,
+    since: u32 = 0,
 
     pub fn post(r: *Ring, gpa: Allocator, font: *c.hb_font_t, id: u32, size: u32) ?u16 {
         const at = r.head % capacity;
@@ -59,6 +58,7 @@ pub const Ring = struct {
 
     fn reclaim(r: *Ring, gpa: Allocator, at: usize) bool {
         const state = &r.states[at];
+        if (r.head -% r.since >= capacity and state.load(.acquire) != free) return false;
         switch (state.load(.acquire)) {
             free => return true,
             done => {
@@ -88,29 +88,19 @@ pub const Ring = struct {
         return kept and job.font == font and job.id == id and job.size == size;
     }
 
-    pub fn take(r: *Ring, hint: u16, font: *c.hb_font_t, id: u32, size: u32) ?*const Job {
+    pub fn take(r: *Ring, hint: u16, font: *c.hb_font_t, id: u32, size: u32) !?*const Job {
         if (!r.holds(hint, font, id, size)) return null;
         const state = &r.states[hint - 1];
-        var since: u64 = 0;
         var seen = state.load(.acquire);
-        while (seen == running) : (seen = state.load(.acquire)) {
-            const now = units.clock(.MONOTONIC);
-            if (since == 0) since = now;
-            if (now -| since > r.patience_ns) break;
-            std.atomic.spinLoopHint();
-        }
-        while (true) {
-            const want: u8 = switch (seen) {
-                posted => free,
-                running => dropped,
-                done => return &r.jobs[hint - 1],
-                else => return null,
-            };
-            seen = state.cmpxchgStrong(seen, want, .acq_rel, .acquire) orelse {
-                if (want == free) units.note("taken");
+        while (true) seen = switch (seen) {
+            posted => state.cmpxchgStrong(posted, free, .acq_rel, .acquire) orelse {
+                units.note("taken");
                 return null;
-            };
-        }
+            },
+            running => return error.Busy,
+            done => return &r.jobs[hint - 1],
+            else => return null,
+        };
     }
 
     pub fn finish(r: *Ring, gpa: Allocator, hint: u16) void {
@@ -168,8 +158,8 @@ pub const Ring = struct {
 
     fn next(r: *Ring) ?usize {
         const top = r.top.load(.acquire);
-        for (0..capacity) |back| {
-            const at = (top -% 1 -% @as(u32, @intCast(back))) % capacity;
+        for (0..capacity) |ahead| {
+            const at = (top +% @as(u32, @intCast(ahead))) % capacity;
             if (r.states[at].load(.monotonic) == posted) return at;
         }
         return null;
@@ -196,10 +186,11 @@ pub const Ring = struct {
             return false;
         }
         const font = job.font orelse return false;
-        const pixels = &r.pixels;
-        const box = r.outline.raster(gpa, r.library, font, job.id, job.size, pixels) orelse
+        var pixels: std.ArrayList(u8) = .empty;
+        defer pixels.deinit(gpa);
+        const box = r.outline.raster(gpa, r.library, font, job.id, job.size, &pixels) orelse
             return false;
-        job.pixels = (gpa.dupe(u8, pixels.items) catch return false).ptr;
+        job.pixels = (pixels.toOwnedSlice(gpa) catch return false).ptr;
         job.box = box;
         return true;
     }
@@ -211,7 +202,6 @@ pub const Ring = struct {
             if (r.library != null) _ = c.FT_Done_FreeType(r.library);
             r.library = null;
             r.outline.deinit(gpa);
-            r.pixels.clearAndFree(gpa);
         }
         r.bench.store(idle, .seq_cst);
     }
@@ -264,7 +254,7 @@ test "glyph jobs on the render thread, on the data thread and mixed equal the re
         for (hints, ids) |hint, id| {
             const box = want.raster(gpa, f.library, font, id, size26, &pixels);
             made += @intFromBool(box != null);
-            const job = r.take(hint, font, id, size26) orelse continue;
+            const job = (r.take(hint, font, id, size26) catch continue) orelse continue;
             defer r.finish(gpa, hint);
             taken += 1;
             try testing.expectEqual(box.?, job.box);
@@ -279,13 +269,20 @@ test "glyph jobs on the render thread, on the data thread and mixed equal the re
     }
 }
 
-test "a full ring takes back its oldest waiting job, never a running one" {
+test "a full ring keeps the jobs of this frame and takes back an older waiting job" {
     const gpa = testing.allocator;
     const r = try gpa.create(Ring);
     defer gpa.destroy(r);
     r.* = .{};
     const font: *c.hb_font_t = @ptrFromInt(64);
     for (0..capacity) |id| try testing.expect(r.post(gpa, font, @intCast(id), size26) != null);
+    try testing.expect(r.post(gpa, font, capacity, size26) == null);
+    try testing.expect(r.holds(1, font, 0, size26));
+    r.states[0].store(done, .release);
+    try testing.expect(r.post(gpa, font, capacity, size26) == null);
+    try testing.expect(r.holds(1, font, 0, size26));
+    r.states[0].store(posted, .release);
+    r.since = r.head;
     try testing.expectEqual(@as(?u16, 1), r.post(gpa, font, capacity, size26));
     try testing.expect(!r.holds(1, font, 0, size26));
     try testing.expect(r.holds(1, font, capacity, size26));
@@ -315,7 +312,7 @@ test "a frame sweep cancels the waiting jobs and keeps the finished ones until t
     r.close(gpa);
 }
 
-test "the render thread waits for a running glyph job and does not make it again" {
+test "the render thread does not wait for a running glyph job and takes it when done" {
     const gpa = testing.allocator;
     var f = try Fonts.init(gpa);
     defer f.deinit();
@@ -324,16 +321,31 @@ test "the render thread waits for a running glyph job and does not make it again
     glyphs(font, &ids);
     const r = try gpa.create(Ring);
     defer gpa.destroy(r);
-    r.* = .{ .patience_ns = 60 * std.time.ns_per_s };
+    r.* = .{};
     const hint = r.post(gpa, font, ids[0], size26).?;
     r.states[hint - 1].store(running, .release);
-    const helper = try std.Thread.spawn(.{}, Ring.run, .{ r, gpa, @as(usize, hint - 1) });
-    const job = r.take(hint, font, ids[0], size26);
-    helper.join();
+    try testing.expectError(error.Busy, r.take(hint, font, ids[0], size26));
+    try testing.expectEqual(running, r.states[hint - 1].load(.acquire));
+    r.run(gpa, hint - 1);
+    const job = try r.take(hint, font, ids[0], size26);
     try testing.expect(job != null);
     try testing.expectEqual(done, r.states[hint - 1].load(.acquire));
     try testing.expectEqual(@as(u64, 1), r.counts()[0]);
     r.finish(gpa, hint);
+    r.close(gpa);
+}
+
+test "the data thread serves the oldest waiting job first" {
+    const gpa = testing.allocator;
+    const r = try gpa.create(Ring);
+    defer gpa.destroy(r);
+    r.* = .{};
+    const font: *c.hb_font_t = @ptrFromInt(64);
+    const first = r.post(gpa, font, 1, size26).?;
+    const second = r.post(gpa, font, 2, size26).?;
+    try testing.expectEqual(@as(?usize, first - 1), r.next());
+    r.states[first - 1].store(free, .release);
+    try testing.expectEqual(@as(?usize, second - 1), r.next());
     r.close(gpa);
 }
 
@@ -358,7 +370,7 @@ test "a close at shutdown cancels the jobs, waits for the running job and frees 
     helper.join();
     try testing.expect(started);
     try testing.expect(r.library == null);
-    try testing.expectEqual(@as(usize, 0), r.pixels.capacity);
+    try testing.expectEqual(@as(usize, 0), r.outline.points.capacity);
 }
 
 test "a rest frees the second raster object and the bitmaps of the data thread" {
@@ -373,10 +385,10 @@ test "a rest frees the second raster object and the bitmaps of the data thread" 
     r.* = .{};
     for (ids) |id| _ = r.post(gpa, font, id, size26);
     try testing.expect(!r.serve(gpa, null, r));
-    try testing.expect(r.library != null and r.pixels.capacity != 0);
+    try testing.expect(r.library != null and r.outline.points.capacity != 0);
     r.rest(gpa);
     try testing.expect(r.library == null);
-    try testing.expectEqual(@as(usize, 0), r.pixels.capacity + r.outline.points.capacity);
+    try testing.expectEqual(@as(usize, 0), r.outline.points.capacity + r.outline.ends.capacity);
     for (&r.states) |*state| try testing.expectEqual(free, state.load(.acquire));
 }
 

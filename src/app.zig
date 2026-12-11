@@ -59,6 +59,7 @@ pub const Options = struct {
     trace: bool = false,
     zoom: f32 = 1,
     fit_content: bool = false,
+    pipeline_cache_dir: []const u8 = "",
 };
 
 pub const DialogTarget = struct {
@@ -131,6 +132,7 @@ pub const Driver = struct {
     rest_ns: u64 = 0,
     faults: u64 = 0,
     refitting: bool = false,
+    rest_step: u8 = 0,
     release_timer: ?loop.Timer = null,
     ready: bool = false,
     hidden: bool = false,
@@ -172,6 +174,9 @@ pub const Driver = struct {
         }
         if (options.trace) units.meter.on = true;
         if (options.trace) zui.HostHeap.count_vulkan = true;
+        if (options.pipeline_cache_dir.len != 0) {
+            zui.pipeline_cache.directory = options.pipeline_cache_dir;
+        }
         d.change_timer = try events.addTimer(.init(d, timed));
         errdefer events.removeTimer(d.change_timer);
         d.rest_timer = try events.addTimer(.init(d, rest));
@@ -358,19 +363,44 @@ pub const Driver = struct {
     }
 
     pub fn rest(d: *Driver) void {
-        _ = .{ d.event_arena.reset(arena_keep), d.painter.arena.reset(arena_keep) };
-        d.painter.pictureTrim(paint.picture_budget);
-        const resumed = d.refitting;
-        defer if (d.trace) d.traceMemory(!resumed);
-        d.refitting = d.painter.canvas.rest();
+        if (d.interact.input_ns > d.rest_ns) {
+            d.rest_ns = d.interact.input_ns;
+            return d.events.arm(d.rest_timer, features.active.rest_ms);
+        }
+        const resumed = d.refitting and d.rest_step == 0;
+        d.rest_step += 1;
+        switch (d.rest_step) {
+            1 => {
+                _ = .{ d.event_arena.reset(arena_keep), d.painter.arena.reset(arena_keep) };
+                d.painter.pictureTrim(paint.picture_budget);
+                d.refitting = d.painter.canvas.rest();
+            },
+            2 => {
+                d.warmGlass();
+                d.painter.fitScene();
+            },
+            3 => {
+                if (d.text.fonts.wanted_n != 0 and !d.hidden) d.requestFrame();
+                d.interact.texts.trim(d.hidden);
+            },
+            else => {
+                if (d.host.rest) |f| f(d.host.context);
+                if (d.release_timer) |t| d.events.disarm(t);
+                d.storePipelines();
+            },
+        }
+        if (resumed or d.rest_step == 4) d.rest_step = 0;
+        if (d.rest_step != 0) return d.events.arm(d.rest_timer, 0);
+        d.events.disarm(d.rest_timer);
         if (d.refitting) d.events.arm(d.rest_timer, features.active.rest_ms);
-        if (resumed) return;
-        d.warmGlass();
-        d.painter.fitScene();
-        if (d.text.fonts.wanted_n != 0 and !d.hidden) d.requestFrame();
-        d.interact.texts.trim(d.hidden);
-        if (d.host.rest) |f| f(d.host.context);
-        if (d.release_timer) |t| d.events.disarm(t);
+        if (d.trace) d.traceMemory(!resumed);
+    }
+
+    fn storePipelines(d: *Driver) void {
+        if (!d.drawn) return;
+        const bytes = d.painter.canvas.pipelines.cacheData() orelse return;
+        if (d.decoder) |q| if (q.data != null) return q.storePipelines(bytes);
+        zui.pipeline_cache.store(bytes);
     }
 
     fn warmGlass(d: *Driver) void {
@@ -553,6 +583,7 @@ pub const Driver = struct {
         if (!d.interact.takeArrival() and !whole) return d.settle(d.interact.show(), begun, ns);
         d.interact.texts.trimLayouts(384);
         if (!whole) return d.settle(d.interact.paint(), begun, ns);
+        d.interact.texts.turn +%= 1;
         d.stale = false;
         d.interact.stale = false;
         d.layout.stale = false;
@@ -652,7 +683,7 @@ pub const Driver = struct {
         if (if (long) ns -| d.rest_ns >= 2_000_000_000 else again or late or d.painter.shown.drawn)
             d.rest_ns = ns;
         if (d.rest_ns == ns) {
-            d.refitting = false;
+            d.refitting, d.rest_step = .{ false, 0 };
             d.events.arm(d.rest_timer, features.active.rest_ms);
         }
         if (again or d.retry()) {
@@ -683,9 +714,10 @@ pub const Driver = struct {
         const Interact = interact_module.Interact;
         d.interact = try Interact.open(d.gpa, d.window, d.painter, d.text, d.layout, sink);
         d.ready = true;
-        d.interact.input_ns = units.clock(.MONOTONIC);
         d.text.fonts.warm();
         d.rest();
+        while (d.rest_step != 0) d.rest();
+        d.interact.input_ns = units.clock(.MONOTONIC);
         if (d.host.ready) |f| f(d.host.context);
     }
 
@@ -1073,6 +1105,26 @@ test "a press draws at once inside the frame gap, then frames wait; a press clos
     touch.arrival = false;
     d.frame(idle_ns);
     try std.testing.expectEqual(idle_ns - d.pacer.gap_ns, d.pacer.at_ns);
+}
+
+test "a rest after new input waits one rest delay, keeps its step and does no work" {
+    var clock: loop.ManualClock = .{};
+    var events: loop.Loop = try .init(std.testing.allocator, .{ .clock = .{ .manual = &clock } });
+    defer events.deinit();
+    var touch: interact_module.Interact = undefined;
+    touch.input_ns = 20;
+    var d: Driver = undefined;
+    d.interact = &touch;
+    d.events = loop.EventLoop.from(&events);
+    d.rest_timer = try d.events.addTimer(.init(&events, loop.Loop.stop));
+    d.rest_ns = 10;
+    d.rest_step = 2;
+    d.rest();
+    try std.testing.expectEqual(@as(u64, 20), d.rest_ns);
+    try std.testing.expectEqual(@as(u8, 2), d.rest_step);
+    try std.testing.expectEqual(@as(i32, -1), events.waitMs());
+    clock.advance(@as(u64, features.active.rest_ms) * std.time.ns_per_ms);
+    try std.testing.expectEqual(@as(i32, 0), events.waitMs());
 }
 
 test "a frame that stops before it sets scenes keeps no scene in the arena it reset" {

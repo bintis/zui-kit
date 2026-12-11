@@ -26,6 +26,7 @@ pub const Text = struct {
     scratch: std.heap.ArenaAllocator,
     buffer: *c.hb_buffer_t,
     painter: *paint.Painter,
+    turn: u16 = 1,
 
     pub fn open(gpa: Allocator, painter: *paint.Painter) text.Error!*Text {
         const t = try gpa.create(Text);
@@ -87,14 +88,10 @@ pub const Text = struct {
         if (t.layouts.count() <= most) return;
         const before = t.layouts.count();
         var it = t.layouts.iterator();
-        while (it.next()) |entry| {
-            if (entry.value_ptr.*.used) {
-                entry.value_ptr.*.used = false;
-            } else {
-                entry.value_ptr.*.destroy(t.gpa);
-                t.layouts.removeByPtr(entry.key_ptr);
-            }
-        }
+        while (it.next()) |entry| if (entry.value_ptr.*.seen != t.turn) {
+            entry.value_ptr.*.destroy(t.gpa);
+            t.layouts.removeByPtr(entry.key_ptr);
+        };
         if (t.layouts.count() != before) t.layouts.rehash(units.Hashed{});
     }
 
@@ -158,7 +155,7 @@ pub const Text = struct {
         if (near) |held| if (start) {
             const along = if (flat or style.wrap) held.width else held.height;
             if (along <= limit + 0.0625 and (roomy or held.height <= block)) {
-                held.used = true;
+                held.seen = t.turn;
                 return held;
             }
         };
@@ -166,7 +163,7 @@ pub const Text = struct {
         const key = (free ^ @as(u32, @bitCast(block))) *% 0xC2B2AE3D27D4EB4F;
         for ([_]u64{ free, key }) |at| if (t.layouts.get(at)) |held| {
             if (at != key and !roomy and held.height > block) continue;
-            held.used = true;
+            held.seen = t.turn;
             return held;
         };
         const was = units.meter.enter(.shape);
@@ -187,6 +184,7 @@ pub const Text = struct {
             const building = lines.build(t.gpa, arena, &paragraph, bytes, style, limit, block);
             break :fresh building catch return null;
         };
+        built.seen = t.turn;
         const full = start and !style.wrap and !built.cut and near == null;
         const bounded = if (roomy or built.height <= block) free else key;
         t.layouts.put(t.gpa, if (full) loose else bounded, built) catch {
@@ -282,18 +280,23 @@ test "a rest trim of a shown window gives the mapped font pages back" {
     try std.testing.expectEqual(@as(u8, 0), data[0]);
 }
 
-test "a rest trim drops the layouts that no frame used since the previous rest" {
+test "a rest trim keeps the layouts of the last frame at each rest and drops the others" {
     const gpa = std.testing.allocator;
     const t = try Text.open(gpa, undefined);
     defer t.close();
-    for ([_]bool{ true, false }, 0..) |used, key| {
+    for ([_]u16{ t.turn, t.turn -% 1 }, 0..) |seen, key| {
         const held = try gpa.create(Layout);
-        held.* = .{ .used = used };
+        held.* = .{ .seen = seen };
         try t.layouts.put(gpa, key, held);
     }
     t.trim(false);
     try std.testing.expectEqual(@as(u32, 1), t.layouts.count());
-    try std.testing.expect(!t.layouts.get(0).?.used);
+    try std.testing.expect(t.layouts.get(0) != null);
+    t.trim(false);
+    try std.testing.expectEqual(@as(u32, 1), t.layouts.count());
+    t.turn +%= 1;
+    t.trimLayouts(1);
+    try std.testing.expectEqual(@as(u32, 1), t.layouts.count());
     t.trim(false);
     try std.testing.expectEqual(@as(u32, 0), t.layouts.count());
 }

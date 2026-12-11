@@ -391,6 +391,15 @@ pub const Interact = struct {
         return q;
     }
 
+    fn framed(i: *const Interact, sc: Scene, frame: u32, p: [2]f32, now: u64) bool {
+        var at = frame;
+        while (at != types.none) : (at = sc.frames[at].parent) {
+            const edge = sc.frames[at].clip orelse continue;
+            if (!inside(edge, i.rest(sc, sc.frames[at].parent, p, now))) return false;
+        }
+        return true;
+    }
+
     pub fn hit(i: *const Interact, p: [2]f32) ?Hit {
         const now = units.clock(.MONOTONIC);
         var best: ?Hit = null;
@@ -398,9 +407,13 @@ pub const Interact = struct {
         for (i.scenes, 0..) |sc, s| for (sc.boxes, sc.list, 0..) |b, *node, n| {
             if (!b.shown) continue;
             const q = i.rest(sc, b.frame, p, now);
+            if (!inside(b.rect, q)) continue;
             const slid = b.frame != types.none and sc.frames[b.frame].scroll;
-            const seen = if (slid) i.rest(sc, sc.frames[b.frame].parent, p, now) else q;
-            if (!inside(b.clip, seen) or !inside(b.rect, q)) continue;
+            const kept = if (slid)
+                inside(b.local, q) and i.framed(sc, b.frame, p, now)
+            else
+                inside(b.clip, q);
+            if (!kept) continue;
             const passive = sc.handler != null and node.widget == .container and
                 !node.interactive and node.style.background[3] == 0 and
                 !node.style.scroll_x and !node.style.scroll_y;
@@ -732,6 +745,60 @@ test "a point over a list that slid back on the GPU hits the row drawn there" {
         try std.testing.expectEqual(0, b.rect.y - i.rest(scenes[0], b.frame, .{ 0, 0 }, 0)[1]);
         try std.testing.expectEqual(@as(u32, 1), i.hit(.{ 50, 10 }).?.n);
     }
+}
+
+test "a press inside a clipped row of a list that slid on the GPU hits the control drawn there" {
+    const frame: types.Style = .{ .width = 100, .height = 100, .scroll_y = true };
+    const row: types.Style = .{ .width = 100, .height = 40, .clip = true };
+    const knob: types.Style = .{ .width = 30, .height = 20 };
+    var list: [11]Node = undefined;
+    list[0] = fixtures.node("list", .container, &frame);
+    list[0].end = list.len;
+    const ids = [_][2][]const u8{
+        .{ "r0", "k0" }, .{ "r1", "k1" }, .{ "r2", "k2" }, .{ "r3", "k3" }, .{ "r4", "k4" },
+    };
+    for (ids, 0..) |pair, k| {
+        const at: u32 = @intCast(1 + 2 * k);
+        list[at] = fixtures.node(pair[0], .container, &row);
+        list[at + 1] = fixtures.node(pair[1], .{ .button = "" }, &knob);
+        list[at].parent, list[at].end = .{ 0, at + 2 };
+        list[at + 1].parent, list[at + 1].end = .{ at, at + 2 };
+    }
+    var l: layout.Layout = .{ .gpa = std.testing.allocator, .texts = undefined };
+    defer {
+        l.forget(1);
+        l.scenes.deinit(l.gpa);
+        l.motions.deinit(l.gpa);
+    }
+    var state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer state.deinit();
+    const a = state.allocator();
+    const task: layout.Arrange = .{
+        .scene = 1,
+        .list = &list,
+        .area = .{ .x = 0, .y = 0, .w = 100, .h = 100 },
+        .now_ns = 0,
+    };
+    _ = l.arrange(a, task);
+    try std.testing.expect(l.scrollBy(1, "list", .{ 0, 60 }, null, 0));
+    var scenes = [_]Scene{.{ .id = 1, .list = &list, .boxes = l.arrange(a, task) }};
+    scenes[0].frames = l.frames(1);
+    l.stale = false;
+    try std.testing.expect(l.scrollBy(1, "list", .{ 0, -40 }, null, 0));
+    try std.testing.expect(!l.stale);
+    const i: Interact = .{
+        .gpa = std.testing.allocator,
+        .win = undefined,
+        .painter = undefined,
+        .texts = undefined,
+        .layout = &l,
+        .sink = undefined,
+        .scenes = &scenes,
+    };
+    try std.testing.expectEqual(-40, i.rest(scenes[0], scenes[0].boxes[4].frame, .{ 0, 0 }, 0)[1]);
+    try std.testing.expectEqual(@as(u32, 4), i.hit(.{ 15, 30 }).?.n);
+    try std.testing.expectEqual(@as(u32, 3), i.hit(.{ 60, 30 }).?.n);
+    try std.testing.expectEqual(@as(u32, 6), i.hit(.{ 15, 70 }).?.n);
 }
 
 test "a covered list whose layout rows moved asks one more frame so the new rows compose" {

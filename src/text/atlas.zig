@@ -157,14 +157,17 @@ pub const Atlas = struct {
         while (it.next()) |s| if (s.value_ptr.page == -1) a.slots.removeByPtr(s.key_ptr);
     }
 
-    fn rasterize(a: *Atlas, face: *Face, id: u32, size: u32, hint: u16) Slot {
+    fn rasterize(a: *Atlas, face: *Face, id: u32, size: u32, hint: u16, last: bool) Slot {
         const was = units.meter.enter(.glyph);
         defer _ = units.meter.enter(was);
-        units.note("new_glyphs");
         if (face.outline) |font| if (a.jobs) |q| if (q.glyphs.take(hint, font, id, size)) |job| {
-            defer q.glyphs.finish(q.gpa, hint);
-            return a.store(job.box, false, job.pixels.?, job.box.w);
-        };
+            if (job) |done| {
+                units.note("new_glyphs");
+                defer q.glyphs.finish(q.gpa, hint);
+                return a.store(done.box, false, done.pixels.?, done.box.w);
+            }
+        } else |_| if (!last) return .{};
+        units.note("new_glyphs");
         units.note("own");
         const begun = if (units.meter.on) units.clock(.MONOTONIC) else 0;
         defer if (units.meter.on) {
@@ -282,13 +285,17 @@ pub const Atlas = struct {
 
     pub fn draw(a: *Atlas, l: *Layout, origin: [2]f32, size: f32, color: Color) void {
         const scale = a.painter.scale;
-        a.build = a.painter.scene.textures.builds[a.painter.scene.index];
+        const build = a.painter.scene.textures.builds[a.painter.scene.index];
+        if (a.jobs != null and build != a.build) a.jobs.?.glyphs.since = a.jobs.?.glyphs.head;
+        a.build = build;
         const size26: u32 = @intFromFloat(size * scale * 64 + 0.5);
         const glyphs = l.glyphs;
         const stamp = a.stamp ^ (@as(u64, size26) << 40);
         if (l.stamp != stamp or l.slots.len != glyphs.len) {
             if (l.slots.len != glyphs.len) l.slots = a.gpa.alloc(Slot, glyphs.len) catch return;
-            for (glyphs, l.slots) |g, *held| {
+            var busy = false;
+            for (0..2) |pass| if (pass == 0 or busy) for (glyphs, l.slots) |g, *held| {
+                if (pass == 1 and held.page != -1) continue;
                 const key = keyOf(g.face, g.id, size26);
                 const spot = &a.near[@intCast(key >> 54)];
                 held.* = if (spot[0] == key) spot[1] else blk: {
@@ -297,14 +304,16 @@ pub const Atlas = struct {
                     const old = entry.value_ptr;
                     const made = if (old.page != -1) old.* else made: {
                         const face = a.fonts.faceAt(g.face) orelse break :blk .{ .page = -2 };
-                        break :made a.rasterize(face, g.id, size26, old.x);
+                        break :made a.rasterize(face, g.id, size26, old.x, pass == 1);
                     };
+                    if (made.page == -1) break :blk made;
                     a.slots.getPtr(key).?.* = made;
                     spot.* = .{ key, made };
                     break :blk made;
                 };
+                busy = busy or held.page == -1;
                 if (held.page >= 0) a.pages.items[@intCast(held.page)].drawn = a.build;
-            }
+            };
             a.torn = a.torn or a.stamp ^ (@as(u64, size26) << 40) != stamp;
             l.stamp = if (a.stamp ^ (@as(u64, size26) << 40) == stamp) stamp else 0;
         }
@@ -388,4 +397,24 @@ test "a full atlas keeps the glyph pages that the current frame draws" {
     a.pages.items[0].used = false;
     try std.testing.expectEqual(@as(?usize, 6), a.victim(false));
     try std.testing.expectEqual(@as(?usize, null), a.victim(true));
+}
+
+test "a glyph whose job runs on the data thread waits for the second pass of the layout" {
+    const gpa = std.testing.allocator;
+    const raster = @import("raster.zig");
+    var f = try Fonts.init(gpa);
+    defer f.deinit();
+    const chain = f.chain(&.{}, 400, "zh-CN") orelse return error.SkipZigTest;
+    const index = f.covering(chain, 0x97f3, false) orelse return error.SkipZigTest;
+    const face = f.faceAt(index) orelse return error.SkipZigTest;
+    const font = face.outline orelse return error.SkipZigTest;
+    var q: paint.decoder.Queue = .{ .gpa = gpa };
+    var a: Atlas = .{ .gpa = gpa, .painter = undefined, .fonts = &f, .jobs = &q };
+    const hint = q.glyphs.post(gpa, font, 1, 26 * 64).?;
+    q.glyphs.states[hint - 1].store(raster.running, .release);
+    try std.testing.expectEqual(@as(i16, -1), a.rasterize(face, 1, 26 * 64, hint, false).page);
+    try std.testing.expectEqual(raster.running, q.glyphs.states[hint - 1].load(.acquire));
+    try std.testing.expect(q.glyphs.holds(hint, font, 1, 26 * 64));
+    q.glyphs.states[hint - 1].store(raster.free, .release);
+    q.glyphs.close(gpa);
 }
