@@ -417,6 +417,7 @@ fn createBundle(
         }
     }
     const text_c_mod = text_c.createModule();
+    if (android) text_c_mod.link_libc = true;
     kit.addImport("text_c", text_c_mod);
 
     const objc_mod: ?*std.Build.Module = if (apple) blk: {
@@ -467,6 +468,9 @@ fn createBundle(
 
     if (android) {
         linkArchives(b, kit, text_c, prefixOf(target));
+        if (libcOf(b, target)) |installation| {
+            if (installation.crt_dir) |dir| kit.addLibraryPath(.{ .cwd_relative = dir });
+        }
         for (android_libs) |name| kit.linkSystemLibrary(name, .{ .use_pkg_config = .no });
         return bundle;
     }
@@ -606,7 +610,9 @@ fn resolveZui(
         const ios = target.result.os.tag == .ios;
         if (android or ios) addLibcIncludes(b, target, vulkan);
         if (env.get("ZUI_VULKAN_INCLUDE")) |path| vulkan.addIncludePath(.{ .cwd_relative = path });
-        zui.addImport("vulkan", vulkan.createModule());
+        const vulkan_mod = vulkan.createModule();
+        if (android) vulkan_mod.link_libc = true;
+        zui.addImport("vulkan", vulkan_mod);
         const os = target.result.os.tag;
         if (os == .linux and !android) {
             zui.linkSystemLibrary("freetype", .{});
@@ -667,6 +673,11 @@ fn prefixOf(target: std.Build.ResolvedTarget) []const u8 {
     return if (target.result.abi == .simulator) "ZUI_IOS_SIMULATOR_" else "ZUI_IOS_";
 }
 
+fn libcOf(b: *std.Build, target: std.Build.ResolvedTarget) ?std.zig.LibCInstallation {
+    const path = b.graph.environ_map.get(b.fmt("{s}LIBC", .{prefixOf(target)})) orelse return null;
+    return std.zig.LibCInstallation.parse(b.allocator, b.graph.io, path, &target.result) catch null;
+}
+
 fn addIosChecks(b: *std.Build, optimize: std.builtin.OptimizeMode, kit: *std.Build.Module) void {
     const frameworks = [_][]const u8{
         "UIKit",
@@ -709,6 +720,12 @@ fn addIosChecks(b: *std.Build, optimize: std.builtin.OptimizeMode, kit: *std.Bui
         artifact.setLibCFile(.{ .cwd_relative = libc });
         step.dependOn(&artifact.step);
         if (!linked) continue;
+        const include = (libcOf(b, target) orelse continue).include_dir orelse continue;
+        const usr = std.fs.path.dirname(include) orelse continue;
+        const sdk = std.fs.path.dirname(usr) orelse continue;
+        const framework_dir = b.pathJoin(&.{ sdk, "System", "Library", "Frameworks" });
+        module.addSystemFrameworkPath(.{ .cwd_relative = framework_dir });
+        module.addLibraryPath(.{ .cwd_relative = b.pathJoin(&.{ sdk, "usr", "lib" }) });
         for (frameworks) |framework| module.linkFramework(framework, .{});
         step.dependOn(&b.addInstallArtifact(artifact, .{}).step);
     }
@@ -774,6 +791,9 @@ fn addAndroidChecks(
             .link_libc = true,
         });
         wireCheck(b, module, bundle, prefix);
+        if (libcOf(b, target)) |installation| {
+            if (installation.crt_dir) |dir| module.addLibraryPath(.{ .cwd_relative = dir });
+        }
         for (android_libs) |name| module.linkSystemLibrary(name, .{ .use_pkg_config = .no });
         const library = b.addLibrary(.{
             .linkage = .dynamic,
