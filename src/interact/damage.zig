@@ -414,6 +414,8 @@ fn turnStage(i: *root.Interact) void {
     }
 }
 
+const scrim: [4]f32 = .{ 0, 0, 0, 0.35 };
+
 pub fn paintAll(i: *root.Interact) bool {
     const was = units.meter.enter(.paint);
     defer _ = units.meter.enter(was);
@@ -422,7 +424,11 @@ pub fn paintAll(i: *root.Interact) bool {
     const a: usize = @intFromBool(!(dirty[0].w > 0) and dirty[1].w > 0);
     const b: usize = a + @intFromBool(dirty[0].w > 0) + @intFromBool(dirty[1].w > 0);
     if (!i.painter.begin(dirty[a..b])) return false;
-    for (tiers) |tier| for (i.scenes) |sc| walk(i, sc, tier[0], tier[1]);
+    for (tiers, 0..) |tier, k| {
+        if (k == 2 and i.layout.touch.popups == .sheet and ptr.openPopup(i) != null)
+            i.painter.fill(i.layout.screen, @splat(0), scrim);
+        for (i.scenes) |sc| walk(i, sc, tier[0], tier[1]);
+    }
     dragLine(i);
     if (i.painter.present(i.layout.motions.items)) {
         i.layout.motions.clearRetainingCapacity();

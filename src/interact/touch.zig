@@ -10,6 +10,7 @@ const layout = @import("../layout/layout.zig");
 const motion = @import("../layout/motion.zig");
 const root = @import("interact.zig");
 const ptr = @import("pointer.zig");
+const kbd = @import("keys.zig");
 
 const Interact = root.Interact;
 const Hit = root.Hit;
@@ -22,7 +23,7 @@ const reach_ms: f32 = @floatCast(motion.glide.decay.time_constant_ms);
 
 pub const Contact = struct { id: u32, start: [2]f32, at: [2]f32 };
 
-pub const Mode = enum { idle, tap, caught, scroll, drag, spent };
+pub const Mode = enum { idle, tap, caught, scroll, drag, pull, spent };
 
 pub const State = struct {
     held: [most]Contact = undefined,
@@ -115,6 +116,7 @@ fn move(i: *Interact, arena: Allocator, id: u32, at: [2]f32, now_ns: u64) bool {
         .tap, .caught => return claim(i, arena, c.*, now_ns),
         .scroll => return pan(i, last, at, now_ns),
         .drag => ptr.motion(i, arena, pointer(at, 1)),
+        .pull => return pullSheet(i, c.*, last, now_ns),
         .idle, .spent => {},
     }
     return false;
@@ -126,6 +128,7 @@ fn claim(i: *Interact, arena: Allocator, c: Contact, now_ns: u64) bool {
     if (@abs(d[0]) <= slop and @abs(d[1]) <= slop) return false;
     disarm(i);
     s.axis = if (@abs(d[0]) > @abs(d[1])) 0 else 1;
+    if (s.axis == 1 and d[1] > 0) if (sheetOf(i, c.start)) |sh| return grabSheet(i, sh, c, now_ns);
     const h = scroller(i, c.start, s.axis) orelse {
         if (s.mode == .caught) {
             s.mode = .spent;
@@ -158,7 +161,8 @@ fn pan(i: *Interact, from: [2]f32, to: [2]f32, now_ns: u64) bool {
 
 fn up(i: *Interact, arena: Allocator, id: u32, now_ns: u64) bool {
     const s = &i.touch;
-    const at = (slot(s, id) orelse return false).at;
+    const c = (slot(s, id) orelse return false).*;
+    const at = c.at;
     remove(s, id);
     if (!first(s, id)) return false;
     disarm(i);
@@ -172,9 +176,60 @@ fn up(i: *Interact, arena: Allocator, id: u32, now_ns: u64) bool {
             i.setHover(null);
         },
         .scroll => return fling(i, now_ns),
+        .pull => return dropSheet(i, arena, c, now_ns),
         .idle, .caught, .spent => {},
     }
     return false;
+}
+
+fn sheetOf(i: *Interact, at: [2]f32) ?Hit {
+    if (i.layout.touch.popups != .sheet) return null;
+    if (scroller(i, at, 1)) |h| {
+        const sc = i.scenes[h.s];
+        const e = i.layout.find(sc.id, sc.list[h.n].id) orelse return null;
+        if (e.scroll[1] > 0) return null;
+    }
+    var h = i.hit(at) orelse return null;
+    const list = i.scenes[h.s].list;
+    var found: ?u32 = null;
+    while (true) : (h.n = list[h.n].parent) {
+        if (list[h.n].widget == .popup) found = h.n;
+        if (list[h.n].parent == types.none) break;
+    }
+    return .{ .s = h.s, .n = found orelse return null };
+}
+
+fn grabSheet(i: *Interact, h: Hit, c: Contact, now_ns: u64) bool {
+    const s = &i.touch;
+    if (s.mode == .tap) ptr.cancel(i);
+    s.mode = .pull;
+    const sc = i.scenes[h.s];
+    i.assign(&s.from, sc.id, sc.list[h.n].id);
+    i.layout.sheet.open(sc.boxes[h.n].rect.h);
+    return pullSheet(i, c, c.start, now_ns);
+}
+
+fn pullSheet(i: *Interact, c: Contact, last: [2]f32, now_ns: u64) bool {
+    const s = &i.touch;
+    const gap = now_ns -| s.moved_ns;
+    if (gap > 0) {
+        const v = (c.at[1] - last[1]) * std.time.ns_per_ms / @as(f32, @floatFromInt(gap));
+        s.speed = if (s.speed == 0) v else (v + s.speed) / 2;
+    }
+    s.moved_ns = now_ns;
+    i.layout.sheet.drag(c.at[1] - c.start[1]);
+    i.redraw();
+    return true;
+}
+
+fn dropSheet(i: *Interact, arena: Allocator, c: Contact, now_ns: u64) bool {
+    const s = &i.touch;
+    const speed = if (now_ns -| s.moved_ns > still_ns) 0 else s.speed;
+    const sheet = &i.layout.sheet;
+    const closes = sheet.release(c.at[1] - c.start[1], speed, sheet.height / 2);
+    i.redraw();
+    const h = i.findRef(s.from) orelse return false;
+    return closes and kbd.press(i, arena, h);
 }
 
 fn fling(i: *Interact, now_ns: u64) bool {
@@ -192,6 +247,10 @@ fn cancel(i: *Interact) bool {
     disarm(i);
     switch (s.mode) {
         .tap, .drag => ptr.cancel(i),
+        .pull => {
+            i.layout.sheet.close();
+            i.redraw();
+        },
         .idle, .caught, .scroll, .spent => {},
     }
     i.assign(&s.from, 0, null);
@@ -259,7 +318,6 @@ fn hold(i: *Interact) void {
 }
 
 const fixtures = @import("../fixtures.zig");
-const kbd = @import("keys.zig");
 
 const Rig = struct {
     events: loop.Loop,
@@ -351,6 +409,30 @@ test "a touch inside the slop presses, past the slop it scrolls one axis and fli
     layout.current(e, end);
     try std.testing.expect(!e.glide[1].active);
     try std.testing.expectApproxEqAbs(30 + reach_ms, e.scroll[1], 0.01);
+    try std.testing.expectEqualStrings("", r.probe.sent);
+}
+
+test "a sheet drag past half its height presses the sheet one time, a short drag returns to 0" {
+    var r: Rig = undefined;
+    try r.open();
+    defer r.close();
+    r.list[0].widget = fixtures.popup(true);
+    r.l.touch.popups = .sheet;
+    _ = r.touch(1, .down, .{ 50, 20 }, 0);
+    _ = r.touch(1, .move, .{ 50, 50 }, 300);
+    try std.testing.expectEqual(Mode.pull, r.i.touch.mode);
+    try std.testing.expectEqual(30, r.l.sheet.shift);
+    _ = r.touch(1, .up, .{ 50, 50 }, 2000);
+    try std.testing.expectEqual(0, r.l.sheet.shift);
+    try std.testing.expect(r.l.sheet.is_open);
+    try std.testing.expectEqualStrings("", r.probe.sent);
+    _ = r.touch(2, .down, .{ 50, 20 }, 3000);
+    _ = r.touch(2, .move, .{ 50, 90 }, 3300);
+    _ = r.touch(2, .up, .{ 50, 90 }, 3400);
+    try std.testing.expectEqualStrings("list", r.probe.sent);
+    try std.testing.expect(!r.l.sheet.is_open and r.l.sheet.shift == 0);
+    r.probe.sent = "";
+    _ = r.touch(2, .up, .{ 50, 90 }, 3500);
     try std.testing.expectEqualStrings("", r.probe.sent);
 }
 

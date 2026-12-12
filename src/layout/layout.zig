@@ -12,6 +12,7 @@ pub const grid = @import("grid.zig");
 const list = @import("list.zig");
 const motion = @import("motion.zig");
 const paint = @import("../paint/paint.zig");
+const Sheet = @import("../overlays/sheet.zig").Sheet;
 
 const Allocator = std.mem.Allocator;
 const Rect = units.Rect;
@@ -1174,7 +1175,7 @@ pub const Ctx = struct {
         const space = lim.h - c.l.insets[0] - c.l.insets[2];
         const h = @max(0, @min(extent, 0.72 * space, bottom - top));
         const x = lim.x + e[3] + (lim.w - e[1] - e[3] - w) / 2;
-        return .{ .x = x, .y = bottom - h, .w = w, .h = h };
+        return .{ .x = x, .y = bottom - h + c.l.sheet.shift, .w = w, .h = h };
     }
 
     fn folded(c: *Ctx, outer: u32, kid: u32, w: f32) f32 {
@@ -1383,6 +1384,7 @@ pub const Layout = struct {
     insets: [4]f32 = @splat(0),
     keyboard: Rect = .{},
     touch: Touch = .{},
+    sheet: Sheet = .{},
     grid: [2]f32 = tokens.look.dark.grid,
     table: tokens.MotionTable = .standard,
     pointed: Pointed = .{},
