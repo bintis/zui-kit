@@ -250,7 +250,7 @@ fn sheetOf(screen: units.Rect, insets: [4]f32, keyboard: units.Rect, tall: f32) 
     const boxes = l.arrange(arena.allocator(), task);
     try std.testing.expect(boxes[2].shown);
     const view = l.frames(1)[boxes[3].frame].clip;
-    return .{ .panel = boxes[2].rect, .clip = boxes[2].clip, .view = view };
+    return .{ .panel = boxes[2].rect, .clip = boxes[2].clip.?, .view = view };
 }
 
 test "a root popup in sheet mode sits centred at the bottom of the space at every space size" {
