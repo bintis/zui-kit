@@ -1073,7 +1073,7 @@ pub const Ctx = struct {
             w = @min(lim.w, @max(w, wide + pads));
         }
         const sheet = c.l.touch.popups == .sheet;
-        const flow = sheet and beside;
+        const docked = sheet and beside;
         if (sheet) w = c.sheetWide(outer, beside);
         const frames = c.arena.alloc(Rect, k.len) catch return;
         var extent: f32 = pads;
@@ -1106,7 +1106,7 @@ pub const Ctx = struct {
         const y = if (up) @max(rise, anchor.y - h - gap) else low;
         const anchored_panel = Rect{ .x = x, .y = y, .w = w, .h = h };
         const panel = if (sheet) c.sheetPanel(i, outer, beside, w, extent) else anchored_panel;
-        const cut = if (flow) c.boxes[outer].rect else lim;
+        const cut = if (docked) c.boxes[outer].rect else lim;
         const fl: Flow = .{ .frames = frames, .extent = extent, .right = w };
         const scroll = c.scrollOf(i, fl, w, panel.h);
         const top = layer + 100000;
@@ -1142,7 +1142,7 @@ pub const Ctx = struct {
             .shown = true,
         };
         const inner: Pass = .{
-            .clip = if (flow) cut else panel,
+            .clip = if (docked) cut else panel,
             .local = unbounded,
             .cull = reach(panel, e),
             .layer = top,

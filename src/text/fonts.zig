@@ -333,14 +333,14 @@ pub const Fonts = struct {
             if (!fontFile(entry.basename)) continue;
             const full = std.mem.printSentinel(&path, "{s}/{s}", .{ root, entry.path }, 0) catch
                 continue;
-            const rank = f.score(full, scalar, wanted) orelse continue;
+            const rank = f.faceRank(full, scalar, wanted) orelse continue;
             if (rank == 0) return std.mem.printSentinel(out, "{s}", .{full}, 0) catch null;
             if (kept == null) kept = std.mem.printSentinel(out, "{s}", .{full}, 0) catch null;
         }
         return kept;
     }
 
-    fn score(f: *Fonts, path: [*:0]const u8, scalar: u21, wanted: stacks.Families) ?u1 {
+    fn faceRank(f: *Fonts, path: [*:0]const u8, scalar: u21, wanted: stacks.Families) ?u1 {
         var best: ?u1 = null;
         var index: c.FT_Long = 0;
         var count: c.FT_Long = 1;
