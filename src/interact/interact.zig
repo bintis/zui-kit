@@ -416,7 +416,7 @@ pub const Interact = struct {
         for (i.scenes, 0..) |sc, s| for (sc.boxes, sc.list, 0..) |b, *node, n| {
             if (!b.shown) continue;
             const q = i.rest(sc, b.frame, p, now);
-            if (!inside(b.rect, q)) continue;
+            if (!inside(b.pressArea(), q)) continue;
             const slid = b.frame != types.none and sc.frames[b.frame].scroll;
             const kept = if (slid)
                 inside(b.local, q) and i.framed(sc, b.frame, p, now)
@@ -531,6 +531,22 @@ test "hit gives the node of the highest layer under the point; on one layer the 
     try std.testing.expectEqual(@as(u32, 0), i.hit(.{ 85, 85 }).?.n);
     try std.testing.expectEqual(@as(u32, 6), i.hit(.{ 20, 80 }).?.n);
     try std.testing.expect(i.hit(.{ 150, 50 }) == null);
+}
+
+test "hit takes a point in the press area around a small toggle" {
+    const off: types.Widget = .{ .toggle = .{ .label = "", .checked = false } };
+    const list = [_]Node{
+        fixtures.node("root", .container, &fixtures.plain),
+        fixtures.node("switch", off, &fixtures.plain),
+    };
+    var boxes = [_]Box{ fixtures.box(0, 0, 100, 100, 0), fixtures.box(40, 40, 36, 20, 0) };
+    boxes[1].least = 44;
+    const scenes = [_]Scene{.{ .id = 1, .list = &list, .boxes = &boxes }};
+    var i: Interact = undefined;
+    i.scenes = &scenes;
+    try std.testing.expectEqual(@as(u32, 1), i.hit(.{ 58, 29 }).?.n);
+    try std.testing.expectEqual(@as(u32, 1), i.hit(.{ 39, 50 }).?.n);
+    try std.testing.expectEqual(@as(u32, 0), i.hit(.{ 58, 27 }).?.n);
 }
 
 test "a target climbs from a passive node to its enabled control" {

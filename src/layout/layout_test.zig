@@ -1062,9 +1062,38 @@ test "a button keeps min_press_pt over zoom as its least width and height at eve
         adopt(&all);
         var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
         defer arena.deinit();
-        const got = arranged(&l, arena.allocator(), &all)[1].rect;
+        const boxes = arranged(&l, arena.allocator(), &all);
+        const got = boxes[1].rect;
         try std.testing.expect(got.w >= 44 / zoom - 0.001 and got.h >= 44 / zoom - 0.001);
+        try std.testing.expect(boxes[0].rect.h >= 44 / zoom - 0.001);
     }
+}
+
+test "a toggle keeps its painted size and gets min_press_pt as its press area" {
+    const bar: types.Style = .{ .row = true };
+    const off: types.Widget = .{ .toggle = .{ .label = "", .checked = false } };
+    var painted: [2]Rect = undefined;
+    for ([_]f32{ 0, 44 }, 0..) |floor, k| {
+        var l: Layout = .{ .gpa = std.testing.allocator, .texts = undefined };
+        defer dropScenes(&l);
+        l.touch = .{ .min_press_pt = floor };
+        var all = [_]Node{
+            fixtures.node("bar", .container, &bar),
+            fixtures.node("switch", off, &fixtures.plain),
+        };
+        adopt(&all);
+        var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+        defer arena.deinit();
+        const got = arranged(&l, arena.allocator(), &all)[1];
+        const area = got.pressArea();
+        painted[k] = got.rect;
+        try std.testing.expect(area.w >= floor and area.h >= floor);
+        try std.testing.expect(area.x <= got.rect.x and area.y <= got.rect.y);
+        try std.testing.expect(area.x + area.w >= got.rect.x + got.rect.w);
+        try std.testing.expect(area.y + area.h >= got.rect.y + got.rect.h);
+    }
+    try fixtures.expectRect(painted[0], painted[1]);
+    try std.testing.expect(painted[1].h < 44);
 }
 
 test "a node that shows only on hover is shown when the touch layout has no hover" {

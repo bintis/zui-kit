@@ -48,11 +48,16 @@ fn boxy(n: *const Node) bool {
 }
 
 pub fn pressFloor(n: *const Node, size: [2]f32, least: f32) [2]f32 {
-    const pressable = least > 0 and (n.interactive or switch (n.widget) {
+    const kept = n.widget == .toggle or n.widget == .range;
+    const grown = !kept and pressable(n, least);
+    return if (grown) .{ @max(size[0], least), @max(size[1], least) } else size;
+}
+
+pub fn pressable(n: *const Node, least: f32) bool {
+    return least > 0 and (n.interactive or switch (n.widget) {
         .button, .item, .toggle, .choice, .menu, .file_picker, .text_input, .range => true,
         else => false,
     });
-    return if (pressable) .{ @max(size[0], least), @max(size[1], least) } else size;
 }
 
 fn iconLeads(n: *const Node) bool {

@@ -35,6 +35,14 @@ pub const Box = struct {
     frame: u32 = types.none,
     own: u32 = types.none,
     unstuck: bool = false,
+    least: f32 = 0,
+
+    pub fn pressArea(b: Box) Rect {
+        const w = @max(b.rect.w, b.least);
+        const h = @max(b.rect.h, b.least);
+        const r = b.rect;
+        return .{ .x = r.x - (w - r.w) / 2, .y = r.y - (h - r.h) / 2, .w = w, .h = h };
+    }
 };
 pub const Frame = struct {
     tag: u32,
@@ -1281,6 +1289,7 @@ pub const Ctx = struct {
             next.cull = pass.cull.overlap(shown);
         }
         const visible = pass.cull.overlap(shown);
+        const least = c.l.touch.min_press_pt / c.l.zoom;
         c.boxes[i] = .{
             .rect = shown,
             .clip = pass.clip,
@@ -1292,6 +1301,7 @@ pub const Ctx = struct {
             .shown = live and visible.w > 0 and visible.h > 0,
             .hidden = hidden,
             .unstuck = pass.unstuck,
+            .least = if (controls.pressable(n, least)) least else 0,
         };
         if (s.motion != null and !c.boxes[i].shown) c.entry(i).motion.sent = .{};
         if (c.kids(i).len == 0 and n.widget != .window_list) return;
