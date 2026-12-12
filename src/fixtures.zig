@@ -7,6 +7,7 @@ const units = @import("units.zig");
 const layout = @import("layout/layout.zig");
 const window = @import("window/window.zig");
 const zui = @import("zui");
+const Interact = @import("interact/interact.zig").Interact;
 
 pub const plain: types.Style = .{};
 
@@ -129,4 +130,23 @@ pub fn canvas(a: std.mem.Allocator, size: zui.Size) std.mem.Allocator.Error!*zui
     }
     for (&made.stores) |*store| store.buffer.handle = @ptrFromInt(std.heap.page_size_min);
     return made;
+}
+
+pub fn interact(gpa: std.mem.Allocator, parts: struct {
+    win: @FieldType(Interact, "win") = undefined,
+    painter: @FieldType(Interact, "painter") = undefined,
+    texts: @FieldType(Interact, "texts") = undefined,
+    layout: @FieldType(Interact, "layout") = undefined,
+    sink: @FieldType(Interact, "sink") = undefined,
+    scenes: @FieldType(Interact, "scenes") = &.{},
+}) Interact {
+    return .{
+        .gpa = gpa,
+        .win = parts.win,
+        .painter = parts.painter,
+        .texts = parts.texts,
+        .layout = parts.layout,
+        .sink = parts.sink,
+        .scenes = parts.scenes,
+    };
 }

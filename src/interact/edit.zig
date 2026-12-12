@@ -550,16 +550,8 @@ test "the window gets the caret zoomed as the drawing" {
     const boxes = [_]root.Box{fixtures.box(10, 20, 80, 30, 0)};
     const scenes = [_]root.Scene{.{ .id = 1, .handler = null, .list = &list, .boxes = &boxes }};
     var name = "name".*;
-    var i: Interact = .{
-        .gpa = gpa,
-        .win = &win,
-        .painter = &painter,
-        .texts = undefined,
-        .layout = undefined,
-        .sink = undefined,
-        .scenes = &scenes,
-        .focus_ref = .{ .scene = 1, .id = &name },
-    };
+    var i = fixtures.interact(gpa, .{ .win = &win, .painter = &painter, .scenes = &scenes });
+    i.focus_ref = .{ .scene = 1, .id = &name };
     defer i.ed.deinit(gpa);
     enter(&i);
     const r = controls.textRect(&list[0], &boxes[0]);
@@ -631,12 +623,9 @@ test "edit integrates coalescing undo/redo and resets history on focus switch" {
     };
     const scenes = [_]root.Scene{.{ .id = 1, .handler = null, .list = &list, .boxes = &boxes }};
     var sink_state: TestSink = .{};
-    var i: Interact = .{
-        .gpa = gpa,
+    var i = fixtures.interact(gpa, .{
         .win = &win,
         .painter = &painter,
-        .texts = undefined,
-        .layout = undefined,
         .sink = .{
             .context = &sink_state,
             .outcome = TestSink.outcome,
@@ -644,7 +633,7 @@ test "edit integrates coalescing undo/redo and resets history on focus switch" {
             .picture = TestSink.picture,
         },
         .scenes = &scenes,
-    };
+    });
     defer {
         i.assign(&i.focus_ref, 0, null);
         i.ed.deinit(gpa);
@@ -705,12 +694,9 @@ test "edit supports macOS Cmd and Option bindings while Linux uses Ctrl and igno
     const boxes = [_]root.Box{fixtures.box(0, 0, 200, 80, 0)};
     const scenes = [_]root.Scene{.{ .id = 1, .handler = null, .list = &list, .boxes = &boxes }};
     var sink_state: TestSink = .{};
-    var i: Interact = .{
-        .gpa = gpa,
+    var i = fixtures.interact(gpa, .{
         .win = &win,
         .painter = &painter,
-        .texts = undefined,
-        .layout = undefined,
         .sink = .{
             .context = &sink_state,
             .outcome = TestSink.outcome,
@@ -718,7 +704,7 @@ test "edit supports macOS Cmd and Option bindings while Linux uses Ctrl and igno
             .picture = TestSink.picture,
         },
         .scenes = &scenes,
-    };
+    });
     defer {
         i.assign(&i.focus_ref, 0, null);
         i.ed.deinit(gpa);
@@ -781,12 +767,9 @@ test "text_area honors all three SubmitMode policies" {
     const boxes = [_]root.Box{fixtures.box(0, 0, 200, 80, 0)};
     const scenes = [_]root.Scene{.{ .id = 1, .handler = null, .list = &list, .boxes = &boxes }};
     var sink_state: TestSink = .{};
-    var i: Interact = .{
-        .gpa = gpa,
+    var i = fixtures.interact(gpa, .{
         .win = &win,
         .painter = &painter,
-        .texts = undefined,
-        .layout = undefined,
         .sink = .{
             .context = &sink_state,
             .outcome = TestSink.outcome,
@@ -794,7 +777,7 @@ test "text_area honors all three SubmitMode policies" {
             .picture = TestSink.picture,
         },
         .scenes = &scenes,
-    };
+    });
     defer {
         i.assign(&i.focus_ref, 0, null);
         i.ed.deinit(gpa);
