@@ -104,6 +104,7 @@ pub const Interact = struct {
     down: bool = false,
     used: bool = false,
     close_asked: bool = false,
+    key_left: bool = false,
     main_asked: bool = false,
     clicked_ms: u64 = 0,
     clicked_at: [2]f32 = .{ 0, 0 },

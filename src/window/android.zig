@@ -130,6 +130,7 @@ extern fn ASensorEventQueue_getEvents(
 ) isize;
 
 const event_key = 1;
+const key_back = 4;
 const event_motion = 2;
 const tool_mouse = 3;
 const axis_vscroll = 9;
@@ -400,6 +401,13 @@ pub const Window = struct {
     pub fn activate(_: *Window, _: ?[]const u8) void {}
 
     pub fn setClipboard(_: *Window, _: []const u8) void {}
+
+    pub fn keyLeft(_: *Window, code: u32) void {
+        if (code != key_back) return;
+        const s = hold();
+        defer unhold(s);
+        if (s.activity) |activity| ANativeActivity_finish(activity);
+    }
 
     pub fn requestPaste(win: *Window) void {
         win.emit(.{ .paste = "" });
@@ -953,6 +961,7 @@ const natives = [_]Native{
     .{ .name = "edit", .signature = "(ILjava/lang/String;II)V", .function = @ptrCast(&onEdit) },
     .{ .name = "pull", .signature = "()V", .function = @ptrCast(&onPull) },
     .{ .name = "keyboard", .signature = "(I)V", .function = @ptrCast(&onKeyboard) },
+    .{ .name = "back", .signature = "()V", .function = @ptrCast(&onBack) },
 };
 
 fn invoke(vm: Vm, comptime index: usize, comptime F: type) F {
@@ -994,6 +1003,17 @@ fn onEdit(
     if (length > 0) jni(env, 220, Region)(env, text, 0, length, field.incoming.items.ptr);
     field.apply(gpa, action) catch {};
     unhold(s);
+    poke();
+}
+
+fn onBack(_: Env, _: ?*anyopaque) callconv(.c) void {
+    for ([_]bool{ true, false }) |pressed| push(.{ .key = .{
+        .sym = input.keySymbol(key_back),
+        .code = key_back,
+        .down = pressed,
+        .repeated = false,
+        .meta = 0,
+    } });
     poke();
 }
 

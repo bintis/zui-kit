@@ -129,6 +129,7 @@ pub fn key(i: *Interact, arena: Allocator, k: window.Key) void {
         else => false,
     };
     if (handled or i.sink.key(i.sink.context, k)) return;
+    i.key_left = true;
     pageKey(i, k.sym);
 }
 
@@ -253,6 +254,22 @@ test "keys which no popup, field or focus takes go to the sink" {
     for (syms) |sym| key(&i, std.testing.allocator, stroke(sym, true));
     try std.testing.expectEqual(@as(u32, syms.len), probe.seen);
     try std.testing.expectEqual(@as(u32, down), probe.last);
+}
+
+test "a key that no part uses is left to the window and a used key is not" {
+    var probe: Probe = .{};
+    var i: Interact = undefined;
+    arm(&i, &probe);
+    key(&i, std.testing.allocator, stroke(escape, true));
+    try std.testing.expect(!i.key_left);
+    const Refuse = struct {
+        fn refuse(_: *anyopaque, _: window.Key) bool {
+            return false;
+        }
+    };
+    i.sink.key = Refuse.refuse;
+    key(&i, std.testing.allocator, stroke(escape, true));
+    try std.testing.expect(i.key_left);
 }
 
 test "a press, a release or a key down stamps its arrival and draws at once, other input waits" {

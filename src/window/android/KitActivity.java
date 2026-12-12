@@ -3,6 +3,7 @@
 package org.zui.kit;
 
 import android.app.NativeActivity;
+import android.os.Build;
 import android.os.Bundle;
 import android.view.View;
 import android.view.ViewGroup;
@@ -13,6 +14,7 @@ import android.view.inputmethod.ExtractedText;
 import android.view.inputmethod.ExtractedTextRequest;
 import android.view.inputmethod.InputConnection;
 import android.view.inputmethod.InputMethodManager;
+import android.window.OnBackInvokedDispatcher;
 
 public class KitActivity extends NativeActivity {
     String before = "";
@@ -31,11 +33,17 @@ public class KitActivity extends NativeActivity {
 
     native void pull();
 
+    native void back();
+
     native void keyboard(int bottom);
 
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        if (Build.VERSION.SDK_INT >= 33) {
+            int priority = OnBackInvokedDispatcher.PRIORITY_DEFAULT;
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(priority, this::back);
+        }
         manager = getSystemService(InputMethodManager.class);
         field = new Field(this);
         addContentView(field, new ViewGroup.LayoutParams(1, 1));

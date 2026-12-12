@@ -633,6 +633,11 @@ pub const Driver = struct {
                 const arena = d.event_arena.allocator();
                 d.interact.event(arena, scaled);
                 if (d.interact.close_asked) return d.host.close(d.host.context, .requested);
+                if (d.interact.key_left) {
+                    d.interact.key_left = false;
+                    const leaves = comptime @hasDecl(window.Window, "keyLeft");
+                    if (leaves) d.window.keyLeft(event.key.code);
+                }
                 const prev_due = d.tip_tracker.due_ms;
                 if (d.tip_tracker.noteInput(&d.overlay, d.interact, scaled, wallMs())) {
                     d.stale = true;
