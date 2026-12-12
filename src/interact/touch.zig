@@ -86,6 +86,11 @@ fn down(i: *Interact, arena: Allocator, id: u32, at: [2]f32, now_ns: u64) bool {
                 ptr.cancel(i);
                 s.mode = .spent;
             },
+            .pull => {
+                i.layout.sheet.close();
+                i.redraw();
+                s.mode = .spent;
+            },
             .caught => s.mode = .spent,
             .idle, .scroll, .spent => {},
         }
