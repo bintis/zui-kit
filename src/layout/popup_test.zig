@@ -220,7 +220,7 @@ test "a panel of a narrow button near the right edge ends at the right edge of t
     try std.testing.expectEqual(boxes[2].rect.x + boxes[2].rect.w, boxes[3].rect.x + 232);
 }
 
-const Placed = struct { panel: units.Rect, clip: units.Rect, view: units.Rect };
+const Placed = struct { panel: units.Rect, clip: units.Rect, view: units.Rect, last: units.Rect };
 
 fn sheetOf(screen: units.Rect, insets: [4]f32, keyboard: units.Rect, tall: f32) !Placed {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
@@ -234,23 +234,27 @@ fn sheetOf(screen: units.Rect, insets: [4]f32, keyboard: units.Rect, tall: f32) 
     const bar: types.Style = .{ .row = true, .width = screen.w, .height = 40 };
     const tool: types.Style = .{ .width = 36, .height = 36 };
     const pinned: types.Style = .{ .inset = .{ 0, 0, null, null } };
-    const body: types.Style = .{ .width = 288, .height = tall };
+    const body: types.Style = .{ .width = 288, .max_height = tall, .scroll_y = true };
+    const row: types.Style = .{ .full_width = true, .height = 1000 };
     var all = [_]types.Node{
         fixtures.node("bar", .container, &bar),
         fixtures.node("at", .container, &tool),
         fixtures.node("pop", fixtures.popup(true), &pinned),
         fixtures.node("body", .container, &body),
+        fixtures.node("row", .container, &row),
     };
-    const ups = [_]u32{ types.none, 0, 1, 2 };
+    const ups = [_]u32{ types.none, 0, 1, 2, 3 };
     for (&all, ups) |*n, up| {
-        n.end = 4;
+        n.end = 5;
         n.parent = up;
     }
     const task: layout.Arrange = .{ .scene = 1, .list = &all, .area = screen, .now_ns = 0 };
+    _ = l.arrange(arena.allocator(), task);
+    l.scrollTo(1, "body", .{ 0, 1000 }, 0);
     const boxes = l.arrange(arena.allocator(), task);
     try std.testing.expect(boxes[2].shown);
-    const view = l.frames(1)[boxes[3].frame].clip;
-    return .{ .panel = boxes[2].rect, .clip = boxes[2].clip, .view = view.? };
+    const view = l.frames(1)[boxes[3].frame].clip.?;
+    return .{ .panel = boxes[2].rect, .clip = boxes[2].clip, .view = view, .last = boxes[4].rect };
 }
 
 test "a root popup in sheet mode sits centred at the bottom of the space at every space size" {
@@ -284,4 +288,5 @@ test "a sheet taller than the space shows whole above the bottom inset and scrol
     try fixtures.expectRect(.{ .x = 8, .y = 832 - h, .w = 386, .h = h }, got.panel);
     try std.testing.expectEqual(got.panel, got.clip.overlap(got.panel));
     try fixtures.expectRect(.{ .x = 8, .y = 838 - h, .w = 386, .h = h - 12 }, got.view);
+    try std.testing.expectApproxEqAbs(got.view.y + got.view.h, got.last.y + got.last.h, 0.01);
 }

@@ -1087,8 +1087,11 @@ pub const Ctx = struct {
         if (sheet) w = c.sheetWide(outer, beside);
         const frames = c.arena.alloc(Rect, k.len) catch return;
         var extent: f32 = pads;
+        const cap = c.sheetPanel(i, outer, false, w, lim.h).h - pads;
+        const fit = if (sheet and !beside) @max(0, cap) else std.math.inf(f32);
         for (k, frames) |kid, *f| {
-            const ch = c.dims(kid, w - pads, lim.h - pads)[1];
+            const tall = c.dims(kid, w - pads, lim.h - pads)[1];
+            const ch = if (c.all[kid].style.scroll_y) @min(tall, fit) else tall;
             f.* = .{ .x = popup_pad, .y = extent - popup_pad, .w = w - pads, .h = ch };
             extent += ch;
             if (sheet) extent += c.folded(i, kid, w - pads - tokens.size.lead_room);
