@@ -1151,12 +1151,18 @@ pub const Ctx = struct {
             .own = own,
             .shown = true,
         };
+        const view = if (sheet and !docked) Rect{
+            .x = panel.x,
+            .y = panel.y + popup_pad,
+            .w = panel.w,
+            .h = @max(0, panel.h - pads),
+        } else panel;
         const inner: Pass = .{
-            .clip = if (docked) cut else panel,
+            .clip = if (docked) cut else view,
             .local = unbounded,
             .cull = reach(panel, e),
             .layer = top,
-            .frame = c.scrolled(i, own, panel, 0),
+            .frame = c.scrolled(i, own, view, 0),
         };
         c.placeKids(i, fl, .{ panel.x, panel.y }, scroll, extent - popup_pad, inner);
     }
