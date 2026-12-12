@@ -51,11 +51,11 @@ const Shaper = struct {
     runs: std.ArrayList(Run) = .empty,
 
     fn run(s: *Shaper, face_index: usize, level: u8, start: usize, end: usize) !void {
-        const face = &s.fonts.faces.items[face_index];
+        const font = s.fonts.fontAt(face_index);
         const scale: c_int = @intFromFloat(@round(s.style.size * 64));
-        c.hb_font_set_scale(face.hb, scale, scale);
+        c.hb_font_set_scale(font, scale, scale);
         var extents: c.hb_font_extents_t = undefined;
-        _ = c.hb_font_get_h_extents(face.hb, &extents);
+        _ = c.hb_font_get_h_extents(font, &extents);
         const run_index: u32 = @intCast(s.runs.items.len);
         try s.runs.append(s.arena, .{
             .face = @intCast(face_index),
@@ -102,7 +102,7 @@ const Shaper = struct {
             };
             feature_count += 1;
         }
-        _ = c.hb_shape_full(face.hb, s.buffer, &features, feature_count, null);
+        _ = c.hb_shape_full(font, s.buffer, &features, feature_count, null);
         var count: c_uint = 0;
         const infos = c.hb_buffer_get_glyph_infos(s.buffer, &count);
         const positions = c.hb_buffer_get_glyph_positions(s.buffer, &count);
@@ -170,13 +170,11 @@ fn ellipsisGlyph(
     scale: c_int,
     vertical: bool,
 ) !Glyph {
-    const same = !vertical and style.features.len == 0 and fonts.ellipsis_face == dots and
-        fonts.ellipsis_scale == scale and fonts.ellipsis_spacing == style.letter_spacing;
-    if (same) return .{
-        .id = fonts.ellipsis_id,
-        .x = 0,
-        .y = 0,
-        .advance = fonts.ellipsis_advance,
+    const plain = !vertical and style.features.len == 0;
+    if (plain) for (&fonts.dots) |*held| {
+        if (held.face != dots or held.scale != scale) continue;
+        if (held.spacing != style.letter_spacing) continue;
+        return .{ .id = held.id, .x = 0, .y = 0, .advance = held.advance };
     };
     var e: Shaper = .{
         .fonts = fonts,
@@ -193,12 +191,15 @@ fn ellipsisGlyph(
         .y = 0,
         .advance = if (ok) e.clusters.items[0].advance else 0,
     };
-    if (!vertical and style.features.len == 0) {
-        fonts.ellipsis_face = @intCast(dots);
-        fonts.ellipsis_scale = scale;
-        fonts.ellipsis_spacing = style.letter_spacing;
-        fonts.ellipsis_id = g.id;
-        fonts.ellipsis_advance = g.advance;
+    if (plain) {
+        fonts.dots[fonts.dots_at] = .{
+            .face = @intCast(dots),
+            .scale = scale,
+            .spacing = style.letter_spacing,
+            .id = g.id,
+            .advance = g.advance,
+        };
+        fonts.dots_at = (fonts.dots_at + 1) % fonts.dots.len;
     }
     return g;
 }
@@ -210,6 +211,7 @@ pub fn shape(
     text: []const u8,
     style: *const Style,
 ) !?Paragraph {
+    fonts.inked = true;
     const chain = fonts.chainStyled(
         style.families,
         style.weight,
@@ -227,6 +229,7 @@ pub fn shape(
         if (b >= 0x80) break false;
     } else true;
     var rtl = false;
+    var broken = style.wrap or (ascii and std.mem.indexOfAny(u8, text, "\r\n") != null);
     var s: Shaper = .{
         .fonts = fonts,
         .buffer = buf,
@@ -249,6 +252,7 @@ pub fn shape(
             const at = it.i;
             const scalar = it.nextCodepoint() orelse break;
             const emoji = scalar >= 0x1f300 and scalar < 0x1fb00;
+            broken = broken or (!ascii and unicode.line.breaks(scalar));
             const cov = fonts.covering(chain, scalar, emoji) orelse primary;
             const wanted = if (at > start and inherits(scalar)) face else cov;
             if (at > start and (wanted != face or levels[at] != level)) {
@@ -268,15 +272,16 @@ pub fn shape(
         descent = s.runs.items[0].descent;
     } else {
         var extents: c.hb_font_extents_t = undefined;
-        c.hb_font_set_scale(fonts.faces.items[primary].hb, scale, scale);
-        _ = c.hb_font_get_h_extents(fonts.faces.items[primary].hb, &extents);
+        const head = fonts.fontAt(primary);
+        c.hb_font_set_scale(head, scale, scale);
+        _ = c.hb_font_get_h_extents(head, &extents);
         ascent = @as(f32, @floatFromInt(extents.ascender)) / 64;
         descent = -@as(f32, @floatFromInt(extents.descender)) / 64;
     }
     const dots = fonts.covering(chain, 0x2026, false) orelse primary;
     const ellipsis = try ellipsisGlyph(fonts, buf, arena, style, dots, scale, vertical);
     const clusters = s.clusters.items;
-    if (style.wrap or !ascii or std.mem.indexOfAny(u8, text, "\r\n") != null) {
+    if (broken) {
         var from: usize = 0;
         var j: usize = 0;
         while (from < text.len) {
@@ -307,4 +312,101 @@ test "packTag matches HarfBuzz tag packing for tnum and liga" {
     try std.testing.expectEqual(c.hb_tag_from_string("tnum", 4), packTag("tnum".*));
     try std.testing.expectEqual(c.hb_tag_from_string("zero", 4), packTag("zero".*));
     try std.testing.expectEqual(c.hb_tag_from_string("liga", 4), packTag("liga".*));
+}
+
+test "shaping after a rest opens no FreeType face and reads at most half of the font pages" {
+    const builtin = @import("builtin");
+    if (builtin.os.tag != .linux or !builtin.abi.isGnu()) return error.SkipZigTest;
+    const linux = std.os.linux;
+    const hooks = @import("text.zig");
+    const units = @import("../units.zig");
+    const uffd = struct {
+        const user_mode_only: u32 = 1;
+        const api: u64 = 0xAA;
+        const ioctl_type: u8 = 0xAA;
+        const api_nr: u8 = 0x3F;
+        const register_nr: u8 = 0x00;
+        const wp_unpopulated: u64 = 1 << 13;
+        const wp_async: u64 = 1 << 15;
+        const mode_wp: u64 = 2;
+    };
+    const watch = struct {
+        var fd: i32 = -1;
+        var missed = false;
+        fn map(first: usize, end: usize) void {
+            const size = std.mem.alignForward(usize, end - first, std.heap.pageSize());
+            var range = [4]u64{ first, size, uffd.mode_wp, 0 };
+            const request = linux.IOCTL.IOWR(uffd.ioctl_type, uffd.register_nr, [4]u64);
+            const answer = linux.ioctl(fd, request, @intFromPtr(&range));
+            if (linux.errno(answer) != .SUCCESS) missed = true;
+        }
+        fn resident(data: []const u8) !usize {
+            const rc = linux.open("/proc/self/pagemap", .{ .CLOEXEC = true }, 0);
+            if (linux.errno(rc) != .SUCCESS) return error.SkipZigTest;
+            const pagemap: i32 = @intCast(rc);
+            defer _ = linux.close(pagemap);
+            const page = std.heap.pageSize();
+            const first = @intFromPtr(data.ptr) / page;
+            const total = std.math.divCeil(usize, data.len, page) catch unreachable;
+            var count: usize = 0;
+            var at: usize = 0;
+            var entries: [512]u64 = undefined;
+            while (at < total) : (at += entries.len) {
+                const part = entries[0..@min(entries.len, total - at)];
+                const size = part.len * @sizeOf(u64);
+                const offset: i64 = @intCast((first + at) * @sizeOf(u64));
+                const got = linux.pread(pagemap, @ptrCast(part.ptr), size, offset);
+                try std.testing.expectEqual(size, got);
+                for (part) |entry| count += @intCast(entry >> 63);
+            }
+            return count;
+        }
+    };
+    const flags = @as(u32, @bitCast(linux.O{ .CLOEXEC = true })) | uffd.user_mode_only;
+    const opened = linux.syscall1(.userfaultfd, flags);
+    if (linux.errno(opened) != .SUCCESS) return error.SkipZigTest;
+    watch.fd = @intCast(opened);
+    defer _ = linux.close(watch.fd);
+    var api = [3]u64{ uffd.api, uffd.wp_async | uffd.wp_unpopulated, 0 };
+    const greet = linux.IOCTL.IOWR(uffd.ioctl_type, uffd.api_nr, [3]u64);
+    const hello = linux.ioctl(watch.fd, greet, @intFromPtr(&api));
+    if (linux.errno(hello) != .SUCCESS) return error.SkipZigTest;
+    var f = try Fonts.init(std.testing.allocator);
+    defer f.deinit();
+    const buffer = c.hb_buffer_create() orelse return error.SkipZigTest;
+    defer c.hb_buffer_destroy(buffer);
+    var scratch: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer scratch.deinit();
+    const arena = scratch.allocator();
+    const style: Style = .{ .language = "zh-CN" };
+    const han = "\u{97f3}\u{4e50}\u{4e13}\u{8f91}";
+    _ = (try shape(&f, buffer, arena, " ", &style)) orelse return error.SkipZigTest;
+    const before = units.heapInUse();
+    const hook = hooks.on_file_map;
+    hooks.on_file_map = &watch.map;
+    const shaped = shape(&f, buffer, arena, han, &style);
+    hooks.on_file_map = hook;
+    const first = (try shaped) orelse return error.SkipZigTest;
+    const held = &f.faces.items[first.runs[0].face];
+    if (!held.fallback or !held.han or watch.missed) return error.SkipZigTest;
+    try std.testing.expect(held.outline == null or held.ft == null);
+    var reader: c.FT_Face = null;
+    const size: c.FT_Long = @intCast(held.data.len);
+    const made = c.FT_New_Memory_Face(f.library, held.data.ptr, size, held.index, &reader);
+    try std.testing.expectEqual(@as(c.FT_Error, 0), made);
+    const opening = try watch.resident(held.data);
+    _ = c.FT_Done_Face(reader);
+    for (0..2) |_| _ = f.closeIdle();
+    try std.testing.expect(held.ft == null);
+    const kept = units.heapInUse() - before;
+    f.release();
+    try std.testing.expectEqual(@as(usize, 0), try watch.resident(held.data));
+    const again = (try shape(&f, buffer, arena, han, &style)) orelse return error.SkipZigTest;
+    const resumed = try watch.resident(held.data);
+    errdefer std.debug.print("pages {d} to {d}, heap {d} B\n", .{ opening, resumed, kept });
+    try std.testing.expect(held.ft == null);
+    try std.testing.expectEqualSlices(Glyph, first.glyphs, again.glyphs);
+    try std.testing.expectEqualSlices(Run, first.runs, again.runs);
+    try std.testing.expect(resumed * 2 <= opening);
+    try std.testing.expect(kept <= 300_000);
 }

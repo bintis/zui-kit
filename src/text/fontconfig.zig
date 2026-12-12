@@ -19,22 +19,93 @@ pub fn add(directory: []const u8) void {
     log.warn("fontconfig did not add the fonts in {s}", .{directory});
 }
 
-pub const Cover = *c.FcCharSet;
-pub const Set = *c.FcFontSet;
+pub const Cover = []const Leaf;
+pub const Set = void;
+const Leaf = struct { base: c.FcChar32, bits: [8]c.FcChar32 };
+const Kept = struct { own: *c.FcPattern, entry: fonts.Entry };
+const heap = std.heap.c_allocator;
+
+const word_bits = @bitSizeOf(c.FcChar32);
+const leaf_words = @typeInfo(@FieldType(Leaf, "bits")).array.len;
+const leaf_scalars = leaf_words * word_bits;
+
+fn pageOrder(page: u32, leaf: Leaf) std.math.Order {
+    return std.math.order(page, leaf.base / leaf_scalars);
+}
 
 pub fn covers(cover: Cover, scalar: u21) bool {
-    return c.FcCharSetHasChar(cover, scalar) != c.FcFalse;
+    const page = scalar / leaf_scalars;
+    const at = std.sort.lowerBound(Leaf, cover, @as(u32, page), pageOrder);
+    if (at == cover.len or cover[at].base / leaf_scalars != page) return false;
+    const offset = scalar % leaf_scalars;
+    const word = cover[at].bits[offset / word_bits];
+    const bit: u5 = @intCast(scalar % word_bits);
+    return (word >> bit) & 1 != 0;
+}
+
+fn coverOf(charset: *c.FcCharSet) !Cover {
+    var leaves: std.ArrayList(Leaf) = .empty;
+    errdefer leaves.deinit(heap);
+    var next: c.FcChar32 = 0;
+    var leaf: Leaf = .{ .base = 0, .bits = @splat(0) };
+    leaf.base = c.FcCharSetFirstPage(charset, &leaf.bits, &next);
+    while (leaf.base != c.FC_CHARSET_DONE) {
+        try leaves.append(heap, leaf);
+        leaf.base = c.FcCharSetNextPage(charset, &leaf.bits, &next);
+    }
+    return leaves.toOwnedSlice(heap);
 }
 
 pub const System = struct {
+    kept: std.ArrayList(Kept) = .empty,
+
     pub fn init() error{Unavailable}!System {
         return .{};
     }
 
-    pub fn deinit(_: *System) void {}
+    pub fn deinit(s: *System) void {
+        for (s.kept.items) |held| {
+            heap.free(held.entry.cover);
+            c.FcPatternDestroy(held.own);
+        }
+        s.kept.deinit(heap);
+    }
 
-    pub fn drop(_: *System, _: Allocator, found: fonts.Found) void {
-        c.FcFontSetDestroy(found.set);
+    pub fn drop(_: *System, _: Allocator, _: fonts.Found) void {}
+
+    fn keep(s: *System, p: ?*c.FcPattern) Allocator.Error!?fonts.Entry {
+        var file: [*c]c.FcChar8 = null;
+        var index: c_int = 0;
+        var charset: ?*c.FcCharSet = null;
+        var color: c.FcBool = c.FcFalse;
+        if (c.FcPatternGetString(p, c.FC_FILE, 0, &file) != c.FcResultMatch) return null;
+        if (c.FcPatternGetCharSet(p, c.FC_CHARSET, 0, &charset) != c.FcResultMatch) return null;
+        _ = c.FcPatternGetInteger(p, c.FC_INDEX, 0, &index);
+        _ = c.FcPatternGetBool(p, c.FC_COLOR, 0, &color);
+        const path = std.mem.span(file);
+        for (s.kept.items) |held| {
+            const same = held.entry.index == index and std.mem.eql(u8, held.entry.path, path);
+            if (same) return held.entry;
+        }
+        const own = c.FcPatternCreate() orelse return null;
+        var copy: [*c]c.FcChar8 = null;
+        _ = c.FcPatternAddString(own, c.FC_FILE, file);
+        const named = c.FcPatternGetString(own, c.FC_FILE, 0, &copy) == c.FcResultMatch;
+        errdefer c.FcPatternDestroy(own);
+        if (!named) {
+            c.FcPatternDestroy(own);
+            return null;
+        }
+        const cover = try coverOf(charset.?);
+        errdefer heap.free(cover);
+        const entry: fonts.Entry = .{
+            .path = std.mem.span(copy),
+            .index = index,
+            .cover = cover,
+            .color = color != c.FcFalse,
+        };
+        try s.kept.append(heap, .{ .own = own, .entry = entry });
+        return entry;
     }
 
     pub fn fallback(_: *System, _: Allocator, _: *fonts.Found, _: u21) ?usize {
@@ -51,7 +122,7 @@ pub const System = struct {
     }
 
     pub fn chain(
-        _: *System,
+        s: *System,
         gpa: Allocator,
         families: []const []const u8,
         weight: u16,
@@ -73,26 +144,21 @@ pub const System = struct {
         c.FcDefaultSubstitute(pattern);
         var result: c.FcResult = undefined;
         const sorted = c.FcFontSort(null, pattern, c.FcTrue, null, &result) orelse return null;
-        var found: fonts.Found = .{ .set = sorted, .entries = .empty };
+        defer c.FcFontSetDestroy(sorted);
+        var found: fonts.Found = .{ .set = {}, .entries = .empty };
         for (sorted.*.fonts[0..@intCast(sorted.*.nfont)]) |p| {
-            var file: [*c]c.FcChar8 = null;
-            var index: c_int = 0;
-            var charset: ?*c.FcCharSet = null;
-            var color: c.FcBool = c.FcFalse;
-            if (c.FcPatternGetString(p, c.FC_FILE, 0, &file) != c.FcResultMatch) continue;
-            if (c.FcPatternGetCharSet(p, c.FC_CHARSET, 0, &charset) != c.FcResultMatch) continue;
-            _ = c.FcPatternGetInteger(p, c.FC_INDEX, 0, &index);
-            _ = c.FcPatternGetBool(p, c.FC_COLOR, 0, &color);
-            found.entries.append(gpa, .{
-                .path = std.mem.span(file),
-                .index = index,
-                .cover = charset.?,
-                .color = color != c.FcFalse,
-            }) catch break;
+            const kept = s.keep(p) catch |err| {
+                log.warn("the font chain stops early: {s}", .{@errorName(err)});
+                break;
+            };
+            const entry = kept orelse continue;
+            found.entries.append(gpa, entry) catch |err| {
+                log.warn("the font chain stops early: {s}", .{@errorName(err)});
+                break;
+            };
         }
         if (found.entries.items.len > 0) return found;
         found.entries.deinit(gpa);
-        c.FcFontSetDestroy(sorted);
         return null;
     }
 };

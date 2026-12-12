@@ -9,7 +9,14 @@ const shape = @import("shape.zig");
 const Allocator = std.mem.Allocator;
 
 pub const PGlyph = struct { face: u16, id: u32, x: f32, y: f32 };
-pub const PCluster = struct { start: u32, end: u32, x: f32, width: f32, rtl: bool };
+pub const PCluster = struct {
+    start: u32,
+    end: u32,
+    x: f32,
+    width: f32,
+    rtl: bool,
+    glyphs: u16 = 0,
+};
 pub const PLine = struct {
     start: u32,
     end: u32,
@@ -19,7 +26,9 @@ pub const PLine = struct {
     height: f32,
     cluster: u32,
     clusters: u32,
+    baseline: f32 = 0,
 };
+pub const Dots = struct { face: u16 = 0, id: u32 = 0, advance: f32 = 0 };
 
 pub const Layout = struct {
     glyphs: []PGlyph = &.{},
@@ -27,7 +36,10 @@ pub const Layout = struct {
     lines: []PLine = &.{},
     width: f32 = 0,
     height: f32 = 0,
-    used: bool = true,
+    seen: u16 = 0,
+    cut: bool = false,
+    early: bool = false,
+    dots: Dots = .{},
     slots: []@import("atlas.zig").Slot = &.{},
     stamp: u64 = 0,
 
@@ -52,6 +64,85 @@ const Piece = struct { run: usize, first: usize, last: usize, level: u8, ellipsi
 
 fn lineHeight(style: *const Style, r: Range) f32 {
     return if (style.line_height > 0) style.line_height else r.ascent + r.descent;
+}
+
+fn indent(style: *const Style, limit: f32, advance: f32) f32 {
+    if (!(limit > 0 and std.math.isFinite(limit))) return 0;
+    const factor: f32 = switch (style.alignment) {
+        .start => 0,
+        .center => 0.5,
+        .end => 1,
+    };
+    return @max(0, limit - advance) * factor;
+}
+
+pub fn clip(gpa: Allocator, l: *const Layout, style: *const Style, limit: f32) !?*Layout {
+    if (style.direction) |d| if (d == .right_to_left) return null;
+    for (l.clusters) |cluster| if (cluster.rtl) return null;
+    const room = limit + 0.0625;
+    const out = try gpa.create(Layout);
+    out.* = .{ .height = l.height, .dots = l.dots };
+    errdefer out.destroy(gpa);
+    var glyphs = try std.ArrayList(PGlyph).initCapacity(gpa, l.glyphs.len + l.lines.len);
+    errdefer glyphs.deinit(gpa);
+    var clusters = try std.ArrayList(PCluster).initCapacity(gpa, l.clusters.len);
+    errdefer clusters.deinit(gpa);
+    var lines = try std.ArrayList(PLine).initCapacity(gpa, l.lines.len);
+    errdefer lines.deinit(gpa);
+    var at: usize = 0;
+    for (l.lines) |line| {
+        const all = l.clusters[line.cluster..][0..line.clusters];
+        var kept = all.len;
+        var advance = line.width;
+        const omitted = advance > room;
+        if (omitted) {
+            while (kept > 0 and (advance + l.dots.advance > room or all[kept - 1].glyphs == 0)) {
+                kept -= 1;
+                advance -= all[kept].width;
+            }
+            advance += l.dots.advance;
+            out.cut = true;
+        }
+        const x = indent(style, limit, advance);
+        const first = clusters.items.len;
+        var pen = x;
+        for (all, 0..) |cluster, position| {
+            const held = l.glyphs[at..][0..cluster.glyphs];
+            at += held.len;
+            if (position >= kept) continue;
+            for (held) |g| glyphs.appendAssumeCapacity(.{
+                .face = g.face,
+                .id = g.id,
+                .x = if (pen == cluster.x) g.x else pen + (g.x - cluster.x),
+                .y = g.y,
+            });
+            clusters.appendAssumeCapacity(cluster);
+            clusters.items[clusters.items.len - 1].x = pen;
+            pen += cluster.width;
+        }
+        if (omitted) glyphs.appendAssumeCapacity(.{
+            .face = l.dots.face,
+            .id = l.dots.id,
+            .x = pen,
+            .y = line.baseline,
+        });
+        out.width = @max(out.width, advance);
+        lines.appendAssumeCapacity(.{
+            .start = line.start,
+            .end = if (kept > 0) all[kept - 1].end else line.start,
+            .x = x,
+            .top = line.top,
+            .width = advance,
+            .height = line.height,
+            .cluster = @intCast(first),
+            .clusters = @intCast(clusters.items.len - first),
+            .baseline = line.baseline,
+        });
+    }
+    out.glyphs = try glyphs.toOwnedSlice(gpa);
+    out.clusters = try clusters.toOwnedSlice(gpa);
+    out.lines = try lines.toOwnedSlice(gpa);
+    return out;
 }
 
 pub fn build(
@@ -140,13 +231,20 @@ pub fn build(
     }
     var longest: f32 = 0;
     var thickness: f32 = 0;
+    var cut = false;
     for (rs) |r| {
+        cut = cut or r.omitted;
         longest = @max(longest, r.advance);
         thickness += lineHeight(style, r);
     }
     const vertical = style.writing_mode != .horizontal;
     const layout = try gpa.create(Layout);
-    layout.* = .{};
+    const dots: Dots = .{
+        .face = p.ellipsis_face,
+        .id = p.ellipsis.id,
+        .advance = p.ellipsis.advance,
+    };
+    layout.* = .{ .cut = cut, .dots = dots };
     errdefer layout.destroy(gpa);
     layout.width = if (vertical) thickness else longest;
     layout.height = if (vertical) longest else thickness;
@@ -245,15 +343,7 @@ pub fn build(
                 from = to + 1;
             }
         }
-        const factor: f32 = switch (style.alignment) {
-            .start => 0,
-            .center => 0.5,
-            .end => 1,
-        };
-        const x: f32 = if (limit > 0 and std.math.isFinite(limit))
-            @max(0, limit - r.advance) * factor
-        else
-            0;
+        const x = indent(style, limit, r.advance);
         const baseline = before + (height - natural) / 2 + r.ascent;
         var pen = x;
         for (pieces.items) |piece| {
@@ -286,6 +376,7 @@ pub fn build(
                     .x = pen,
                     .width = cluster.advance,
                     .rtl = rtl,
+                    .glyphs = if (cluster.space) 0 else @intCast(cluster.count),
                 });
                 pen += cluster.advance;
             }
@@ -299,6 +390,7 @@ pub fn build(
             .height = height,
             .cluster = @intCast(first_cluster),
             .clusters = @intCast(clusters.items.len - first_cluster),
+            .baseline = baseline,
         });
         before += height;
     }

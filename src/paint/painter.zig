@@ -11,7 +11,9 @@ const icons = @import("../icons.zig");
 const text_mod = @import("../text/text.zig");
 const window = @import("../window/window.zig");
 const paint = @import("paint.zig");
+const fixtures = @import("../fixtures.zig");
 const pictures = @import("pictures");
+const Stage = if (features.active.glass) @import("../glass/stage.zig").Stage else struct {};
 
 const Allocator = std.mem.Allocator;
 const Rect = units.Rect;
@@ -25,6 +27,7 @@ const kappa = 0.5522847498;
 const depth_limit = 64;
 const layer_limit = 8;
 const icon_ops = 256;
+const keep_bytes = 192 << 10;
 
 const Push = struct { tag: zui.Tag = 0, group: zui.Group };
 const Op = union(enum) { item: struct { tag: zui.Tag, value: zui.Item }, push: Push, pop };
@@ -35,6 +38,7 @@ const Level = struct {
     scale: @Vector(2, f32) = .{ 1, 1 },
     offset: @Vector(2, f32) = .{ 0, 0 },
     view: [4]f32 = .{ -1e9, -1e9, 1e9, 1e9 },
+    home: u32 = 0,
 };
 const Waiting = struct { key: []u8, sent: bool = false };
 
@@ -54,10 +58,12 @@ pub const Painter = struct {
     zoom: f32 = 1,
     area: Rect = .{},
     shown: zui.Frame = .{ .drawn = false, .more = false, .instances = 0, .draws = 0 },
+    due_ns: u64 = std.math.maxInt(u64),
     levels: [depth_limit]Level = @splat(.{}),
     lost: u32 = 0,
     dirty: bool = false,
     backdrop: f32 = 1,
+    cleared: zui.Color = @splat(-1),
     blur_scale: f32 = 1,
     trace: bool,
     top: usize = 0,
@@ -67,6 +73,9 @@ pub const Painter = struct {
     tones: [layer_limit][2]f32 = @splat(.{ 1, 1 }),
     depth: usize = 0,
     waiting: std.ArrayList(Waiting) = .empty,
+    held: zui.Memory = .{},
+    parked: u64 = 0,
+    stage: Stage = .{},
 
     pub fn open(gpa: Allocator, trace: bool, win: *window.Window) paint.Error!*Painter {
         const surface = win.surface();
@@ -74,9 +83,10 @@ pub const Painter = struct {
         const size = win.size();
         const canvas = try zui.Canvas.open(gpa, target, extent(size, 1));
         errdefer canvas.close();
+        canvas.atlas.textures.limits = paint.picture_limits;
         const p = try gpa.create(Painter);
         const sc = canvas.scene(0);
-        const arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
+        const arena: std.heap.ArenaAllocator = .init(units.pages);
         p.* = .{ .gpa = gpa, .trace = trace, .canvas = canvas, .scene = sc, .arena = arena };
         p.resize(size);
         return p;
@@ -85,27 +95,31 @@ pub const Painter = struct {
     pub fn close(p: *Painter) void {
         for (p.waiting.items) |entry| p.gpa.free(entry.key);
         p.waiting.deinit(p.gpa);
+        if (comptime features.active.glass) p.stage.deinit(p.gpa);
         p.arena.deinit();
         p.canvas.close();
         p.gpa.destroy(p);
     }
 
     pub fn resize(p: *Painter, size: window.Size) void {
+        const scale = p.scale;
+        const area = p.area;
         p.scale = size.scale * p.zoom;
         p.canvas.resize(extent(size, p.zoom));
         const whole: @Vector(2, f32) = .{ @floatFromInt(size.width), @floatFromInt(size.height) };
         const room = whole / @as(@Vector(2, f32), @splat(p.zoom));
         p.area = .{ .w = room[0], .h = room[1] };
-        p.canvas.damage(p.area);
+        if (scale != p.scale or !std.meta.eql(area, p.area)) p.canvas.damage(p.area);
     }
 
     pub fn begin(p: *Painter, damage: []const Rect) bool {
-        _ = p.arena.reset(.{ .retain_with_limit = 256 * 1024 });
+        _ = p.arena.reset(.retain_capacity);
         p.top = 0;
         p.depth = 0;
         p.levels[0] = .{};
         p.lost = 0;
         p.dirty = false;
+        p.due_ns = std.math.maxInt(u64);
         for (damage) |rect| {
             p.dirty = p.dirty or (rect.w > 0 and rect.h > 0);
             p.canvas.damage(rect);
@@ -133,7 +147,12 @@ pub const Painter = struct {
 
     fn flip(p: *Painter) void {
         var ground = p.theme.background;
-        ground[3] *= p.backdrop;
+        const tint = if (p.theme.veil[3] < 1) p.theme.veil[3] else 0;
+        ground[3] *= p.backdrop * (1 - tint) / (1 - tint * p.backdrop);
+        if (!std.meta.eql(p.cleared, ground)) p.canvas.damage(p.area);
+        p.cleared = ground;
+        const was = units.meter.enter(.submit);
+        defer _ = units.meter.enter(was);
         p.shown = p.canvas.frame(units.clock(.MONOTONIC), ground);
         if (p.trace and p.shown.drawn) p.tracePresent();
     }
@@ -173,6 +192,7 @@ pub const Painter = struct {
         p.settle();
         p.save();
         const level = &p.levels[p.top];
+        if (level.home == 0) level.home = tag;
         if (clip_rect) |rect| {
             p.put(.{ .push = .{ .group = .{ .clip = .{ .rect = rect, .radius = clip_round } } } });
         }
@@ -279,7 +299,12 @@ pub const Painter = struct {
         if (p.top + 1 >= p.levels.len) return;
         const from = p.levels[p.top];
         p.top += 1;
-        p.levels[p.top] = .{ .scale = from.scale, .offset = from.offset, .view = from.view };
+        p.levels[p.top] = .{
+            .scale = from.scale,
+            .offset = from.offset,
+            .view = from.view,
+            .home = from.home,
+        };
     }
 
     pub fn restore(p: *Painter) void {
@@ -331,6 +356,14 @@ pub const Painter = struct {
     }
 
     pub fn layerEnd(p: *Painter, fade: [4]f32, blur: f32, backdrop_blur: f32) void {
+        p.layerClose(fade, blur, backdrop_blur, false);
+    }
+
+    pub fn leafEnd(p: *Painter, fade: [4]f32) void {
+        p.layerClose(fade, 0, 0, true);
+    }
+
+    fn layerClose(p: *Painter, fade: [4]f32, blur: f32, backdrop_blur: f32, leaf: bool) void {
         if (p.lost > 0) {
             p.lost -= 1;
             return;
@@ -343,9 +376,11 @@ pub const Painter = struct {
         const tone = p.tones[p.depth];
         const has_fade = @reduce(.Max, @as(@Vector(4, f32), fade)) > 0;
         const layered = blur > 0 or has_fade or backdrop_blur > 0;
+        const alone = if (leaf) onlyPicture(recorded, edge.rect) else null;
+        if (alone) |one| one.fade = fade;
         const layer: zui.Group = .{
             .clip = edge,
-            .fade = if (has_fade) fade else null,
+            .fade = if (has_fade and alone == null) fade else null,
             .blur = blur,
             .backdrop_blur = backdrop_blur,
             .tone = tone,
@@ -683,6 +718,8 @@ pub const Painter = struct {
     }
 
     pub fn pictureAdopt(p: *Painter, key: []const u8, image: pictures.Image) Allocator.Error!void {
+        const was = units.meter.enter(.picture);
+        defer _ = units.meter.enter(was);
         defer image.release();
         return p.canvas.atlas.picture(key, .{
             .format = .rgba8,
@@ -699,6 +736,8 @@ pub const Painter = struct {
         opts: zui.SurfaceOptions,
     ) Allocator.Error!void {
         if (comptime !features.active.surfaces) return p.pictureAdopt(key, image);
+        const was = units.meter.enter(.picture);
+        defer _ = units.meter.enter(was);
         defer image.release();
         return p.canvas.pictureFullRes(key, .{
             .format = .rgba8,
@@ -714,16 +753,24 @@ pub const Painter = struct {
 
     pub fn picture(
         p: *Painter,
-        key: []const u8,
+        keys: []const u8,
         dest: Rect,
         fit: paint.Fit,
         radii: Radii,
         alpha: f32,
         flip_y: bool,
     ) bool {
+        var rest = std.mem.splitScalar(u8, keys, 0);
+        var key = rest.first();
         if (dest.w <= 0 or dest.h <= 0) return p.canvas.atlas.pictureSize(key) != null;
-        const ready = p.canvas.pictureUse(key) != null;
-        if (!ready and p.canvas.atlas.pictureSize(key) != null) p.late(key);
+        const was = units.meter.enter(.picture);
+        const ready = while (true) {
+            if (p.canvas.pictureUse(key) != null) break true;
+            if (p.canvas.atlas.pictureSize(key) != null) p.late(key);
+            key = rest.next() orelse break false;
+        };
+        if (ready) p.canvas.atlas.textures.keep(key, p.levels[p.top].home);
+        _ = units.meter.enter(was);
         if (p.trace) p.tracePicture(key, dest, ready);
         const arena = p.arena.allocator();
         var owned = key;
@@ -760,6 +807,8 @@ pub const Painter = struct {
         const level = p.levels[p.top];
         const shown = seen(level, dest);
         if (shown[2] <= shown[0] or shown[3] <= shown[1]) return;
+        const was = units.meter.enter(.trace);
+        defer _ = units.meter.enter(was);
         const unit = p.scale;
         const full = level.scale[0] * dest.w * level.scale[1] * dest.h * unit * unit;
         const size = .{ (shown[2] - shown[0]) * unit, (shown[3] - shown[1]) * unit, full };
@@ -770,6 +819,8 @@ pub const Painter = struct {
     }
 
     fn tracePresent(p: *const Painter) void {
+        const was = units.meter.enter(.trace);
+        defer _ = units.meter.enter(was);
         std.debug.print("present\t{d}", .{units.clock(.MONOTONIC)});
         for (p.shown.rects) |rect| {
             std.debug.print("\t{d},{d},{d},{d}", .{ rect.x, rect.y, rect.w, rect.h });
@@ -779,6 +830,54 @@ pub const Painter = struct {
 
     pub fn pictureTrim(p: *Painter, limit_bytes: u64) void {
         p.canvas.pictureTrim(limit_bytes);
+    }
+
+    pub fn writeMemory(p: *Painter, w: *std.Io.Writer, due: bool) std.Io.Writer.Error!bool {
+        const c = p.canvas;
+        const now = c.memory();
+        const mib: u64 = 1 << 20;
+        var parked: u64 = 0;
+        for (c.atlas.parked.items) |item| parked += item.image.footprint;
+        var moved = due or @max(parked, p.parked) - @min(parked, p.parked) >= mib;
+        inline for (@typeInfo(zui.Memory).@"struct".field_names) |name| {
+            const a: u64 = @field(now, name);
+            const b: u64 = @field(p.held, name);
+            moved = moved or @max(a, b) - @min(a, b) >= mib;
+        }
+        if (!moved) return false;
+        p.held = now;
+        p.parked = parked;
+        try w.print("memory\t{d}", .{units.clock(.MONOTONIC)});
+        try units.writeFields(w, now);
+        var retired: usize = 0;
+        for (&c.target.slots) |*slot| retired += slot.retired.items.len;
+        const tally = .{ parked, retired, c.layers.items.len };
+        try w.print("\tparked={d}\tretired={d}\tlayer_count={d}", tally);
+        for (&c.stores, 0..) |*store, at| {
+            try w.print("\tstore{d}={d}", .{ at, store.buffer.footprint });
+        }
+        for (&c.target.slots, 0..) |*slot, at| {
+            try w.print("\tstaging{d}={d}", .{ at, slot.staging.footprint });
+        }
+        for (c.largest(), 0..) |layer, at| {
+            try w.print("\tlayer{d}={x}", .{ at, layer.tag });
+            for (layer.box) |side| try w.print(",{d}", .{side});
+            const size = .{ layer.image.width, layer.image.height, layer.held() };
+            try w.print(",{d},{d},{d}", size);
+        }
+        return true;
+    }
+
+    pub fn fitScene(p: *Painter) Allocator.Error!void {
+        const s = p.scene;
+        inline for (@typeInfo(@TypeOf(s.now)).@"struct".field_names) |name| {
+            if (comptime std.mem.eql(u8, name, "gradients")) continue;
+            const now = &@field(s.now, name);
+            const before = &@field(s.before, name);
+            const room = @max(2 * now.items.len, keep_bytes / @sizeOf(@TypeOf(now.items[0])));
+            try fitList(s.gpa, before, room, false);
+            try fitList(s.gpa, now, room, true);
+        }
     }
 
     pub fn maskCreate(p: *Painter, width: u32, height: u32, colored: bool) ?u32 {
@@ -884,6 +983,140 @@ fn rounded(gpa: Allocator, list: *std.ArrayList(Command), n: [6]f32) !void {
         .{ .cubic = .{ .{ x + k, y }, .{ x, y + k }, .{ x, y + r } } },
         .close,
     });
+}
+
+fn onlyPicture(ops: []Op, rect: Rect) ?*@FieldType(zui.Item, "picture") {
+    var found: ?*@FieldType(zui.Item, "picture") = null;
+    for (ops) |*op| switch (op.*) {
+        .item => |*one| {
+            if (found != null or one.value != .picture) return null;
+            found = &one.value.picture;
+        },
+        .push => |one| {
+            const g = one.group;
+            if (g.glass != null or g.progressive_blur != null or g.theme_wave != null) return null;
+        },
+        .pop => {},
+    };
+    const sole = found orelse return null;
+    return if (sole.fit != .contain and std.meta.eql(sole.rect, rect)) sole else null;
+}
+
+fn fitList(gpa: Allocator, list: anytype, room: usize, live: bool) Allocator.Error!void {
+    if (list.capacity <= @TypeOf(list.*).growCapacity(room)) return;
+    var next = try @TypeOf(list.*).initCapacity(gpa, room);
+    if (live) for (list.items) |item| next.appendAssumeCapacity(item);
+    list.deinit(gpa);
+    list.* = next;
+}
+
+test "a resize event damages the window only when the size, the scale or the zoom changed" {
+    var heap: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer heap.deinit();
+    const a = heap.allocator();
+    const canvas = try fixtures.canvas(a, .{ .width = 400, .height = 100, .scale = 1 });
+    const target = canvas.target;
+    var painter: Painter = .{
+        .gpa = std.testing.allocator,
+        .canvas = canvas,
+        .scene = undefined,
+        .arena = .init(std.testing.allocator),
+        .trace = false,
+    };
+    for ([_]f32{ 1, 1, 2, 2 }, [_]usize{ 1, 0, 1, 0 }) |zoom, count| {
+        target.damaged = 0;
+        painter.zoom = zoom;
+        painter.resize(.{ .width = 400, .height = 100, .scale = 1 });
+        try std.testing.expectEqual(count, target.damaged);
+        try std.testing.expect(!target.whole);
+    }
+}
+
+test "a picture belongs to the outermost group that draws it" {
+    const gpa = std.testing.allocator;
+    var heap: std.heap.ArenaAllocator = .init(gpa);
+    defer heap.deinit();
+    const canvas = try fixtures.canvas(heap.allocator(), .{ .width = 1, .height = 1, .scale = 1 });
+    const atlas = canvas.atlas;
+    var painter: Painter = .{
+        .gpa = gpa,
+        .canvas = canvas,
+        .scene = undefined,
+        .arena = .init(gpa),
+        .trace = false,
+        .depth = 1,
+    };
+    defer painter.arena.deinit();
+    const pixel = [_]u8{ 9, 9, 9, 255 };
+    for ([_][]const u8{ "page", "shell" }) |key| {
+        const one: zui.Pixels = .{ .format = .rgba8, .width = 1, .height = 1, .bytes = &pixel };
+        try atlas.textures.store(key, one, false);
+        atlas.textures.pictures.getPtr(key).?.ready = true;
+    }
+    const rect: Rect = .{ .w = 10, .h = 10 };
+    painter.group(7, null, 0, identity, null);
+    painter.group(8, null, 0, identity, null);
+    try std.testing.expect(painter.picture("page", rect, .cover, square, 1, false));
+    painter.restore();
+    painter.restore();
+    try std.testing.expect(painter.picture("shell", rect, .cover, square, 1, false));
+    try std.testing.expectEqual(7, atlas.textures.pictures.get("page").?.home);
+    try std.testing.expectEqual(0, atlas.textures.pictures.get("shell").?.home);
+}
+
+test "a rest after one build of a small page frees the blocks of a larger page" {
+    const Textures = @typeInfo(@FieldType(zui.Scene, "textures")).pointer.child;
+    var textures = try Textures.init(std.testing.allocator);
+    defer textures.deinit();
+    var counted: std.testing.FailingAllocator = .init(std.testing.allocator, .{});
+    var scene: zui.Scene = .init(counted.allocator(), &textures, 0);
+    defer scene.deinit();
+    var plain: zui.Scene = .init(std.testing.allocator, &textures, 1);
+    defer plain.deinit();
+    var painter: Painter = .{
+        .gpa = std.testing.allocator,
+        .canvas = undefined,
+        .scene = &scene,
+        .arena = .init(std.testing.allocator),
+        .trace = false,
+    };
+    const pages = [_]u32{ 6000, 6000, 100, 100, 6000, 100, 100, 3000, 1500, 3000, 1500, 3000 };
+    const builds = [_]u32{ 2, 2, 1, 1000, 1, 1, 2, 2, 1, 1, 3, 3 };
+    const calls = [_]?usize{ null, 0, 4, 0, null, 2, 0, null, 0, 0, 0, 0 };
+    for (0..24) |step| {
+        const at = if (step < 8) step else 8 + step % 4;
+        const before = counted.allocations + counted.resize_index;
+        const freed = counted.deallocations;
+        const same = scene.now.items.items.len == pages[at];
+        for ([_]*zui.Scene{ &scene, &plain }) |s| s.damage.clearRetainingCapacity();
+        for (0..builds[at]) |_| {
+            for ([_]*zui.Scene{ &scene, &plain }) |s| {
+                s.begin();
+                for (0..pages[at]) |row| {
+                    const rect: Rect = .{ .x = @floatFromInt(row * 20), .w = 10, .h = 10 };
+                    s.push(0, .{});
+                    s.item(0, .{ .box = .{ .rect = rect, .fill = .{ .color = @splat(1) } } });
+                    s.pop();
+                }
+                s.end();
+            }
+            try painter.fitScene();
+        }
+        const made = counted.allocations + counted.resize_index - before;
+        const frees = counted.deallocations - freed;
+        if (calls[at]) |n| try std.testing.expectEqual([2]usize{ n, n }, [2]usize{ made, frees });
+        try std.testing.expect(made > 0 or calls[at] != null);
+        const left = counted.allocated_bytes - counted.freed_bytes;
+        try std.testing.expect((calls[at] orelse 0) == 0 or left < 8 * keep_bytes);
+        const quiet = !same or scene.damage.items.len == 0;
+        try std.testing.expect(quiet and !scene.failed and !scene.whole);
+        try std.testing.expectEqualDeep(plain.damage.items, scene.damage.items);
+        inline for (.{ "items", "nodes", "instances", "chunks" }) |name| {
+            const want = @field(plain.now, name);
+            const got = @field(scene.now, name);
+            try std.testing.expectEqualDeep(want.items, got.items);
+        }
+    }
 }
 
 test "painter glass respects reduce_transparency, progressiveBlur, themeWave, and layeredSymbol" {

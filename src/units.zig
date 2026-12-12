@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Bintis@Xiryn
 // SPDX-License-Identifier: MIT
 const std = @import("std");
+const builtin = @import("builtin");
+const linux = std.os.linux;
 pub const Rect = @import("zui").Rect;
 pub const Color = [4]f32;
 pub const Hashed = struct {
@@ -24,8 +26,8 @@ pub const FramePacer = struct {
         const elapsed = now_ns -% p.at_ns;
         const gap_left_ns = p.gap_ns -| elapsed;
         const late_ns = elapsed -| p.gap_ns;
-        if (!urgent and gap_left_ns > 0) return gap_left_ns;
-        p.at_ns = @max(now_ns -| @min(late_ns, p.gap_ns), input_ns);
+        if (!urgent and gap_left_ns > std.time.ns_per_ms / 2) return gap_left_ns;
+        p.at_ns = @max(now_ns -| @min(late_ns, p.gap_ns), @min(input_ns, now_ns));
         return null;
     }
 };
@@ -34,7 +36,7 @@ const k32 = struct {
     extern "kernel32" fn GetThreadTimes(?*anyopaque, *u64, *u64, *u64, *u64) callconv(.winapi) i32;
 };
 pub fn clock(comptime id: enum { MONOTONIC, THREAD_CPUTIME_ID }) u64 {
-    if (@import("builtin").os.tag == .windows) {
+    if (builtin.os.tag == .windows) {
         if (id == .MONOTONIC) return @import("loop").monotonicNs();
         var times: [4]u64 = @splat(0);
         _ = k32.GetThreadTimes(k32.GetCurrentThread(), &times[0], &times[1], &times[2], &times[3]);
@@ -43,6 +45,261 @@ pub fn clock(comptime id: enum { MONOTONIC, THREAD_CPUTIME_ID }) u64 {
     var stamp: std.c.timespec = undefined;
     _ = std.c.clock_gettime(@field(std.c.clockid_t, @tagName(id)), &stamp);
     return @as(u64, @intCast(stamp.sec)) * 1_000_000_000 + @as(u64, @intCast(stamp.nsec));
+}
+pub const Phase = enum { event, compose, layout, shape, glyph, paint, picture, submit, trace };
+pub const Meter = MeterOf(Phase);
+pub fn MeterOf(comptime Part: type) type {
+    return struct {
+        on: bool = false,
+        walled: bool = false,
+        phase: Part = .event,
+        at_ns: u64 = 0,
+        wall_at_ns: u64 = 0,
+        spent: Spent = .initFill(0),
+        wall: Spent = .initFill(0),
+
+        pub const Spent = std.EnumArray(Part, u64);
+
+        pub inline fn enter(m: *@This(), phase: Part) Part {
+            if (!m.on) return .event;
+            const wall_ns = if (m.walled) clock(.MONOTONIC) else 0;
+            return m.step(phase, clock(.THREAD_CPUTIME_ID), wall_ns);
+        }
+
+        pub fn step(m: *@This(), phase: Part, now_ns: u64, wall_ns: u64) Part {
+            const was = m.phase;
+            m.spent.getPtr(was).* += now_ns -| m.at_ns;
+            m.wall.getPtr(was).* += wall_ns -| m.wall_at_ns;
+            m.at_ns = now_ns;
+            m.wall_at_ns = wall_ns;
+            m.phase = phase;
+            return was;
+        }
+    };
+}
+pub threadlocal var meter: Meter = .{};
+pub const Work = struct {
+    shapes: u64 = 0,
+    new_glyphs: u64 = 0,
+    face_opens: u64 = 0,
+    new_chains: u64 = 0,
+    served: u64 = 0,
+    served_ns: u64 = 0,
+    taken: u64 = 0,
+    own: u64 = 0,
+    own_ns: u64 = 0,
+    miss_new: u64 = 0,
+    miss_limit: u64 = 0,
+    chain_key: u64 = 0,
+    minflt: u64 = 0,
+};
+pub threadlocal var work: Work = .{};
+pub inline fn note(comptime name: []const u8) void {
+    if (meter.on) @field(work, name) += 1;
+}
+pub fn takeWork() Work {
+    const seen = faults(.thread);
+    var done = work;
+    done.minflt = seen -| work.minflt;
+    work = .{ .minflt = seen };
+    return done;
+}
+pub const Notes = struct {
+    names: [4][]const u8 = @splat(""),
+    bytes: [4]std.atomic.Value(u64) = @splat(.init(0)),
+};
+pub var notes: [2]std.atomic.Value(?*const Notes) = @splat(.init(null));
+const Blocks = extern struct {
+    counts: [4]usize,
+    hblkhd: usize,
+    fast: [2]usize,
+    uordblks: usize,
+    fordblks: usize,
+    keepcost: usize,
+};
+extern "c" fn mallinfo2() Blocks;
+const has_mallinfo = builtin.os.tag == .linux and builtin.abi.isGnu() and
+    std.c.versionCheck(.{ .major = 2, .minor = 33, .patch = 0 });
+pub fn heapInUse() i64 {
+    const was = meter.enter(.trace);
+    defer _ = meter.enter(was);
+    const blocks: Blocks = if (has_mallinfo) mallinfo2() else std.mem.zeroes(Blocks);
+    return @intCast(blocks.uordblks + blocks.hblkhd);
+}
+pub const Heap = struct {
+    minflt: u64 = 0,
+    anon: u64 = 0,
+    uordblks: u64 = 0,
+    fordblks: u64 = 0,
+    hblkhd: u64 = 0,
+
+    pub fn read(minflt: u64) Heap {
+        var heap: Heap = .{ .minflt = minflt };
+        if (has_mallinfo) {
+            const blocks = mallinfo2();
+            heap.uordblks = blocks.uordblks;
+            heap.fordblks = blocks.fordblks;
+            heap.hblkhd = blocks.hblkhd;
+        }
+        if (builtin.os.tag != .linux) return heap;
+        const opened = linux.open("/proc/self/statm", .{ .ACCMODE = .RDONLY, .CLOEXEC = true }, 0);
+        if (linux.errno(opened) != .SUCCESS) return heap;
+        const fd: i32 = @intCast(opened);
+        defer _ = linux.close(fd);
+        var text: [128]u8 = undefined;
+        const got = linux.read(fd, &text, text.len);
+        if (linux.errno(got) != .SUCCESS) return heap;
+        var words = std.mem.tokenizeScalar(u8, text[0..got], ' ');
+        _ = words.next();
+        const resident = std.fmt.parseInt(u64, words.next() orelse "", 10) catch return heap;
+        const shared = std.fmt.parseInt(u64, words.next() orelse "", 10) catch return heap;
+        heap.anon = (resident -| shared) * std.heap.pageSize();
+        return heap;
+    }
+};
+pub fn faults(scope: enum { process, thread }) u64 {
+    if (builtin.os.tag != .linux) return 0;
+    var usage: linux.rusage = undefined;
+    const who: i32 = if (scope == .process) linux.rusage.SELF else linux.rusage.THREAD;
+    const rc = linux.getrusage(who, &usage);
+    return if (linux.errno(rc) == .SUCCESS) @intCast(usage.minflt) else 0;
+}
+pub const pages: std.mem.Allocator = if (builtin.os.tag == .linux and @sizeOf(usize) == 8)
+    .{ .ptr = undefined, .vtable = &Reserve.vtable }
+else
+    std.heap.page_allocator;
+const Reserve = struct {
+    const span = 64 << 20;
+    const vtable: std.mem.Allocator.VTable = .{
+        .alloc = alloc,
+        .resize = resize,
+        .remap = remap,
+        .free = free,
+    };
+    fn spanOf(len: usize) usize {
+        return std.mem.alignForward(usize, @max(len, 1), span);
+    }
+    fn alloc(_: *anyopaque, n: usize, alignment: std.mem.Alignment, _: usize) ?[*]u8 {
+        if (alignment.toByteUnits() > std.heap.pageSize()) return null;
+        const flags: linux.MAP = .{ .TYPE = .PRIVATE, .ANONYMOUS = true, .NORESERVE = true };
+        const rw: linux.PROT = .{ .READ = true, .WRITE = true };
+        const got = std.posix.mmap(null, spanOf(n), rw, flags, -1, 0) catch return null;
+        _ = linux.madvise(got.ptr, got.len, linux.MADV.NOHUGEPAGE);
+        return got.ptr;
+    }
+    fn resize(_: *anyopaque, memory: []u8, _: std.mem.Alignment, len: usize, _: usize) bool {
+        if (spanOf(len) != spanOf(memory.len)) return false;
+        const keep = std.mem.alignForward(usize, len, std.heap.pageSize());
+        const used = std.mem.alignForward(usize, memory.len, std.heap.pageSize());
+        if (used > keep) _ = linux.madvise(memory.ptr + keep, used - keep, linux.MADV.DONTNEED);
+        return true;
+    }
+    fn remap(c: *anyopaque, memory: []u8, a: std.mem.Alignment, len: usize, r: usize) ?[*]u8 {
+        return if (resize(c, memory, a, len, r)) memory.ptr else null;
+    }
+    fn free(_: *anyopaque, memory: []u8, _: std.mem.Alignment, _: usize) void {
+        std.posix.munmap(@alignCast(memory.ptr[0..spanOf(memory.len)]));
+    }
+};
+pub fn bytesOf(held: anytype) usize {
+    const T = @TypeOf(held.*);
+    if (T == std.heap.ArenaAllocator) return held.queryCapacity();
+    if (@hasField(T, "items") and @hasField(T, "capacity")) {
+        return held.capacity *| @sizeOf(@typeInfo(@FieldType(T, "items")).pointer.child);
+    }
+    if (@hasField(T, "metadata") and @hasDecl(T, "KV")) {
+        return @as(usize, held.capacity()) * 5 / 4 * (@sizeOf(T.KV) + 1);
+    }
+    var sum: usize = 0;
+    inline for (@typeInfo(T).@"struct".field_names) |name| {
+        switch (@typeInfo(@FieldType(T, name))) {
+            .@"struct" => sum +|= bytesOf(&@field(held, name)),
+            .optional => |part| if (@typeInfo(part.child) == .@"struct") {
+                if (@field(held, name)) |*some| sum +|= bytesOf(some);
+            },
+            else => {},
+        }
+    }
+    return sum;
+}
+pub fn writeFields(w: *std.Io.Writer, values: anytype) std.Io.Writer.Error!void {
+    inline for (@typeInfo(@TypeOf(values)).@"struct".field_names) |name| {
+        try w.print("\t" ++ name ++ "={d}", .{@field(values, name)});
+    }
+}
+
+test "bytesOf adds the lists, the maps and the arenas of a struct and of its optional parts" {
+    const gpa = std.testing.allocator;
+    var owner: struct {
+        list: std.ArrayList(u32) = .empty,
+        map: std.AutoHashMapUnmanaged(u64, u64) = .empty,
+        part: ?struct { arena: std.heap.ArenaAllocator } = null,
+        borrowed: []const u8 = "not counted",
+    } = .{};
+    defer owner.list.deinit(gpa);
+    defer owner.map.deinit(gpa);
+    try std.testing.expectEqual(@as(usize, 0), bytesOf(&owner));
+    try owner.list.ensureTotalCapacityPrecise(gpa, 6);
+    try std.testing.expectEqual(@as(usize, 24), bytesOf(&owner));
+    owner.part = .{ .arena = .init(gpa) };
+    defer owner.part.?.arena.deinit();
+    _ = try owner.part.?.arena.allocator().alloc(u8, 100);
+    const kept = owner.part.?.arena.queryCapacity();
+    try std.testing.expect(kept >= 100);
+    try std.testing.expectEqual(24 + kept, bytesOf(&owner));
+    try owner.map.put(gpa, 1, 2);
+    try std.testing.expect(bytesOf(&owner) >= 24 + kept + @sizeOf([2]u64));
+}
+
+test "a heap read gives the faults of the caller and the anonymous bytes of the process" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    const heap: Heap = .read(7);
+    try std.testing.expectEqual(@as(u64, 7), heap.minflt);
+    try std.testing.expect(faults(.process) > 0 and heap.anon > 0);
+}
+
+test "the text work of a frame counts only while the meter is on, and each read starts again" {
+    const was = meter.on;
+    defer meter.on = was;
+    meter.on = false;
+    _ = takeWork();
+    note("shapes");
+    try std.testing.expectEqual(@as(u64, 0), takeWork().shapes);
+    meter.on = true;
+    for (0..3) |_| note("new_glyphs");
+    note("shapes");
+    const done = takeWork();
+    try std.testing.expectEqual([2]u64{ 1, 3 }, [2]u64{ done.shapes, done.new_glyphs });
+    try std.testing.expect(done.minflt <= faults(.process));
+    try std.testing.expectEqual(@as(u64, 0), takeWork().new_glyphs);
+}
+
+test "Meter gives a nested phase its own time, and the phases add up to the thread time" {
+    var m: Meter = .{};
+    try std.testing.expectEqual(Phase.event, m.enter(.paint));
+    try std.testing.expectEqual(@as(u64, 0), m.at_ns);
+    try std.testing.expectEqual(Phase.event, m.phase);
+    try std.testing.expectEqual(Phase.event, m.step(.compose, 100, 1000));
+    const outer = m.step(.layout, 130, 1040);
+    const inner = m.step(.shape, 150, 1060);
+    try std.testing.expectEqual(Phase.shape, m.step(inner, 157, 1560));
+    try std.testing.expectEqual(Phase.layout, m.step(outer, 160, 1563));
+    try std.testing.expectEqual(Phase.compose, m.step(.event, 200, 1603));
+    try std.testing.expectEqual(@as(u64, 100), m.spent.get(.event));
+    try std.testing.expectEqual(@as(u64, 70), m.spent.get(.compose));
+    try std.testing.expectEqual(@as(u64, 23), m.spent.get(.layout));
+    try std.testing.expectEqual(@as(u64, 7), m.spent.get(.shape));
+    try std.testing.expectEqual(@as(u64, 80), m.wall.get(.compose));
+    try std.testing.expectEqual(@as(u64, 23), m.wall.get(.layout));
+    try std.testing.expectEqual(@as(u64, 500), m.wall.get(.shape));
+    var sum: u64 = 0;
+    var wall_sum: u64 = 0;
+    for (std.enums.values(Phase)) |phase| {
+        sum += m.spent.get(phase);
+        wall_sum += m.wall.get(phase);
+    }
+    try std.testing.expectEqual(m.at_ns, sum);
+    try std.testing.expectEqual(m.wall_at_ns, wall_sum);
 }
 
 test "FramePacer paces frames, locks phase on late ticks, and yields to urgent input" {
@@ -67,4 +324,36 @@ test "FramePacer paces frames, locks phase on late ticks, and yields to urgent i
     const idle_ns: u64 = 50 * ms;
     try std.testing.expectEqual(@as(?u64, null), p.due(idle_ns, 0));
     try std.testing.expectEqual(idle_ns - gap, p.at_ns);
+    try std.testing.expectEqual(@as(?u64, null), p.due(idle_ns + 10 * ms, idle_ns + 11 * ms));
+    try std.testing.expectEqual(idle_ns + 10 * ms, p.at_ns);
+    p.setRate(240);
+    const period = p.gap_ns;
+    var tick = p.at_ns;
+    for (0..12) |i| {
+        tick += period;
+        const early_ns: u64 = if (i % 3 == 2) 400 * std.time.ns_per_us else 0;
+        try std.testing.expectEqual(@as(?u64, null), p.due(tick - early_ns, idle_ns + 11 * ms));
+    }
+    p.setRate(120);
+    p.at_ns = tick;
+    try std.testing.expectEqual(@as(?u64, p.gap_ns - period), p.due(tick + period, 0));
+    try std.testing.expectEqual(tick, p.at_ns);
+    try std.testing.expectEqual(@as(?u64, null), p.due(tick + 2 * period, 0));
+}
+
+test "an arena on pages grows in place and keeps its touched pages after a reset" {
+    if (pages.vtable == std.heap.page_allocator.vtable) return error.SkipZigTest;
+    var arena: std.heap.ArenaAllocator = .init(pages);
+    defer arena.deinit();
+    const first = try arena.allocator().alloc(u8, 4096);
+    @memset(first, 7);
+    const grown = try arena.allocator().alloc(u8, 1 << 20);
+    @memset(grown, 9);
+    try std.testing.expect(@intFromPtr(grown.ptr) -% @intFromPtr(first.ptr) < Reserve.span);
+    try std.testing.expect(arena.reset(.retain_capacity));
+    try std.testing.expectEqual(@as(u8, 7), first[0]);
+    const again = try arena.allocator().alloc(u8, 4096);
+    try std.testing.expectEqual(first.ptr, again.ptr);
+    try std.testing.expect(arena.reset(.{ .retain_with_limit = 16 * 1024 }));
+    try std.testing.expectEqual(first.ptr, (try arena.allocator().alloc(u8, 4096)).ptr);
 }

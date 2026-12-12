@@ -5,10 +5,12 @@ const types = @import("../types.zig");
 const tokens = @import("../tokens.zig");
 const icons = @import("../icons.zig");
 const units = @import("../units.zig");
+const features = @import("../features.zig");
 const controls = @import("../layout/controls.zig");
 const layout = @import("../layout/layout.zig");
 const root = @import("interact.zig");
 const ptr = @import("pointer.zig");
+const stage = if (features.active.glass) @import("../glass/stage.zig") else struct {};
 
 const Rect = units.Rect;
 const Shadow = types.Shadow;
@@ -22,6 +24,7 @@ const Open = struct {
     blur: f32 = 0,
     backdrop_blur: f32 = 0,
     clipped: bool = false,
+    leaf: bool = false,
 };
 const Stack = struct { items: [24]Open = undefined, len: usize = 0 };
 
@@ -34,35 +37,50 @@ fn fadeLengths(p: *const types.Paint, r: Rect) [4]f32 {
     return out;
 }
 
-fn urlOf(node: *const Node) ?[]const u8 {
-    return switch (node.widget) {
-        .image => |w| w.url,
-        else => if (node.style.paint) |p| p.image else null,
-    };
+fn scales(s: *const types.Style) bool {
+    if (s.rotation != null or s.scale != null) return true;
+    const m = s.motion orelse return false;
+    inline for (.{ m.enter, m.exit }) |way| {
+        if (way) |w| if (w.scale[0] != 1 or w.scale[1] != 1) return true;
+    }
+    const grows = if (m.hover) |h| h.grow[0] != 0 or h.grow[1] != 0 else false;
+    return grows or m.layout != null or m.timeline != null;
+}
+
+fn urlsOf(node: *const Node) std.mem.SplitIterator(u8, .scalar) {
+    const ground = if (node.style.paint) |p| p.image else null;
+    const url = if (node.widget == .image) node.widget.image.url else ground orelse "";
+    return std.mem.splitScalar(u8, url, 0);
 }
 
 pub fn again(i: *root.Interact) void {
     for (i.scenes) |sc| for (sc.list) |*node| {
-        const url = urlOf(node) orelse continue;
-        if (i.asked.get(url) orelse false) i.arrival = true;
+        var urls = urlsOf(node);
+        while (urls.next()) |url| i.arrival = i.arrival or (i.asked.get(url) orelse false);
     };
 }
 
 pub fn arrive(i: *root.Interact, urls: []const []const u8) void {
     for (urls) |wanted| i.forget(wanted);
     for (i.scenes) |sc| for (sc.list) |*node| {
-        const url = urlOf(node) orelse continue;
-        for (urls) |wanted| i.arrival = i.arrival or std.mem.eql(u8, url, wanted);
+        var shown = urlsOf(node);
+        while (shown.next()) |url| for (urls) |wanted| {
+            i.arrival = i.arrival or std.mem.eql(u8, url, wanted);
+        };
     };
 }
 
 fn missing(i: *root.Interact, scene: u32, node: *const Node) void {
-    const url = urlOf(node) orelse return;
-    if (url.len == 0) return;
-    if (i.painter.pictureSize(url) != null) return i.forget(url);
-    if (i.asked.contains(url)) return;
+    var urls = urlsOf(node);
+    const url = while (urls.next()) |each| {
+        if (each.len == 0) return;
+        if (i.painter.pictureSize(each) != null) return i.forget(each);
+        if (!(i.asked.get(each) orelse break each)) return;
+    } else return;
     const copy = i.gpa.dupe(u8, url) catch return;
-    i.asked.put(i.gpa, copy, !i.sink.picture(i.sink.context, scene, url)) catch i.gpa.free(copy);
+    const absent = !i.sink.picture(i.sink.context, scene, url);
+    i.asked.put(i.gpa, copy, absent) catch return i.gpa.free(copy);
+    if (absent) missing(i, scene, node);
 }
 
 fn above(frames: []const layout.Frame, from: u32, frame: u32) bool {
@@ -76,7 +94,10 @@ fn reach(i: *root.Interact, sc: root.Scene, stack: *Stack, n: usize, frame: u32)
         const last = stack.items[stack.len - 1];
         if (last.frame == none) {
             if (n < last.end) break;
-            i.painter.layerEnd(last.fade, last.blur, last.backdrop_blur);
+            if (last.leaf)
+                i.painter.leafEnd(last.fade)
+            else
+                i.painter.layerEnd(last.fade, last.blur, last.backdrop_blur);
             if (last.clipped) i.painter.restore();
         } else {
             if (above(sc.frames, frame, last.frame)) break;
@@ -177,11 +198,15 @@ fn walk(i: *root.Interact, sc: root.Scene, lo: i32, hi: i32) void {
     const round: @Vector(4, f32) = @splat(sc.shape.round);
     const first = framed and lo == std.math.minInt(i32);
     if (first and sc.shape.lifted) i.painter.shadow(rim, round, i.painter.look.shadows.float);
+    const poured = if (comptime features.active.glass)
+        first and stage.panel(i.painter, &sc.list[0], rim, round)
+    else
+        false;
     if (panel) {
         i.painter.save();
         i.painter.clip(rim, sc.shape.round);
     }
-    defer if (framed) frameEdge(i, sc, rim, round, first, panel);
+    defer if (framed) frameEdge(i, sc, rim, round, first and !poured, panel);
     const arranged = i.layout.scenes.getPtr(sc.id);
     const hover_at = if (arranged) |p| p.hover else none;
     const focus_at = if (arranged) |p| p.focus else none;
@@ -233,6 +258,7 @@ fn walk(i: *root.Interact, sc: root.Scene, lo: i32, hi: i32) void {
                     .blur = blur,
                     .backdrop_blur = backdrop,
                     .clipped = clipped,
+                    .leaf = node.end <= n + 1 and @max(blur, backdrop) <= 0 and !scales(node.style),
                 };
                 stack.len += 1;
             }
@@ -251,7 +277,7 @@ fn walk(i: *root.Interact, sc: root.Scene, lo: i32, hi: i32) void {
                 i.painter.group(own.tag, null, 0, own.pivot, null);
             }
             const edit = if (has_focus) i.editOf(sc.id, node) else null;
-            controls.draw(i.painter, i.texts, sc.id, node, box, state, edit);
+            controls.draw(i.painter, i.texts, sc.id, sc.list, sc.boxes, n, state, edit);
             if (grown) i.painter.restore();
             i.painter.restore();
             if (node.widget == .window_list and node.widget.window_list.columns.len > 0) header = n;
@@ -319,7 +345,7 @@ fn heads(i: *root.Interact, sc: root.Scene, stack: *Stack, n: usize, at: usize) 
     var glow: Shadow = .{ .color = theme.accent_line, .offset = @splat(0), .blur = 8, .spread = 0 };
     const radii: @Vector(4, f32) = @splat(0.5);
     const tint = tokens.motion.tint;
-    const base = layout.tagOf(sc.id, list.id, 0);
+    const base = layout.tagOf(sc.id, list.id, 0) ^ @as(u32, @bitCast(top));
     var end: f32 = 0;
     for (found[0..count], columns[0..count], 0..) |cell, column, k| {
         const r = sc.boxes[cell].rect;
@@ -376,22 +402,32 @@ fn dragLine(i: *root.Interact) void {
     i.painter.restore();
 }
 
+const tiers = [_][2]i32{
+    .{ std.math.minInt(i32), 1000 },
+    .{ 1000, 100000 },
+    .{ 100000, std.math.maxInt(i32) },
+};
+
+fn turnStage(i: *root.Interact) void {
+    if (comptime features.active.glass) {
+        if (i.painter.stage.turn(i.painter.gpa)) i.arrival = true;
+    }
+}
+
 pub fn paintAll(i: *root.Interact) bool {
+    const was = units.meter.enter(.paint);
+    defer _ = units.meter.enter(was);
     const dirty = i.dirty;
     i.dirty = @splat(.{});
     const a: usize = @intFromBool(!(dirty[0].w > 0) and dirty[1].w > 0);
     const b: usize = a + @intFromBool(dirty[0].w > 0) + @intFromBool(dirty[1].w > 0);
     if (!i.painter.begin(dirty[a..b])) return false;
-    const tiers = [_][2]i32{
-        .{ std.math.minInt(i32), 1000 },
-        .{ 1000, 100000 },
-        .{ 100000, std.math.maxInt(i32) },
-    };
     for (tiers) |tier| for (i.scenes) |sc| walk(i, sc, tier[0], tier[1]);
     dragLine(i);
     if (i.painter.present(i.layout.motions.items)) {
         i.layout.motions.clearRetainingCapacity();
     } else i.arrival = true;
+    turnStage(i);
     if (!i.waiting) i.touchRef(i.released);
     if (i.painter.drawn() and !i.waiting) i.assign(&i.released, 0, null);
     return i.painter.drawn();
@@ -465,6 +501,104 @@ test "absent picture asked once until new content; failed decode not retried" {
     try std.testing.expectEqual(@as(u32, 3), count.asked);
 }
 
+test "a small picture shows until the large one arrives, and the change damages only its box" {
+    const zui = @import("zui");
+    const gpa = std.testing.allocator;
+    const Host = struct {
+        asked: [2][]const u8 = undefined,
+        count: usize = 0,
+        fn outcome(_: *anyopaque, _: u32, _: *const Node, _: root.Outcome) void {}
+        fn key(_: *anyopaque, _: @import("../window/window.zig").Key) bool {
+            return false;
+        }
+        fn picture(context: *anyopaque, _: u32, url: []const u8) bool {
+            const host: *@This() = @ptrCast(@alignCast(context));
+            host.asked[host.count] = url;
+            host.count += 1;
+            return std.mem.endsWith(u8, url, ".128");
+        }
+    };
+    var heap: std.heap.ArenaAllocator = .init(gpa);
+    defer heap.deinit();
+    const a = heap.allocator();
+    const canvas = try fixtures.canvas(a, .{ .width = 1000, .height = 600, .scale = 1 });
+    const atlas = canvas.atlas;
+    const target = canvas.target;
+    const pictures = &atlas.textures.pictures;
+    var painter: @import("../paint/paint.zig").Painter = .{
+        .gpa = gpa,
+        .canvas = canvas,
+        .scene = canvas.scene(0),
+        .arena = .init(gpa),
+        .trace = false,
+    };
+    defer painter.arena.deinit();
+    var l: layout.Layout = .{ .gpa = gpa, .texts = undefined };
+    var host: Host = .{};
+    var i: root.Interact = .{
+        .gpa = gpa,
+        .win = undefined,
+        .painter = &painter,
+        .texts = undefined,
+        .layout = &l,
+        .sink = .{
+            .context = &host,
+            .outcome = Host.outcome,
+            .key = Host.key,
+            .picture = Host.picture,
+        },
+    };
+    defer {
+        var it = i.asked.keyIterator();
+        while (it.next()) |k| gpa.free(k.*);
+        i.asked.deinit(gpa);
+    }
+    const large = "/images/a.512";
+    const small = "/images/a.128";
+    const lit: types.Style = .{ .background = .{ 0.8, 0.6, 0.2, 1 } };
+    const cover: types.Widget = .{ .image = .{ .url = large ++ "\x00" ++ small } };
+    const list = [_]Node{
+        fixtures.node("cover", cover, &fixtures.plain),
+        fixtures.node("title", .container, &lit),
+    };
+    const boxes = [_]layout.Box{ fixtures.box(20, 30, 60, 60, 0), fixtures.box(90, 30, 9, 9, 0) };
+    const scenes = [_]root.Scene{.{ .id = 1, .list = &list, .boxes = &boxes }};
+    i.scenes = &scenes;
+    for ([_][]const u8{ "", small, large }) |arrived| {
+        if (arrived.len != 0) {
+            if (pictures.getPtr(small)) |old| old.seen = @splat(0);
+            const pixels: zui.Pixels = .{
+                .format = .rgba8,
+                .width = 1,
+                .height = 1,
+                .bytes = &.{ 9, 9, 9, 255 },
+            };
+            try atlas.textures.store(arrived, pixels, false);
+            pictures.getPtr(arrived).?.ready = true;
+            i.arrival = false;
+            arrive(&i, &.{arrived});
+            try std.testing.expect(i.arrival);
+        }
+        target.damaged = 0;
+        try std.testing.expect(painter.begin(&.{}));
+        for (tiers) |tier| for (i.scenes) |sc| walk(&i, sc, tier[0], tier[1]);
+        painter.scene.end();
+        try std.testing.expect(!painter.scene.failed);
+        canvas.damageAll();
+        if (arrived.len == 0) continue;
+        try std.testing.expect(pictures.get(arrived).?.seen[0] != 0);
+        try std.testing.expect(!target.whole);
+        try std.testing.expectEqual(1, target.damaged);
+        const got = target.damage[0];
+        const seen = [4]i64{ got.offset.x, got.offset.y, got.extent.width, got.extent.height };
+        try std.testing.expectEqual([4]i64{ 20, 30, 60, 60 }, seen);
+    }
+    try std.testing.expectEqual(0, pictures.get(small).?.seen[0]);
+    try std.testing.expectEqual(2, host.count);
+    try std.testing.expectEqualStrings(large, host.asked[0]);
+    try std.testing.expectEqualStrings(small, host.asked[1]);
+}
+
 test "an arrived picture asks for a new paint only when a node shows its url" {
     const img_a: types.Widget = .{ .image = .{
         .url = "/images/a.256",
@@ -530,6 +664,118 @@ test "a retry asks for a new paint for the urls which were asked while their fil
     try std.testing.expect(i.arrival);
     try std.testing.expect(i.asked.get("/images/gone.256") == null);
     try std.testing.expect(i.asked.get("/images/bad.256") != null);
+}
+
+test "a flat look gets no added arrival, a liquid look gets one only while a lens moves" {
+    const slid: types.Paint = .{ .thumb = true, .ease = tokens.motion.slide };
+    const pill: types.Style = .{ .background = .{ 1, 1, 1, 0.2 }, .radius = 10, .paint = &slid };
+    var list = [_]Node{
+        fixtures.node("row", .container, &fixtures.plain),
+        fixtures.node("thumb", .{ .surface = "" }, &pill),
+        fixtures.node("a", .{ .surface = "" }, &fixtures.plain),
+        fixtures.node("b", .{ .surface = "" }, &fixtures.plain),
+        fixtures.button("go"),
+    };
+    list[0].end = 4;
+    for (list[1..4], 2..) |*node, end| {
+        node.parent = 0;
+        node.end = @intCast(end);
+    }
+    var boxes = [_]layout.Box{
+        fixtures.box(0, 0, 80, 20, 0),
+        fixtures.box(0, 0, 40, 20, 0),
+        fixtures.box(0, 0, 40, 20, 0),
+        fixtures.box(40, 0, 40, 20, 0),
+        fixtures.box(0, 40, 40, 20, 0),
+    };
+    var painter: @import("../paint/paint.zig").Painter = .{
+        .gpa = std.testing.allocator,
+        .canvas = undefined,
+        .scene = undefined,
+        .arena = .init(std.testing.allocator),
+        .trace = false,
+        .depth = 1,
+    };
+    defer painter.arena.deinit();
+    defer if (comptime features.active.glass) painter.stage.deinit(painter.gpa);
+    var l: layout.Layout = .{ .gpa = std.testing.allocator, .texts = undefined };
+    var i: root.Interact = .{
+        .gpa = std.testing.allocator,
+        .win = undefined,
+        .painter = &painter,
+        .texts = undefined,
+        .layout = &l,
+        .sink = undefined,
+    };
+    const sc: root.Scene = .{ .id = 1, .handler = null, .list = &list, .boxes = &boxes };
+    i.scenes = &.{sc};
+    var go = "go".*;
+    const liquid = tokens.look.liquid;
+    for ([_]tokens.Look{ tokens.look.dark, tokens.look.light, liquid }) |look| {
+        painter.look = look;
+        const wet = features.active.glass and look.material == .liquid;
+        for ([_]usize{ 2, 3, 2 }, 0..) |at, round| {
+            for (list[2..4], 2..) |*node, k| node.active = k == at;
+            boxes[1].rect = boxes[at].rect;
+            i.down = round > 0;
+            i.press = if (i.down) .{ .scene = 1, .id = &go } else null;
+            walk(&i, sc, 0, 1);
+            turnStage(&i);
+            try std.testing.expectEqual(wet and round > 0, i.arrival);
+            i.arrival = false;
+        }
+        i.down = false;
+        i.press = null;
+        for ([_]f64{ 1e12, 2e12 }) |late| {
+            if (comptime features.active.glass) painter.stage.now = late;
+            walk(&i, sc, 0, 1);
+            turnStage(&i);
+            try std.testing.expectEqual(wet and late < 2e12, i.arrival);
+            i.arrival = false;
+        }
+    }
+}
+
+test "a panel that asks for frost gets one pane with the panel radius only in the liquid look" {
+    const asked: types.Paint = .{ .glass = &.{ .preset = .frost } };
+    const ground: units.Color = .{ 0.1, 0.1, 0.1, 0.6 };
+    const bar: types.Style = .{ .background = ground, .paint = &asked };
+    const list = [_]Node{fixtures.node("bar", .container, &bar)};
+    const boxes = [_]layout.Box{fixtures.box(0, 0, 80, 40, 0)};
+    var painter: @import("../paint/paint.zig").Painter = .{
+        .gpa = std.testing.allocator,
+        .canvas = undefined,
+        .scene = undefined,
+        .arena = .init(std.testing.allocator),
+        .trace = false,
+        .depth = 1,
+    };
+    defer painter.arena.deinit();
+    var l: layout.Layout = .{ .gpa = std.testing.allocator, .texts = undefined };
+    var i: root.Interact = .{
+        .gpa = std.testing.allocator,
+        .win = undefined,
+        .painter = &painter,
+        .texts = undefined,
+        .layout = &l,
+        .sink = undefined,
+    };
+    const sc: root.Scene = .{ .id = 1, .list = &list, .boxes = &boxes, .shape = .{ .round = 12 } };
+    i.scenes = &.{sc};
+    for ([_]tokens.Look{ tokens.look.dark, tokens.look.liquid }) |look| {
+        painter.look = look;
+        painter.layers[0].clearRetainingCapacity();
+        walk(&i, sc, tiers[0][0], tiers[0][1]);
+        turnStage(&i);
+        var panes: usize = 0;
+        for (painter.layers[0].items) |op| if (op == .push) if (op.push.group.glass) |found| {
+            panes += 1;
+            try std.testing.expectEqual(.frost, found.source);
+            try std.testing.expectEqual(@as(f32, 12), found.radii[0]);
+        };
+        const wet = features.active.glass and look.material == .liquid;
+        try std.testing.expectEqual(@as(usize, @intFromBool(wet)), panes);
+    }
 }
 
 test "a frame chain opens from the root and closes when a node leaves it" {
@@ -699,8 +945,7 @@ test "a sent press is painted pressed once more, also past a stray release; a ca
     const scenes = [_]root.Scene{.{ .id = 1, .handler = null, .list = &list, .boxes = &boxes }};
     var events: @import("loop").Loop = try .init(gpa, .{});
     defer events.deinit();
-    var win: window.Window = undefined;
-    try fixtures.idleWindow(&win, &events);
+    var win = try fixtures.idleWindow(&events);
     var painter: @import("../paint/paint.zig").Painter = .{
         .gpa = std.testing.allocator,
         .canvas = undefined,
@@ -736,7 +981,7 @@ test "a sent press is painted pressed once more, also past a stray release; a ca
     try std.testing.expectEqualStrings("", said.sent);
     walk(i, scenes[0], 0, 1);
     for (shown.items) |op| if (op == .item and op.item.value == .box) {
-        try std.testing.expectEqual(150, op.item.value.box.ease.?.duration_ms);
+        try std.testing.expectEqual(200, op.item.value.box.ease.?.duration_ms);
     };
     for ([_]window.Pointer{ inside, away }) |end| {
         shown.clearRetainingCapacity();
@@ -933,6 +1178,84 @@ test "blurred or backdrop_blur uses a layer; tone-only uses a plain group" {
     try std.testing.expectEqual(tone, last.tone);
 }
 
+test "a leaf picture fades in its own draw; a container, a border or a scale keeps the layer" {
+    const gpa = std.testing.allocator;
+    var heap: std.heap.ArenaAllocator = .init(gpa);
+    defer heap.deinit();
+    const a = heap.allocator();
+    const canvas = try fixtures.canvas(a, .{ .width = 1000, .height = 600, .scale = 1 });
+    var painter: @import("../paint/paint.zig").Painter = .{
+        .gpa = gpa,
+        .canvas = canvas,
+        .scene = undefined,
+        .arena = .init(gpa),
+        .trace = false,
+        .depth = 1,
+    };
+    defer painter.arena.deinit();
+    var l: layout.Layout = .{ .gpa = gpa, .texts = undefined };
+    var i: root.Interact = .{
+        .gpa = gpa,
+        .win = undefined,
+        .painter = &painter,
+        .texts = undefined,
+        .layout = &l,
+        .sink = undefined,
+    };
+    const faded: types.Paint = .{ .image_fit = .cover, .edge_fade_percent = .{ 0, 0, 0, 60 } };
+    const lit: types.Motion = .{ .hover = .{ .ancestor = true, .opacity = .{ 0.2, 0.32 } } };
+    const grown: types.Motion = .{ .hover = .{ .grow = .{ 4, 4 } } };
+    const styles = [_]types.Style{
+        .{ .paint = &faded, .motion = &lit },
+        .{ .paint = &faded, .motion = &grown },
+        .{ .paint = &faded, .border = 1 },
+        .{ .paint = &faded },
+    };
+    const cover: types.Widget = .{ .image = .{ .url = "" } };
+    const frames = [_]layout.Frame{
+        .{ .tag = 5, .parent = none, .node = 0 },
+        .{ .tag = 6, .parent = 0, .node = 0, .pivot = .{ 1, 0, 0, 1, 20, 20 } },
+    };
+    var boxes: [2]layout.Box = @splat(fixtures.box(0, 0, 40, 40, 0));
+    boxes[0].frame = 0;
+    boxes[0].own = 1;
+    boxes[1].frame = 0;
+    boxes[1].own = 0;
+    for (&styles, 0..) |*style, at| {
+        const parent = at == 3;
+        var list: [2]Node = @splat(fixtures.node("bg", cover, style));
+        if (parent) list[0].widget = .container;
+        list[0].end = if (parent) 2 else 1;
+        list[1].style = &fixtures.plain;
+        list[1].parent = 0;
+        list[1].end = 2;
+        const count: usize = list[0].end;
+        painter.layers[0].clearRetainingCapacity();
+        walk(&i, .{
+            .id = 1,
+            .list = list[0..count],
+            .boxes = boxes[0..count],
+            .frames = &frames,
+        }, 0, 1);
+        var layers: usize = 0;
+        var edges: usize = 0;
+        var left: f32 = 0;
+        for (painter.layers[0].items) |op| switch (op) {
+            .push => |one| {
+                layers += @intFromBool(one.group.fade != null);
+                if (one.group.clip) |k| edges += @intFromBool(std.meta.eql(k.rect, boxes[0].rect));
+            },
+            .item => |one| if (one.value == .picture) {
+                left = one.value.picture.fade[3];
+            },
+            .pop => {},
+        };
+        try std.testing.expectEqual(1, edges);
+        try std.testing.expectEqual(@intFromBool(at > 0), layers);
+        try std.testing.expectEqual(@as(f32, if (at == 0) 24 else 0), left);
+    }
+}
+
 test "column resize dividers hide at rest, dim on header hover, and glow accent on edge hover" {
     const Head = @import("pointer.zig").Head;
     var wl = @import("../layout/list.zig").flat(1, 0);
@@ -945,7 +1268,7 @@ test "column resize dividers hide at rest, dim on header hover, and glow accent 
     list[0].end = 2;
     list[1].parent = 0;
     list[1].end = 2;
-    const boxes = [_]layout.Box{ fixtures.box(0, 0, 200, 100, 0), fixtures.box(10, 40, 80, 20, 0) };
+    var boxes = [_]layout.Box{ fixtures.box(0, 0, 200, 100, 0), fixtures.box(10, 40, 80, 20, 0) };
     var theme: tokens.Theme = .{};
     theme.border = .{ 0.2, 0.2, 0.2, 1 };
     theme.accent = .{ 0.8, 0.6, 0.2, 1 };
@@ -992,6 +1315,17 @@ test "column resize dividers hide at rest, dim on header hover, and glow accent 
         try std.testing.expectEqual(c.color, box_col.?);
         try std.testing.expectEqual(c.glow, glow);
     }
+    var tags: [3]u32 = @splat(0);
+    for (&tags, [_]f32{ 0, 0, 30 }) |*tag, scrolled| {
+        painter.layers[0].clearRetainingCapacity();
+        boxes[0].scroll[1] = scrolled;
+        var stack: Stack = .{};
+        heads(&i, sc, &stack, 0, 0);
+        for (painter.layers[0].items) |op| if (op == .item and op.item.value == .box) {
+            tag.* = op.item.tag;
+        };
+    }
+    try std.testing.expect(tags[0] != 0 and tags[0] == tags[1] and tags[1] != tags[2]);
 }
 
 test "a glass window_surface paints a translucent veil over the backdrop, opaque themes do not" {
@@ -1127,21 +1461,21 @@ test "a translated clipped container shifts its inset child once, never twice" {
     const btn = fixtures.node("opt", .{ .button = "" }, &btn_s);
     const thm = fixtures.node("thumb", .container, &thm_s);
     pt.layers[0].clearRetainingCapacity();
-    controls.draw(&pt, undefined, 2, &btn, &fixtures.box(10, 40, 80, 32, 0), .{}, null);
+    controls.draw(&pt, undefined, 2, &.{btn}, &.{fixtures.box(10, 40, 80, 32, 0)}, 0, .{}, null);
     const btn_tag_a = pt.layers[0].items[0].item.tag;
     pt.layers[0].clearRetainingCapacity();
-    controls.draw(&pt, undefined, 2, &btn, &fixtures.box(10, 90, 80, 32, 0), .{}, null);
+    controls.draw(&pt, undefined, 2, &.{btn}, &.{fixtures.box(10, 90, 80, 32, 0)}, 0, .{}, null);
     const btn_tag_b = pt.layers[0].items[0].item.tag;
     try std.testing.expect(btn_tag_a != btn_tag_b);
 
     pt.layers[0].clearRetainingCapacity();
-    controls.draw(&pt, undefined, 2, &thm, &fixtures.box(10, 40, 60, 28, 0), .{}, null);
+    controls.draw(&pt, undefined, 2, &.{thm}, &.{fixtures.box(10, 40, 60, 28, 0)}, 0, .{}, null);
     const thm_tag_a = pt.layers[0].items[0].item.tag;
     pt.layers[0].clearRetainingCapacity();
-    controls.draw(&pt, undefined, 2, &thm, &fixtures.box(90, 40, 80, 28, 0), .{}, null);
+    controls.draw(&pt, undefined, 2, &.{thm}, &.{fixtures.box(90, 40, 80, 28, 0)}, 0, .{}, null);
     const thm_tag_same_y = pt.layers[0].items[0].item.tag;
     pt.layers[0].clearRetainingCapacity();
-    controls.draw(&pt, undefined, 2, &thm, &fixtures.box(90, 140, 80, 28, 0), .{}, null);
+    controls.draw(&pt, undefined, 2, &.{thm}, &.{fixtures.box(90, 140, 80, 28, 0)}, 0, .{}, null);
     const thm_tag_diff_y = pt.layers[0].items[0].item.tag;
     try std.testing.expectEqual(thm_tag_a, thm_tag_same_y);
     try std.testing.expect(thm_tag_a != thm_tag_diff_y);
@@ -1210,5 +1544,87 @@ test "a rounded bar cuts its own nodes at its rim, but not its open popup above 
         };
         try std.testing.expect(drawn);
         try std.testing.expectEqual(tier.cut, cut);
+    }
+}
+
+test "a page change damages the page and two route rows, not the bar, the edge or the tools" {
+    const gpa = std.testing.allocator;
+    var heap: std.heap.ArenaAllocator = .init(gpa);
+    defer heap.deinit();
+    const a = heap.allocator();
+    const canvas = try fixtures.canvas(a, .{ .width = 1000, .height = 600, .scale = 1 });
+    const target = canvas.target;
+    var painter: @import("../paint/paint.zig").Painter = .{
+        .gpa = gpa,
+        .canvas = canvas,
+        .scene = canvas.scene(0),
+        .arena = .init(gpa),
+        .trace = false,
+    };
+    defer painter.arena.deinit();
+    var l: layout.Layout = .{ .gpa = gpa, .texts = undefined };
+    var i: root.Interact = .{
+        .gpa = gpa,
+        .win = undefined,
+        .painter = &painter,
+        .texts = undefined,
+        .layout = &l,
+        .sink = undefined,
+    };
+    const dark: types.Style = .{ .background = .{ 0.1, 0.1, 0.1, 1 } };
+    const lit: types.Style = .{ .background = .{ 0.8, 0.6, 0.2, 1 } };
+    const raised = 2000;
+    var shell: [6]Node = @splat(fixtures.node("shell", .container, &dark));
+    const shell_boxes = [_]layout.Box{
+        fixtures.box(10, 100, 100, 20, 0),
+        fixtures.box(10, 140, 100, 20, 0),
+        fixtures.box(10, 180, 100, 20, 0),
+        fixtures.box(10, 220, 100, 20, 0),
+        fixtures.box(90, 400, 14, 14, raised),
+        fixtures.box(950, 10, 20, 20, raised),
+    };
+    const bar: [5]Node = @splat(fixtures.node("bar", .container, &dark));
+    const bar_boxes = [_]layout.Box{
+        fixtures.box(0, 500, 1000, 100, 0),
+        fixtures.box(10, 510, 40, 40, 0),
+        fixtures.box(60, 510, 40, 40, 0),
+        fixtures.box(110, 510, 40, 40, 0),
+        fixtures.box(160, 510, 40, 40, raised),
+    };
+    const edge = [_]Node{fixtures.node("edge", .container, &lit)};
+    const edge_boxes = [_]layout.Box{fixtures.box(995, 50, 5, 450, 0)};
+    var page: [48]Node = @splat(fixtures.node("page", .container, &dark));
+    var page_boxes: [48]layout.Box = undefined;
+    for (&page_boxes, 0..) |*b, at| {
+        const x: f32 = @floatFromInt(210 + (at % 8) * 40);
+        const y: f32 = @floatFromInt(60 + at / 8 * 40);
+        b.* = fixtures.box(x, y, 30, 30, if (at % 4 == 3) raised else 0);
+    }
+    const area: Rect = .{ .x = 200, .y = 50, .w = 700, .h = 450 };
+    const want = [_][4]i64{ .{ 200, 50, 700, 450 }, .{ 10, 100, 100, 20 }, .{ 10, 180, 100, 20 } };
+    for ([_]usize{ 48, 4, 48 }, [_]usize{ 0, 2, 0 }, 1..) |count, route, round| {
+        target.damaged = 0;
+        for (shell[0..4], 0..) |*n, at| n.style = if (at == route) &lit else &dark;
+        for (&page) |*n| n.style = if (route == 0) &lit else &dark;
+        const scenes = [_]root.Scene{
+            .{ .id = 1, .list = &shell, .boxes = &shell_boxes },
+            .{ .id = @intCast(10 + round), .list = page[0..count], .boxes = page_boxes[0..count] },
+            .{ .id = 2, .list = &bar, .boxes = &bar_boxes },
+            .{ .id = 3, .list = &edge, .boxes = &edge_boxes },
+        };
+        i.scenes = &scenes;
+        try std.testing.expect(painter.begin(&.{ area, area }));
+        for (tiers) |tier| for (i.scenes) |sc| walk(&i, sc, tier[0], tier[1]);
+        painter.scene.end();
+        try std.testing.expect(!painter.scene.failed);
+        canvas.damageAll();
+        if (round == 1) continue;
+        try std.testing.expect(!target.whole);
+        try std.testing.expectEqual(want.len, target.damaged);
+        for (want, target.damage[0..want.len]) |expected, got| {
+            const size = got.extent;
+            const seen = [4]i64{ got.offset.x, got.offset.y, size.width, size.height };
+            try std.testing.expectEqual(expected, seen);
+        }
     }
 }

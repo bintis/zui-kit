@@ -15,6 +15,7 @@ const lines = @import("lines.zig");
 const shape = @import("shape.zig");
 
 const Allocator = std.mem.Allocator;
+const log = std.log.scoped(.text);
 const Style = text.Style;
 const Rect = text.Rect;
 
@@ -26,6 +27,7 @@ pub const Text = struct {
     scratch: std.heap.ArenaAllocator,
     buffer: *c.hb_buffer_t,
     painter: *paint.Painter,
+    turn: u16 = 1,
 
     pub fn open(gpa: Allocator, painter: *paint.Painter) text.Error!*Text {
         const t = try gpa.create(Text);
@@ -34,7 +36,7 @@ pub const Text = struct {
             .gpa = gpa,
             .fonts = try Fonts.init(gpa),
             .atlas = .{ .gpa = gpa, .painter = painter, .fonts = &t.fonts },
-            .scratch = .init(std.heap.page_allocator),
+            .scratch = .init(units.pages),
             .buffer = c.hb_buffer_create() orelse return error.Unavailable,
             .painter = painter,
         };
@@ -42,6 +44,7 @@ pub const Text = struct {
     }
 
     pub fn close(t: *Text) void {
+        if (t.atlas.jobs) |q| q.glyphs.close(q.gpa);
         t.clear();
         t.layouts.deinit(t.gpa);
         t.atlas.deinit();
@@ -74,44 +77,51 @@ pub const Text = struct {
         f.ui = ui;
         f.jp = jp;
         f.dropChains();
+        if (f.framing) f.warm();
         t.clear();
         return true;
     }
 
     pub fn trimLayouts(t: *Text, most: usize) void {
+        if (t.atlas.jobs) |q| q.glyphs.sweep(q.gpa, true);
         for (t.atlas.pages.items) |*page| page.used = false;
         t.atlas.torn = false;
         if (t.layouts.count() <= most) return;
         const before = t.layouts.count();
         var it = t.layouts.iterator();
-        while (it.next()) |entry| {
-            if (entry.value_ptr.*.used) {
-                entry.value_ptr.*.used = false;
-            } else {
-                entry.value_ptr.*.destroy(t.gpa);
-                t.layouts.removeByPtr(entry.key_ptr);
-            }
-        }
+        while (it.next()) |entry| if (entry.value_ptr.*.seen != t.turn) {
+            entry.value_ptr.*.destroy(t.gpa);
+            t.layouts.removeByPtr(entry.key_ptr);
+        };
         if (t.layouts.count() != before) t.layouts.rehash(units.Hashed{});
     }
 
     pub fn trim(t: *Text, hidden: bool) void {
-        if (hidden) {
-            t.clear();
-            t.atlas.trim();
-        } else t.trimLayouts(0);
+        const loaded = t.fonts.makeWanted();
+        var held = t.layouts.valueIterator();
+        while (held.next()) |l| {
+            if (loaded and l.*.early) l.*.seen = t.turn -% 1;
+            if (hidden) t.gpa.free(l.*.slots);
+            if (hidden) l.*.slots = &.{};
+        }
+        t.trimLayouts(0);
+        t.atlas.rest();
+        _ = t.fonts.closeIdle();
         t.atlas.pixels.clearAndFree(t.gpa);
+        t.atlas.outline.deinit(t.gpa);
         t.fonts.release();
         _ = t.scratch.reset(.free_all);
     }
 
     pub fn registerFontBytes(t: *Text, bytes: []const u8) !void {
         try t.fonts.registerFontBytes(bytes);
+        if (t.fonts.framing) t.fonts.warm();
         t.clear();
     }
 
     pub fn registerFontFile(t: *Text, path: []const u8) !void {
         try t.fonts.registerFontFile(path);
+        if (t.fonts.framing) t.fonts.warm();
         t.clear();
     }
 
@@ -142,27 +152,50 @@ pub const Text = struct {
         if (!(style.size > 0)) return null;
         const base = styleKey(bytes, style);
         const loose = (base ^ @as(u32, @bitCast(std.math.inf(f32)))) *% 0x9E3779B97F4A7C15;
-        const near = if (style.alignment == .start) t.layouts.get(loose) else null;
-        const roomy = block == 0;
-        if (near) |held| if (held.width <= limit + 0.0625 and (roomy or held.height <= block)) {
-            held.used = true;
-            return held;
+        const start = style.alignment == .start;
+        const flat = style.writing_mode == .horizontal;
+        const near = if (start or !style.wrap) t.layouts.get(loose) else null;
+        const roomy = block == 0 or !style.wrap;
+        if (near) |held| if (start) {
+            const along = if (flat or style.wrap) held.width else held.height;
+            if (along <= limit + 0.0625 and (roomy or held.height <= block)) {
+                held.seen = t.turn;
+                return held;
+            }
         };
         const free = (base ^ @as(u32, @bitCast(limit))) *% 0x9E3779B97F4A7C15;
         const key = (free ^ @as(u32, @bitCast(block))) *% 0xC2B2AE3D27D4EB4F;
         for ([_]u64{ free, key }) |at| if (t.layouts.get(at)) |held| {
             if (at != key and !roomy and held.height > block) continue;
-            held.used = true;
+            held.seen = t.turn;
             return held;
         };
-        if (!std.unicode.utf8ValidateSlice(bytes)) return null;
-        _ = t.scratch.reset(.{ .retain_with_limit = 64 * 1024 });
-        const arena = t.scratch.allocator();
-        const shaped = shape.shape(&t.fonts, t.buffer, arena, bytes, style) catch return null;
-        const paragraph = shaped orelse return null;
-        const building = lines.build(t.gpa, arena, &paragraph, bytes, style, limit, block);
-        const built = building catch return null;
-        t.layouts.put(t.gpa, if (block == 0 or built.height <= block) free else key, built) catch {
+        const was = units.meter.enter(.shape);
+        defer _ = units.meter.enter(was);
+        if (near == null) units.note("miss_new") else units.note("miss_limit");
+        const whole = if (flat and !style.wrap) near else null;
+        const clipped = if (whole) |held|
+            lines.clip(t.gpa, held, style, limit) catch |err| {
+                log.warn("a text layout is not clipped: {t}", .{err});
+                return null;
+            }
+        else
+            null;
+        const built = clipped orelse fresh: {
+            units.note("shapes");
+            if (!std.unicode.utf8ValidateSlice(bytes)) return null;
+            _ = t.scratch.reset(.{ .retain_with_limit = 64 * 1024 });
+            const arena = t.scratch.allocator();
+            const shaped = shape.shape(&t.fonts, t.buffer, arena, bytes, style) catch return null;
+            const paragraph = shaped orelse return null;
+            const building = lines.build(t.gpa, arena, &paragraph, bytes, style, limit, block);
+            break :fresh building catch return null;
+        };
+        built.seen = t.turn;
+        built.early = t.fonts.wanted_n != 0;
+        const full = start and !style.wrap and !built.cut and near == null;
+        const bounded = if (roomy or built.height <= block) free else key;
+        t.layouts.put(t.gpa, if (full) loose else bounded, built) catch {
             built.destroy(t.gpa);
             return null;
         };
@@ -182,7 +215,9 @@ pub const Text = struct {
     }
 
     pub fn measure(t: *Text, bytes: []const u8, width: f32, style: *const Style) [2]f32 {
+        const count = if (style.size > 0) t.layouts.count() else 0;
         const l = t.layout(bytes, width, 0, style) orelse return .{ 0, 0 };
+        if (t.layouts.count() != count) t.atlas.post(l, style.size);
         return .{ l.width, l.height };
     }
 
@@ -253,20 +288,68 @@ test "a rest trim of a shown window gives the mapped font pages back" {
     try std.testing.expectEqual(@as(u8, 0), data[0]);
 }
 
-test "a rest trim drops the layouts that no frame used since the previous rest" {
+test "a rest trim keeps the layouts of the last frame at each rest and drops the others" {
     const gpa = std.testing.allocator;
     const t = try Text.open(gpa, undefined);
     defer t.close();
-    for ([_]bool{ true, false }, 0..) |used, key| {
+    for ([_]u16{ t.turn, t.turn -% 1 }, 0..) |seen, key| {
         const held = try gpa.create(Layout);
-        held.* = .{ .used = used };
+        held.* = .{ .seen = seen };
         try t.layouts.put(gpa, key, held);
     }
     t.trim(false);
     try std.testing.expectEqual(@as(u32, 1), t.layouts.count());
-    try std.testing.expect(!t.layouts.get(0).?.used);
+    try std.testing.expect(t.layouts.get(0) != null);
+    t.trim(false);
+    try std.testing.expectEqual(@as(u32, 1), t.layouts.count());
+    t.turn +%= 1;
+    t.trimLayouts(1);
+    try std.testing.expectEqual(@as(u32, 1), t.layouts.count());
     t.trim(false);
     try std.testing.expectEqual(@as(u32, 0), t.layouts.count());
+}
+
+test "a hidden rest trim keeps the layouts of the last frame without their atlas slots" {
+    const gpa = std.testing.allocator;
+    const t = try Text.open(gpa, undefined);
+    defer t.close();
+    for ([_]u16{ t.turn, t.turn -% 1 }, 0..) |seen, key| {
+        const held = try gpa.create(Layout);
+        held.* = .{ .seen = seen };
+        try t.layouts.put(gpa, key, held);
+        held.slots = try gpa.alloc(@import("atlas.zig").Slot, 2);
+    }
+    t.trim(true);
+    try std.testing.expectEqual(@as(u32, 1), t.layouts.count());
+    try std.testing.expectEqual(@as(usize, 0), t.layouts.get(0).?.slots.len);
+}
+
+test "a rest trim that loads wanted fonts drops only the layouts shaped while they were wanted" {
+    const gpa = std.testing.allocator;
+    const t = try Text.open(gpa, undefined);
+    defer t.close();
+    for ([_]bool{ false, true }, 0..) |early, key| {
+        const held = try gpa.create(Layout);
+        held.* = .{ .seen = t.turn, .early = early };
+        try t.layouts.put(gpa, key, held);
+    }
+    t.fonts.wanted[0] = .{ .weight = 400, .italic = false, .lang = "" };
+    t.fonts.wanted_n = 1;
+    t.trim(false);
+    try std.testing.expectEqual(@as(u8, 0), t.fonts.wanted_n);
+    try std.testing.expectEqual(@as(u32, 1), t.layouts.count());
+    try std.testing.expect(t.layouts.get(0) != null);
+}
+
+test "a layout shaped while fonts are wanted is marked early" {
+    const t = try Text.open(std.testing.allocator, undefined);
+    defer t.close();
+    const style: Style = .{};
+    t.fonts.wanted[0] = .{ .weight = 400, .italic = false, .lang = "" };
+    t.fonts.wanted_n = 1;
+    defer t.fonts.wanted_n = 0;
+    const got = t.layout("Blue", 500, 4, &style) orelse return error.SkipZigTest;
+    try std.testing.expect(got.early);
 }
 
 test "layout cache key distinguishes OpenType features and italic" {
@@ -283,8 +366,97 @@ test "layout cache key distinguishes OpenType features and italic" {
     try std.testing.expect(k_tnum != k_italic);
 }
 
+fn expectPlaced(want: *const Layout, got: *const Layout, slack: f32) !void {
+    const testing = std.testing;
+    try testing.expectEqual([2]f32{ want.width, want.height }, [2]f32{ got.width, got.height });
+    try testing.expectEqualSlices(lines.PCluster, want.clusters, got.clusters);
+    try testing.expectEqualSlices(lines.PLine, want.lines, got.lines);
+    try testing.expectEqual(want.glyphs.len, got.glyphs.len);
+    for (want.glyphs, got.glyphs) |a, b| {
+        try testing.expectApproxEqAbs(a.x, b.x, slack);
+        try testing.expectEqual(a.y, b.y);
+        try testing.expectEqual([2]u32{ a.face, a.id }, [2]u32{ b.face, b.id });
+    }
+}
+
+const samples = [_][]const u8{
+    "Selected Ambient Works, Volume II",
+    "\u{97f3}\u{4e50}\u{4e13}\u{8f91}\u{3001}\u{7cbe}\u{9009}\u{96c6}\u{7b2c}\u{4e8c}\u{5377}",
+    "Live 1973 \u{6771}\u{4eac}\u{30e9}\u{30a4}\u{30d6} (Remastered)",
+    "one  two   three ",
+    "first line\nsecond longer line\n\u{4e09}\u{884c}\u{76ee}\u{306e}\u{6b4c}",
+    "first line\r\nsecond longer line",
+    "\u{6bb5}\u{843d}\u{2028}next\u{2029}\u{6bb5}\u{843d} end",
+    "",
+};
+
+test "a limited layout from the unlimited layout has the positions of a new shape" {
+    const gpa = std.testing.allocator;
+    const t = try Text.open(gpa, undefined);
+    defer t.close();
+    var held: std.heap.ArenaAllocator = .init(gpa);
+    defer held.deinit();
+    const arena = held.allocator();
+    units.meter.on = true;
+    defer units.meter.on = false;
+    const inf = std.math.inf(f32);
+    for (samples) |bytes| for ([_]f32{ 0, 0.66 }) |spacing| {
+        for (std.enums.values(@FieldType(Style, "alignment"))) |alignment| {
+            const style: Style = .{
+                .alignment = alignment,
+                .letter_spacing = spacing,
+                .line_height = if (spacing == 0) 0 else 18.85,
+                .language = "zh-CN",
+            };
+            _ = t.layout(bytes, inf, 0, &style) orelse return error.SkipZigTest;
+            const shapes = units.work.shapes;
+            const slack: f32 = if (alignment == .start or spacing == 0) 0 else 0.001;
+            for ([_]f32{ 0, 8, 37.5, 90, 160, 1000 }) |limit| {
+                const got = t.layout(bytes, limit, 4, &style) orelse
+                    return error.TestUnexpectedResult;
+                const shaped = try shape.shape(&t.fonts, t.buffer, arena, bytes, &style);
+                const want = try lines.build(gpa, arena, &shaped.?, bytes, &style, limit, 4);
+                defer want.destroy(gpa);
+                try expectPlaced(want, got, slack);
+            }
+            try std.testing.expectEqual(shapes, units.work.shapes);
+        }
+    };
+}
+
+test "text without wrap keeps its forced breaks when it gets no line-break pass" {
+    const gpa = std.testing.allocator;
+    const t = try Text.open(gpa, undefined);
+    defer t.close();
+    const inf = std.math.inf(f32);
+    for (samples) |bytes| {
+        const one: Style = .{ .language = "zh-CN", .lines = 0 };
+        const wrapped: Style = .{ .language = "zh-CN", .lines = 0, .wrap = true };
+        const got = t.layout(bytes, inf, 0, &one) orelse return error.SkipZigTest;
+        const want = t.layout(bytes, inf, 0, &wrapped) orelse return error.TestUnexpectedResult;
+        try expectPlaced(want, got, 0);
+    }
+}
+
+test "a label that fits its box needs one shape and one layout" {
+    const t = try Text.open(std.testing.allocator, undefined);
+    defer t.close();
+    units.meter.on = true;
+    defer units.meter.on = false;
+    const shapes = units.work.shapes;
+    const style: Style = .{};
+    const first = t.layout("Blue", 500, 4, &style) orelse return error.SkipZigTest;
+    for ([_][2]f32{ .{ std.math.inf(f32), 0 }, .{ 300, 2 }, .{ 500, 40 } }) |box| {
+        try std.testing.expectEqual(first, t.layout("Blue", box[0], box[1], &style).?);
+    }
+    try std.testing.expectEqual(shapes + 1, units.work.shapes);
+    try std.testing.expectEqual(@as(u32, 1), t.layouts.count());
+}
+
 test {
     _ = shape;
+    _ = @import("outline.zig");
+    _ = @import("raster.zig");
     _ = @import("fonts.zig");
     if (comptime features.active.rich_text) _ = @import("rich.zig");
 }

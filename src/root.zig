@@ -12,6 +12,8 @@ pub const pictures = @import("pictures");
 pub const formats = pictures.formats;
 pub const zui = @import("zui");
 pub const glass = if (features.active.glass) @import("glass/glass.zig") else struct {};
+pub const presets = if (features.active.glass) @import("glass/presets.zig") else struct {};
+pub const lens = if (features.active.glass) @import("glass/lens.zig") else struct {};
 pub const markdown = if (features.active.markdown) @import("markdown/root.zig") else struct {};
 pub const charts = if (features.active.charts) @import("charts/charts.zig") else struct {};
 pub const widgets = @import("widgets/root.zig");
@@ -89,6 +91,8 @@ test {
     _ = @import("interact/selection.zig");
     _ = @import("interact/damage.zig");
     if (comptime features.active.glass) _ = glass;
+    if (comptime features.active.glass) _ = presets;
+    if (comptime features.active.glass) _ = lens;
     if (comptime features.active.rich_text) _ = rich;
     if (comptime features.active.markdown) _ = markdown;
     if (comptime features.active.charts) _ = charts;

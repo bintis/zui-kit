@@ -8,6 +8,12 @@ const zero_copy = @import("zero-copy-core.zig");
 
 const limit = 100;
 const file_limit = 2000;
+const Pass = struct { file: []const u8, code: []const u8, why: []const u8 };
+const passes = [_]Pass{.{
+    .file = "src/text/fonts.zig",
+    .code = "face.path = f.gpa.dupe(u8, entry.path) catch {",
+    .why = "a face outlives its font list entry; a fontconfig release drops entries",
+}};
 const code = [_][]const u8{
     ".zig", ".zon", ".c", ".h", ".cpp", ".cc", ".hpp", ".glsl", ".vert", ".frag", ".comp",
     ".sh", ".nix",
@@ -130,12 +136,26 @@ fn measureAndCopy(
         if (inside(tests.items, start)) continue;
         const line = lineAt(text, start);
         if (!all_copies) if (spans) |changed| if (!within(changed, line)) continue;
+        if (passed(name, text, start)) |why| {
+            try out.print("{s}:{d}: zero_copy exception: {s}\n", .{ name, line, why });
+            continue;
+        }
         try out.print("{s}:{d}: zero_copy: {s} copies data; borrow it instead\n", .{
             name, line, bad,
         });
         found.copies += 1;
     }
     return size;
+}
+
+fn passed(name: []const u8, text: []const u8, start: usize) ?[]const u8 {
+    const head = if (std.mem.lastIndexOfScalar(u8, text[0..start], '\n')) |at| at + 1 else 0;
+    const tail = std.mem.indexOfScalarPos(u8, text, start, '\n') orelse text.len;
+    const row = std.mem.trim(u8, text[head..tail], " \t\r");
+    for (passes) |pass| {
+        if (std.mem.eql(u8, pass.file, name) and std.mem.eql(u8, pass.code, row)) return pass.why;
+    }
+    return null;
 }
 
 fn checkLines(
