@@ -163,7 +163,11 @@ fn drawBar(i: *root.Interact, sc: root.Scene, stack: *Stack, n: usize) void {
     reach(i, sc, stack, n, box.frame);
     i.painter.save();
     if (box.local.w < layout.unbounded.w) i.painter.clip(box.local, 0);
-    controls.bars(i.painter, i.texts, node, box, i.layout.barTag(sc.id, node.id));
+    const e = i.layout.find(sc.id, node.id);
+    const glides = if (e) |m| m.glide[0].active or m.glide[1].active else false;
+    const shows = i.layout.touch.hover or i.touch.mode == .scroll or glides;
+    const tag = if (shows) i.layout.barTag(sc.id, node.id) else null;
+    controls.bars(i.painter, i.texts, node, box, tag);
     i.painter.restore();
 }
 

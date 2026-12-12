@@ -348,10 +348,13 @@ pub fn locateRect(n: *const Node, box: *const Box) ?Rect {
     return .{ .x = v.x + v.w - 148, .y = v.y + v.h - 28, .w = 120, .h = 20 };
 }
 
-pub fn bars(p: *Painter, texts: *text.Text, n: *const Node, box: *const Box, tag: u32) void {
-    p.group(tag, null, 0, .{ 1, 0, 0, 1, 0, 0 }, null);
-    for (0..2) |a| if (barThumb(n, box, a)) |t| p.fill(t, @splat(2), dim(n.style.foreground, 0.14));
-    p.restore();
+pub fn bars(p: *Painter, texts: *text.Text, n: *const Node, box: *const Box, tag: ?u32) void {
+    if (tag) |frame| {
+        p.group(frame, null, 0, .{ 1, 0, 0, 1, 0, 0 }, null);
+        const ink = dim(n.style.foreground, 0.14);
+        for (0..2) |a| if (barThumb(n, box, a)) |t| p.fill(t, @splat(2), ink);
+        p.restore();
+    }
     const r = locateRect(n, box) orelse return;
     if (n.label.len == 0) {
         const icon = icons.symbol(.locate, 1, false);

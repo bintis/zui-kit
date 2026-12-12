@@ -180,7 +180,10 @@ fn up(i: *Interact, arena: Allocator, id: u32, now_ns: u64) bool {
             ptr.release(i, arena, pointer(at, 1));
             i.setHover(null);
         },
-        .scroll => return fling(i, now_ns),
+        .scroll => {
+            i.redraw();
+            return fling(i, now_ns);
+        },
         .pull => return dropSheet(i, arena, c, now_ns),
         .idle, .caught, .spent => {},
     }
