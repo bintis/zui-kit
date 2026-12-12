@@ -360,7 +360,10 @@ pub const Driver = struct {
         const theme = d.hostTheme() orelse tokens.dark_theme;
         const scr = d.layout.screen;
         const table = d.layout.table;
-        const made = overlays.options(a, &theme, table, node, scene, r, scr, opts, selected);
+        const made = if (d.layout.touch.popups == .sheet)
+            overlays.sheetOptions(a, &theme, table, node, scene, opts, selected)
+        else
+            overlays.options(a, &theme, table, node, scene, r, scr, opts, selected);
         d.overlay = made catch null;
         d.stale = true;
         d.requestFrame();
@@ -693,6 +696,7 @@ pub const Driver = struct {
         };
         if (d.interact.close_asked) return d.host.close(d.host.context, .requested);
         if (d.overlay) |*o| {
+            overlays.refit(o, d.layout, d.overlay_arena.allocator(), scenes.items, ns);
             o.boxes = d.layout.arrange(arena, .{
                 .scene = o.scene,
                 .list = o.list,
