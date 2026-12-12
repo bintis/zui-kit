@@ -830,6 +830,7 @@ pub const Driver = struct {
         if (scene == overlays.scene_id) {
             const o = d.overlay orelse return;
             defer d.closeOverlay();
+            if (node.widget == .popup) return;
             if (d.host.edit) |f| {
                 f(d.host.context, o.anchor_scene, o.anchor_id, .{ .text = node.id });
             }
