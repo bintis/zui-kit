@@ -1050,3 +1050,41 @@ test "a popup in a popup row of a sheet opens in the flow under its row" {
     try fixtures.expectRect(.{ .x = 38, .y = row.y + row.h, .w = 308, .h = 12 }, boxes[4].rect);
     try std.testing.expect(boxes[4].rect.y + boxes[4].rect.h <= boxes[1].rect.y + boxes[1].rect.h);
 }
+
+test "a button keeps min_press_pt over zoom as its least width and height at every zoom" {
+    const bar: types.Style = .{ .row = true };
+    for ([_]f32{ 0.75, 1, 2 }) |zoom| {
+        var l: Layout = .{ .gpa = std.testing.allocator, .texts = undefined };
+        defer dropScenes(&l);
+        l.touch = .{ .min_press_pt = 44 };
+        l.zoom = zoom;
+        var all = [_]Node{ fixtures.node("bar", .container, &bar), fixtures.button("go") };
+        adopt(&all);
+        var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+        defer arena.deinit();
+        const got = arranged(&l, arena.allocator(), &all)[1].rect;
+        try std.testing.expect(got.w >= 44 / zoom - 0.001 and got.h >= 44 / zoom - 0.001);
+    }
+}
+
+test "a node that shows only on hover is shown when the touch layout has no hover" {
+    var l: Layout = .{ .gpa = std.testing.allocator, .texts = undefined };
+    defer dropScenes(&l);
+    l.touch = .{ .hover = false };
+    l.reduced = true;
+    const reveal: types.Motion = .{ .hover = .{ .opacity = .{ 0, 0.75 } } };
+    const row: types.Style = .{ .width = 400, .height = 40, .motion = &reveal };
+    var all = [_]Node{
+        fixtures.node("list", .container, &fixtures.plain),
+        fixtures.node("row", .container, &row),
+    };
+    adopt(&all);
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    _ = arranged(&l, arena.allocator(), &all);
+    const tag = tagOf(1, "row", 0);
+    const seen: ?f32 = for (l.motions.items) |m| {
+        if (m.tag == tag and m.property == .opacity) break m.to[0];
+    } else null;
+    try std.testing.expectApproxEqAbs(@as(f32, 0.75), seen.?, 0.001);
+}

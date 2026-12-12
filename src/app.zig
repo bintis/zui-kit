@@ -514,6 +514,7 @@ pub const Driver = struct {
 
     fn place(d: *Driver) void {
         const zoom = if (d.zoom > 0) d.zoom else 1;
+        d.layout.zoom = zoom;
         for (&d.layout.insets, d.insets) |*to, from| to.* = from / zoom;
         const k = d.keyboard;
         d.layout.keyboard = .{ .x = k.x / zoom, .y = k.y / zoom, .w = k.w / zoom, .h = k.h / zoom };

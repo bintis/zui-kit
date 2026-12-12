@@ -277,6 +277,7 @@ fn walk(i: *root.Interact, sc: root.Scene, lo: i32, hi: i32) void {
                 i.painter.group(own.tag, null, 0, own.pivot, null);
             }
             const edit = if (has_focus) i.editOf(sc.id, node) else null;
+            if (node.widget == .range and !i.layout.touch.hover) state.hovered = true;
             controls.draw(i.painter, i.texts, sc.id, node, box, state, edit);
             if (grown) i.painter.restore();
             i.painter.restore();

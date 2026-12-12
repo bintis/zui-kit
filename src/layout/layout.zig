@@ -366,7 +366,8 @@ pub const Ctx = struct {
         const m = &c.dmemo[i];
         const bh = if (c.free[i] != 0) 0 else ah;
         for (m.keys[0..@min(m.n, 4)], 0..) |k, j| if (k[0] == aw and k[1] == bh) return m.sizes[j];
-        const r = c.measure(i, aw, ah);
+        const least = c.l.touch.min_press_pt / c.l.zoom;
+        const r = controls.pressFloor(&c.all[i], c.measure(i, aw, ah), least);
         m.keys[m.n % 4] = .{ aw, bh };
         m.sizes[m.n % 4] = r;
         m.n +%= 1;
@@ -1224,7 +1225,9 @@ pub const Ctx = struct {
             var spot = target;
             spot.x += pass.space[0];
             spot.y += pass.space[1];
-            const hot = c.hovered(i, if (m.hover) |h| h.ancestor else false);
+            const revealed = if (m.hover) |h| h.opacity != null else false;
+            const bare = revealed and !c.l.touch.hover;
+            const hot = bare or c.hovered(i, if (m.hover) |h| h.ancestor else false);
             const when: motion.Moment = .{ .now = c.now, .reduced = c.l.reduced, .hovered = hot };
             const pose = e.motion.step(m, s, spot, when);
             const goal = e.motion.view(m, s, motion.far_ms, c.l.reduced);
@@ -1384,6 +1387,7 @@ pub const Layout = struct {
     insets: [4]f32 = @splat(0),
     keyboard: Rect = .{},
     touch: Touch = .{},
+    zoom: f32 = 1,
     sheet: Sheet = .{},
     grid: [2]f32 = tokens.look.dark.grid,
     table: tokens.MotionTable = .standard,

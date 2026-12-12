@@ -560,7 +560,8 @@ pub const TipTracker = struct {
             closed = true;
         };
         t.id = ix.tip.id;
-        const waits = t.id != 0 and scaled == .motion and overlay.* == null;
+        const hovers = ix.layout.touch.hover;
+        const waits = t.id != 0 and scaled == .motion and overlay.* == null and hovers;
         t.due_ms = if (waits) now_ms + t.delay_ms else 0;
         return closed;
     }
@@ -1045,4 +1046,44 @@ test "TipTracker schedules tooltip on hover, opens on poll, and closes on leave"
     ix.event(arena.allocator(), .leave);
     try std.testing.expect(tracker.noteInput(&overlay, &ix, .leave, 1520));
     try std.testing.expect(overlay == null and tracker.due_ms == 0 and tracker.id == 0);
+}
+
+test "TipTracker opens no tooltip when the touch layout has no hover" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var item = fixtures.button("edge");
+    item.tip = "Drag to resize";
+    const list = [_]types.Node{item};
+    const boxes = [_]layout.Box{fixtures.box(0, 0, 40, 40, 0)};
+    const scenes = [_]interact.Scene{.{ .id = 1, .list = &list, .boxes = &boxes }};
+    var events: @import("loop").Loop = try .init(std.testing.allocator, .{});
+    defer events.deinit();
+    var win: window.Window = undefined;
+    try fixtures.idleWindow(&win, &events);
+    var lay: layout.Layout = .{ .gpa = std.testing.allocator, .texts = undefined };
+    lay.touch.hover = false;
+    defer {
+        lay.gpa.free(lay.hover.id);
+        lay.gpa.free(lay.host.id);
+    }
+    var ix: interact.Interact = .{
+        .gpa = std.testing.allocator,
+        .win = &win,
+        .painter = undefined,
+        .texts = undefined,
+        .layout = &lay,
+        .sink = undefined,
+        .scenes = &scenes,
+    };
+    defer ix.assign(&ix.hover, 0, null);
+    var tips: Tips = .{};
+    var overlay: ?Overlay = null;
+    var tracker: TipTracker = .{};
+    const move: window.Event = .{ .motion = .{ .x = 10, .y = 10 } };
+    ix.event(arena.allocator(), move);
+    try std.testing.expect(!tracker.noteInput(&overlay, &ix, move, 1000));
+    try std.testing.expectEqual(@as(i64, 0), tracker.due_ms);
+    const dark = &tokens.dark_theme;
+    try std.testing.expect(!tracker.poll(&tips, &overlay, &ix, arena.allocator(), dark, 1500));
+    try std.testing.expect(overlay == null);
 }
