@@ -48,7 +48,8 @@ fn boxy(n: *const Node) bool {
 }
 
 pub fn pressFloor(n: *const Node, size: [2]f32, least: f32) [2]f32 {
-    const kept = n.widget == .toggle or n.widget == .range;
+    const drawn = !boxy(n) and n.style.width != null and n.style.height != null;
+    const kept = n.widget == .toggle or n.widget == .range or drawn;
     const grown = !kept and pressable(n, least);
     return if (grown) .{ @max(size[0], least), @max(size[1], least) } else size;
 }
