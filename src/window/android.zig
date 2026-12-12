@@ -109,7 +109,6 @@ extern fn AKeyEvent_getMetaState(event: *const InputEvent) i32;
 extern fn AConfiguration_new() ?*Configuration;
 extern fn AConfiguration_delete(config: *Configuration) void;
 extern fn AConfiguration_fromAssetManager(config: *Configuration, assets: ?*anyopaque) void;
-extern fn AConfiguration_getDensity(config: *Configuration) i32;
 extern fn AConfiguration_getUiModeNight(config: *Configuration) i32;
 extern fn __system_property_get(name: [*:0]const u8, value: [*]u8) c_int;
 extern fn ASensorManager_getInstanceForPackage(package: [*:0]const u8) ?*SensorManager;
@@ -694,12 +693,10 @@ fn readConfig(activity: *Activity) void {
     const config = AConfiguration_new() orelse return;
     defer AConfiguration_delete(config);
     AConfiguration_fromAssetManager(config, activity.asset_manager);
-    const density = AConfiguration_getDensity(config);
     const night = AConfiguration_getUiModeNight(config) == night_yes;
     var traits: [92]u8 = @splat(0);
     const length = __system_property_get("ro.build.characteristics", &traits);
     const s = hold();
-    s.state.density = density;
     s.state.device = input.deviceOf(traits[0..@intCast(@max(length, 0))]);
     s.state.night = night;
     const waker = s.wake;
@@ -962,6 +959,7 @@ const natives = [_]Native{
     .{ .name = "pull", .signature = "()V", .function = @ptrCast(&onPull) },
     .{ .name = "keyboard", .signature = "(I)V", .function = @ptrCast(&onKeyboard) },
     .{ .name = "back", .signature = "()V", .function = @ptrCast(&onBack) },
+    .{ .name = "density", .signature = "(I)V", .function = @ptrCast(&onDensity) },
 };
 
 fn invoke(vm: Vm, comptime index: usize, comptime F: type) F {
@@ -1036,6 +1034,10 @@ fn onPull(env: Env, this: ?*anyopaque) callconv(.c) void {
 
 fn onKeyboard(_: Env, _: ?*anyopaque, bottom: i32) callconv(.c) void {
     change("ime", bottom);
+}
+
+fn onDensity(_: Env, _: ?*anyopaque, dpi: i32) callconv(.c) void {
+    change("density", dpi);
 }
 
 fn setText(

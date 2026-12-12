@@ -3,6 +3,7 @@
 package org.zui.kit;
 
 import android.app.NativeActivity;
+import android.content.res.Configuration;
 import android.os.Build;
 import android.os.Bundle;
 import android.view.View;
@@ -37,9 +38,12 @@ public class KitActivity extends NativeActivity {
 
     native void keyboard(int bottom);
 
+    native void density(int dpi);
+
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        density(getResources().getConfiguration().densityDpi);
         if (Build.VERSION.SDK_INT >= 33) {
             int priority = OnBackInvokedDispatcher.PRIORITY_DEFAULT;
             getOnBackInvokedDispatcher().registerOnBackInvokedCallback(priority, this::back);
@@ -51,6 +55,12 @@ public class KitActivity extends NativeActivity {
             keyboard(insets.getInsets(WindowInsets.Type.ime()).bottom);
             return view.onApplyWindowInsets(insets);
         });
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration config) {
+        super.onConfigurationChanged(config);
+        density(config.densityDpi);
     }
 
     public void sync() {

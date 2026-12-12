@@ -167,6 +167,12 @@ test "density converts to a scale against 160 dpi" {
     try std.testing.expectEqual(@as(u32, 393), logical(1080, 2.75));
 }
 
+test "a density change from the configuration gives the new scale and width" {
+    try std.testing.expectEqual(@as(f32, 2.875), scaleOf(460));
+    try std.testing.expectEqual(@as(u32, 287), logical(824, scaleOf(460)));
+    try std.testing.expectEqual(@as(u32, 573), logical(824, scaleOf(230)));
+}
+
 test "the device characteristics give the device kind, without a tablet trait it is a phone" {
     try std.testing.expectEqual(api.DeviceKind.tablet, deviceOf("tablet"));
     try std.testing.expectEqual(api.DeviceKind.tablet, deviceOf("nosdcard,tablet"));
