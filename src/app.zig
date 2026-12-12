@@ -1075,15 +1075,12 @@ test "a press draws at once inside the frame gap, then frames wait; a press clos
     };
     defer texts.fonts.deinit();
     var lay: layout_module.Layout = .{ .gpa = a, .texts = undefined };
-    var touch: interact_module.Interact = .{
-        .gpa = a,
+    var touch = fixtures.interact(a, .{
         .win = &win,
         .painter = &painter,
         .texts = &texts,
         .layout = &lay,
-        .sink = undefined,
-        .scenes = &.{},
-    };
+    });
     var stub: StubHost = .{};
     var d: Driver = .{
         .gpa = a,
@@ -1150,15 +1147,8 @@ test "a rest after new input waits one rest delay, keeps its step and does no wo
     var clock: loop.ManualClock = .{};
     var events: loop.Loop = try .init(std.testing.allocator, .{ .clock = .{ .manual = &clock } });
     defer events.deinit();
-    var touch: interact_module.Interact = .{
-        .gpa = std.testing.allocator,
-        .win = undefined,
-        .painter = undefined,
-        .texts = undefined,
-        .layout = undefined,
-        .sink = undefined,
-        .input_ns = 20,
-    };
+    var touch = fixtures.interact(std.testing.allocator, .{});
+    touch.input_ns = 20;
     const handle = loop.EventLoop.from(&events);
     var stub: StubHost = .{};
     var d: Driver = .{
@@ -1207,15 +1197,13 @@ test "a frame that stops before it sets scenes keeps no scene in the arena it re
     var lay: layout_module.Layout = .{ .gpa = a, .texts = undefined };
     const list = [_]types.Node{fixtures.button("b")};
     const boxes = [_]interact_module.Box{fixtures.box(0, 0, 40, 20, 0)};
-    var touch: interact_module.Interact = .{
-        .gpa = a,
+    var touch = fixtures.interact(a, .{
         .win = &win,
         .painter = &painter,
         .texts = &texts,
         .layout = &lay,
-        .sink = undefined,
         .scenes = &.{.{ .id = 1, .handler = null, .list = &list, .boxes = &boxes }},
-    };
+    });
     var stub: StubHost = .{};
     var d: Driver = .{
         .gpa = a,
@@ -1289,15 +1277,12 @@ test "a tooltip shows its text after the pointer rests and hides when the pointe
     var list = [_]types.Node{fixtures.button("b")};
     list[0].tip = "Drag to resize";
     const boxes = [_]interact_module.Box{fixtures.box(0, 0, 40, 20, 0)};
-    var touch: interact_module.Interact = .{
-        .gpa = a,
+    var touch = fixtures.interact(a, .{
         .win = &win,
         .painter = &painter,
-        .texts = undefined,
         .layout = &lay,
-        .sink = undefined,
         .scenes = &.{.{ .id = 1, .handler = null, .list = &list, .boxes = &boxes }},
-    };
+    });
     var stub: StubHost = .{};
     var d: Driver = .{
         .gpa = a,
@@ -1348,14 +1333,7 @@ test "timed merges host wake with tooltip timer and purgeDecode drops queued ask
             list.deinit(gpa);
         }
     }
-    var touch: interact_module.Interact = .{
-        .gpa = gpa,
-        .win = &win,
-        .painter = undefined,
-        .texts = undefined,
-        .layout = undefined,
-        .sink = undefined,
-    };
+    var touch = fixtures.interact(gpa, .{ .win = &win });
     defer {
         var it = touch.asked.keyIterator();
         while (it.next()) |k| gpa.free(k.*);

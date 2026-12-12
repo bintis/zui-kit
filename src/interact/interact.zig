@@ -645,14 +645,7 @@ test "a popup that takes the focus inside a focus width box asks for a layout pa
     };
     const boxes = l.arrange(state.allocator(), task);
     const scenes = [_]Scene{.{ .id = 1, .list = &list, .boxes = boxes }};
-    var i: Interact = .{
-        .gpa = std.testing.allocator,
-        .win = &win,
-        .painter = undefined,
-        .texts = undefined,
-        .layout = &l,
-        .sink = undefined,
-    };
+    var i = fixtures.interact(std.testing.allocator, .{ .win = &win, .layout = &l });
     defer i.assign(&i.focus_ref, 0, null);
     i.assign(&i.focus_ref, 1, "go");
     i.setScenes(&scenes);
@@ -684,15 +677,7 @@ test "a point over a sliding list is tested at the place where the row is drawn"
         .boxes = &boxes,
         .frames = &frames,
     }};
-    const i: Interact = .{
-        .gpa = std.testing.allocator,
-        .win = undefined,
-        .painter = undefined,
-        .texts = undefined,
-        .layout = &l,
-        .sink = undefined,
-        .scenes = &scenes,
-    };
+    const i = fixtures.interact(std.testing.allocator, .{ .layout = &l, .scenes = &scenes });
     try std.testing.expectEqual(@as(u32, 1), i.hit(.{ 50, 50 }).?.n);
     try std.testing.expectEqual(@as(u32, 0), i.hit(.{ 50, 10 }).?.n);
 }
@@ -731,15 +716,7 @@ test "a point over a list that slid back on the GPU hits the row drawn there" {
     l.stale = false;
     try std.testing.expect(l.scrollBy(1, "list", .{ 0, -100 }, null, 0));
     try std.testing.expect(!l.stale);
-    const i: Interact = .{
-        .gpa = std.testing.allocator,
-        .win = undefined,
-        .painter = undefined,
-        .texts = undefined,
-        .layout = &l,
-        .sink = undefined,
-        .scenes = &scenes,
-    };
+    const i = fixtures.interact(std.testing.allocator, .{ .layout = &l, .scenes = &scenes });
     for (0..2) |pass| {
         if (pass == 1) scenes[0].boxes = l.arrange(a, task);
         if (pass == 1) scenes[0].frames = l.frames(1);
@@ -788,15 +765,7 @@ test "a press inside a clipped row of a list that slid on the GPU hits the contr
     l.stale = false;
     try std.testing.expect(l.scrollBy(1, "list", .{ 0, -40 }, null, 0));
     try std.testing.expect(!l.stale);
-    const i: Interact = .{
-        .gpa = std.testing.allocator,
-        .win = undefined,
-        .painter = undefined,
-        .texts = undefined,
-        .layout = &l,
-        .sink = undefined,
-        .scenes = &scenes,
-    };
+    const i = fixtures.interact(std.testing.allocator, .{ .layout = &l, .scenes = &scenes });
     try std.testing.expectEqual(-40, i.rest(scenes[0], scenes[0].boxes[4].frame, .{ 0, 0 }, 0)[1]);
     try std.testing.expectEqual(@as(u32, 4), i.hit(.{ 15, 30 }).?.n);
     try std.testing.expectEqual(@as(u32, 3), i.hit(.{ 60, 30 }).?.n);
@@ -879,14 +848,7 @@ test "a covered list whose layout rows moved asks one more frame so the new rows
     const map = &l.scenes.getPtr(1).?.map;
     try map.put(l.gpa, hash(0, "list"), .{ .rows = .{ .first = 0, .end = 13 } });
     const scenes = [_]Scene{.{ .id = 1, .handler = handler, .list = &list, .boxes = &boxes }};
-    var i: Interact = .{
-        .gpa = std.testing.allocator,
-        .win = &win,
-        .painter = undefined,
-        .texts = undefined,
-        .layout = &l,
-        .sink = undefined,
-    };
+    var i = fixtures.interact(std.testing.allocator, .{ .win = &win, .layout = &l });
     defer i.rows.deinit(i.gpa);
     i.setScenes(&scenes);
     try std.testing.expect(!i.stale);

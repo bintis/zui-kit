@@ -535,11 +535,8 @@ test "a small picture shows until the large one arrives, and the change damages 
     defer painter.arena.deinit();
     var l: layout.Layout = .{ .gpa = gpa, .texts = undefined };
     var host: Host = .{};
-    var i: root.Interact = .{
-        .gpa = gpa,
-        .win = undefined,
+    var i = fixtures.interact(gpa, .{
         .painter = &painter,
-        .texts = undefined,
         .layout = &l,
         .sink = .{
             .context = &host,
@@ -547,7 +544,7 @@ test "a small picture shows until the large one arrives, and the change damages 
             .key = Host.key,
             .picture = Host.picture,
         },
-    };
+    });
     defer {
         var it = i.asked.keyIterator();
         while (it.next()) |k| gpa.free(k.*);
@@ -699,14 +696,7 @@ test "a flat look gets no added arrival, a liquid look gets one only while a len
     defer painter.arena.deinit();
     defer if (comptime features.active.glass) painter.stage.deinit(painter.gpa);
     var l: layout.Layout = .{ .gpa = std.testing.allocator, .texts = undefined };
-    var i: root.Interact = .{
-        .gpa = std.testing.allocator,
-        .win = undefined,
-        .painter = &painter,
-        .texts = undefined,
-        .layout = &l,
-        .sink = undefined,
-    };
+    var i = fixtures.interact(std.testing.allocator, .{ .painter = &painter, .layout = &l });
     const sc: root.Scene = .{ .id = 1, .handler = null, .list = &list, .boxes = &boxes };
     i.scenes = &.{sc};
     var go = "go".*;
@@ -752,14 +742,7 @@ test "a panel that asks for frost gets one pane with the panel radius only in th
     };
     defer painter.arena.deinit();
     var l: layout.Layout = .{ .gpa = std.testing.allocator, .texts = undefined };
-    var i: root.Interact = .{
-        .gpa = std.testing.allocator,
-        .win = undefined,
-        .painter = &painter,
-        .texts = undefined,
-        .layout = &l,
-        .sink = undefined,
-    };
+    var i = fixtures.interact(std.testing.allocator, .{ .painter = &painter, .layout = &l });
     const sc: root.Scene = .{ .id = 1, .list = &list, .boxes = &boxes, .shape = .{ .round = 12 } };
     i.scenes = &.{sc};
     for ([_]tokens.Look{ tokens.look.dark, tokens.look.liquid }) |look| {
@@ -828,14 +811,7 @@ test "walk: hover ink unless selected, hide_lift draws no lift, a press lifts it
     var option = "option".*;
     var row = "row".*;
     var l: layout.Layout = .{ .gpa = std.testing.allocator, .texts = undefined };
-    var i: root.Interact = .{
-        .gpa = std.testing.allocator,
-        .win = undefined,
-        .painter = &painter,
-        .texts = undefined,
-        .layout = &l,
-        .sink = undefined,
-    };
+    var i = fixtures.interact(std.testing.allocator, .{ .painter = &painter, .layout = &l });
     const sc: root.Scene = .{ .id = 1, .handler = null, .list = &list, .boxes = &boxes };
     i.scenes = &.{sc};
     for ([_]struct { hovered: []u8, picked: bool, lights: bool }{
@@ -1016,14 +992,7 @@ test "the exit of a frame reaches the group that the painter pushes, and a still
         .boxes = &.{},
         .frames = &frames,
     };
-    var i: root.Interact = .{
-        .gpa = std.testing.allocator,
-        .win = undefined,
-        .painter = &painter,
-        .texts = undefined,
-        .layout = undefined,
-        .sink = undefined,
-    };
+    var i = fixtures.interact(std.testing.allocator, .{ .painter = &painter });
     var stack: Stack = .{};
     reach(&i, sc, &stack, 0, 1);
     const ops = painter.layers[0].items;
@@ -1094,14 +1063,7 @@ test "a turned child of a rounded clipping card is cut by the card shape outside
     };
     defer painter.arena.deinit();
     var l: layout.Layout = .{ .gpa = std.testing.allocator, .texts = undefined };
-    var i: root.Interact = .{
-        .gpa = std.testing.allocator,
-        .win = undefined,
-        .painter = &painter,
-        .texts = undefined,
-        .layout = &l,
-        .sink = undefined,
-    };
+    var i = fixtures.interact(std.testing.allocator, .{ .painter = &painter, .layout = &l });
     walk(
         &i,
         .{ .id = 1, .handler = null, .list = &list, .boxes = &boxes, .frames = &frames },
@@ -1148,14 +1110,7 @@ test "blurred or backdrop_blur uses a layer; tone-only uses a plain group" {
     painter.blur_scale = tokens.glass.strong;
     defer painter.arena.deinit();
     var l: layout.Layout = .{ .gpa = std.testing.allocator, .texts = undefined };
-    var i: root.Interact = .{
-        .gpa = std.testing.allocator,
-        .win = undefined,
-        .painter = &painter,
-        .texts = undefined,
-        .layout = &l,
-        .sink = undefined,
-    };
+    var i = fixtures.interact(std.testing.allocator, .{ .painter = &painter, .layout = &l });
     walk(&i, .{ .id = 1, .handler = null, .list = &list, .boxes = &boxes }, 0, 1);
     const ops = painter.layers[0].items;
     try std.testing.expect(ops.len > 2 and ops[ops.len - 1] == .pop);
@@ -1194,14 +1149,7 @@ test "a leaf picture fades in its own draw; a container, a border or a scale kee
     };
     defer painter.arena.deinit();
     var l: layout.Layout = .{ .gpa = gpa, .texts = undefined };
-    var i: root.Interact = .{
-        .gpa = gpa,
-        .win = undefined,
-        .painter = &painter,
-        .texts = undefined,
-        .layout = &l,
-        .sink = undefined,
-    };
+    var i = fixtures.interact(gpa, .{ .painter = &painter, .layout = &l });
     const faded: types.Paint = .{ .image_fit = .cover, .edge_fade_percent = .{ 0, 0, 0, 60 } };
     const lit: types.Motion = .{ .hover = .{ .ancestor = true, .opacity = .{ 0.2, 0.32 } } };
     const grown: types.Motion = .{ .hover = .{ .grow = .{ 4, 4 } } };
@@ -1283,14 +1231,7 @@ test "column resize dividers hide at rest, dim on header hover, and glow accent 
         .depth = 1,
     };
     defer painter.arena.deinit();
-    var i: root.Interact = .{
-        .gpa = std.testing.allocator,
-        .win = undefined,
-        .painter = &painter,
-        .texts = undefined,
-        .layout = undefined,
-        .sink = undefined,
-    };
+    var i = fixtures.interact(std.testing.allocator, .{ .painter = &painter });
     var tbl = "tbl".*;
     const sc: root.Scene = .{ .id = 1, .handler = null, .list = &list, .boxes = &boxes };
     const hover: Head = .{ .slot = 0, .edge = false };
@@ -1349,14 +1290,7 @@ test "a glass window_surface paints a translucent veil over the backdrop, opaque
     };
     defer painter.arena.deinit();
     var l: layout.Layout = .{ .gpa = std.testing.allocator, .texts = undefined };
-    var i: root.Interact = .{
-        .gpa = std.testing.allocator,
-        .win = undefined,
-        .painter = &painter,
-        .texts = undefined,
-        .layout = &l,
-        .sink = undefined,
-    };
+    var i = fixtures.interact(std.testing.allocator, .{ .painter = &painter, .layout = &l });
     const sc: root.Scene = .{ .id = 1, .handler = null, .list = &list, .boxes = &boxes };
     walk(&i, sc, std.math.minInt(i32), 1000);
     var filled: ?units.Color = null;
@@ -1430,14 +1364,7 @@ test "a translated clipped container shifts its inset child once, never twice" {
         .depth = 1,
     };
     defer pt.arena.deinit();
-    var ix: root.Interact = .{
-        .gpa = std.testing.allocator,
-        .win = undefined,
-        .painter = &pt,
-        .texts = undefined,
-        .layout = &l,
-        .sink = undefined,
-    };
+    var ix = fixtures.interact(std.testing.allocator, .{ .painter = &pt, .layout = &l });
     const bsc: root.Scene = .{ .id = 2, .handler = null, .list = &blist, .boxes = &bbox };
     walk(&ix, bsc, std.math.minInt(i32), 1000);
     var round_seen: ?usize = null;
@@ -1510,14 +1437,7 @@ test "a rounded bar cuts its own nodes at its rim, but not its open popup above 
     };
     defer painter.arena.deinit();
     var l: layout.Layout = .{ .gpa = std.testing.allocator, .texts = undefined };
-    var i: root.Interact = .{
-        .gpa = std.testing.allocator,
-        .win = undefined,
-        .painter = &painter,
-        .texts = undefined,
-        .layout = &l,
-        .sink = undefined,
-    };
+    var i = fixtures.interact(std.testing.allocator, .{ .painter = &painter, .layout = &l });
     const shape: root.Shape = .{ .round = 12 };
     const sc: root.Scene = .{
         .id = 1,
@@ -1563,14 +1483,7 @@ test "a page change damages the page and two route rows, not the bar, the edge o
     };
     defer painter.arena.deinit();
     var l: layout.Layout = .{ .gpa = gpa, .texts = undefined };
-    var i: root.Interact = .{
-        .gpa = gpa,
-        .win = undefined,
-        .painter = &painter,
-        .texts = undefined,
-        .layout = &l,
-        .sink = undefined,
-    };
+    var i = fixtures.interact(gpa, .{ .painter = &painter, .layout = &l });
     const dark: types.Style = .{ .background = .{ 0.1, 0.1, 0.1, 1 } };
     const lit: types.Style = .{ .background = .{ 0.8, 0.6, 0.2, 1 } };
     const raised = 2000;

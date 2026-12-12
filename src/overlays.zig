@@ -772,15 +772,11 @@ test "handleKey navigates enabled menu rows, picks on enter, and closes on escap
     const scenes = [_]interact.Scene{
         .{ .id = scene_id, .list = overlay.?.list, .boxes = &.{} },
     };
-    var ix: interact.Interact = .{
-        .gpa = std.testing.allocator,
+    var ix = fixtures.interact(std.testing.allocator, .{
         .win = &win,
-        .painter = undefined,
-        .texts = undefined,
         .layout = &lay,
-        .sink = undefined,
         .scenes = &scenes,
-    };
+    });
     defer ix.assign(&ix.focus_ref, 0, null);
     const down_k = std.mem.zeroInit(window.Key, .{ .sym = 0xff54, .down = true });
     const up_k = std.mem.zeroInit(window.Key, .{ .sym = 0xff52, .down = true });
@@ -814,15 +810,11 @@ test "TipTracker schedules tooltip on hover, opens on poll, and closes on leave"
         lay.gpa.free(lay.hover.id);
         lay.gpa.free(lay.host.id);
     }
-    var ix: interact.Interact = .{
-        .gpa = std.testing.allocator,
+    var ix = fixtures.interact(std.testing.allocator, .{
         .win = &win,
-        .painter = undefined,
-        .texts = undefined,
         .layout = &lay,
-        .sink = undefined,
         .scenes = &scenes,
-    };
+    });
     defer ix.assign(&ix.hover, 0, null);
     var tips: Tips = .{};
     var overlay: ?Overlay = null;

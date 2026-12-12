@@ -833,15 +833,12 @@ test "an edge hovers at its middle and presses on its line, the strip only at it
         .key = kbd.Probe.taken,
         .picture = kbd.Probe.picture,
     };
-    var i: Interact = .{
-        .gpa = std.testing.allocator,
+    var i = fixtures.interact(std.testing.allocator, .{
         .win = &win,
-        .painter = undefined,
-        .texts = undefined,
         .layout = &l,
         .sink = sink,
         .scenes = &scenes,
-    };
+    });
     var state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer {
         state.deinit();
@@ -1100,15 +1097,12 @@ test "a wheel that scrolls the page closes the menu that a secondary press opene
         .key = kbd.Probe.taken,
         .picture = kbd.Probe.picture,
     };
-    var i: Interact = .{
-        .gpa = std.testing.allocator,
+    var i = fixtures.interact(std.testing.allocator, .{
         .win = &win,
-        .painter = undefined,
-        .texts = undefined,
         .layout = &l,
         .sink = sink,
         .scenes = &scenes,
-    };
+    });
     var state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer state.deinit();
     const arena = state.allocator();
@@ -1189,15 +1183,12 @@ test "a row popup after the closed pointer menu of its row stays open on a focus
         .key = kbd.Probe.taken,
         .picture = kbd.Probe.picture,
     };
-    var i: Interact = .{
-        .gpa = std.testing.allocator,
+    var i = fixtures.interact(std.testing.allocator, .{
         .win = &win,
-        .painter = undefined,
-        .texts = undefined,
         .layout = &l,
         .sink = sink,
         .scenes = &scenes,
-    };
+    });
     i.event(arena, .{ .focus = false });
     try std.testing.expectEqualStrings("", probe.sent);
     l.pointed = .{ .scene = 1, .key = row, .at = .{ 50, 40 } };
@@ -1250,15 +1241,12 @@ test "a press in a submenu also presses the menu of its row, a press in a row me
         .key = kbd.Probe.taken,
         .picture = kbd.Probe.picture,
     };
-    var i: Interact = .{
-        .gpa = std.testing.allocator,
+    var i = fixtures.interact(std.testing.allocator, .{
         .win = &win,
-        .painter = undefined,
-        .texts = undefined,
         .layout = &l,
         .sink = sink,
         .scenes = &scenes,
-    };
+    });
     var state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer state.deinit();
     const arena = state.allocator();
@@ -1507,15 +1495,12 @@ test "a grid scroll that moves the rows under a hovered tile leaves no tile hove
         .key = kbd.Probe.taken,
         .picture = kbd.Probe.picture,
     };
-    var i: Interact = .{
-        .gpa = std.testing.allocator,
+    var i = fixtures.interact(std.testing.allocator, .{
         .win = &win,
-        .painter = undefined,
-        .texts = undefined,
         .layout = &l,
         .sink = sink,
         .scenes = &scenes,
-    };
+    });
     defer i.assign(&i.hover, 0, null);
     var state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer state.deinit();
@@ -1590,15 +1575,12 @@ test "a press on a thumb that slid on the GPU holds the list, a drag moves the t
         .trace = false,
     };
     defer painter.arena.deinit();
-    var i: Interact = .{
-        .gpa = gpa,
+    var i = fixtures.interact(gpa, .{
         .win = &win,
         .painter = &painter,
-        .texts = undefined,
         .layout = &l,
-        .sink = undefined,
         .scenes = &scenes,
-    };
+    });
     defer i.assign(&i.press, 0, null);
     var state = std.heap.ArenaAllocator.init(gpa);
     defer state.deinit();

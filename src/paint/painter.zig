@@ -1019,7 +1019,7 @@ test "a resize event damages the window only when the size, the scale or the zoo
     var painter: Painter = .{
         .gpa = std.testing.allocator,
         .canvas = canvas,
-        .scene = undefined,
+        .scene = canvas.scene(0),
         .arena = .init(std.testing.allocator),
         .trace = false,
     };
@@ -1041,7 +1041,7 @@ test "a picture belongs to the outermost group that draws it" {
     var painter: Painter = .{
         .gpa = gpa,
         .canvas = canvas,
-        .scene = undefined,
+        .scene = canvas.scene(0),
         .arena = .init(gpa),
         .trace = false,
         .depth = 1,
