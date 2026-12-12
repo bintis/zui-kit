@@ -1016,3 +1016,37 @@ test "a hover sends its motion over the shared motion token and reduced motion s
     }
     try std.testing.expectEqual(@as(f64, 200), tokens.motion.ms);
 }
+
+test "a popup in a popup row of a sheet opens in the flow under its row" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var l: Layout = .{ .gpa = std.testing.allocator, .texts = undefined };
+    defer dropScenes(&l);
+    defer l.gpa.free(l.hover.id);
+    l.screen = .{ .w = 360, .h = 780 };
+    l.touch = .{ .popups = .sheet, .min_press_pt = 44, .hover = false };
+    const frame: types.Style = .{ .width = 360, .height = 780 };
+    const menu: types.Style = .{ .inset = .{ 0, 0, null, null }, .width = 100 };
+    const line: types.Style = .{ .full_width = true, .height = 34 };
+    const sub: types.Style = .{ .inset = .{ 0, 0, null, null }, .width = 200 };
+    const open = fixtures.popup(true);
+    var all = [_]Node{
+        fixtures.node("root", .container, &frame), fixtures.node("menu", open, &menu),
+        fixtures.node("row", .container, &line),   fixtures.node("pick", .container, &line),
+        fixtures.node("sub", open, &sub),
+    };
+    const ends = [_]u32{ 5, 5, 5, 4, 5 };
+    const ups = [_]u32{ types.none, 0, 1, 2, 2 };
+    for (&all, ends, ups) |*n, end, up| {
+        n.end = end;
+        n.parent = up;
+    }
+    l.mark(&l.hover, 1, "row");
+    const task: Arrange = .{ .scene = 1, .list = &all, .area = l.screen, .now_ns = 0 };
+    const boxes = l.arrange(arena.allocator(), task);
+    try std.testing.expect(boxes[1].shown and boxes[4].shown);
+    try fixtures.expectRect(.{ .x = 8, .y = 714, .w = 344, .h = 58 }, boxes[1].rect);
+    const row = boxes[2].rect;
+    try fixtures.expectRect(.{ .x = 38, .y = row.y + row.h, .w = 308, .h = 12 }, boxes[4].rect);
+    try std.testing.expect(boxes[4].rect.y + boxes[4].rect.h <= boxes[1].rect.y + boxes[1].rect.h);
+}

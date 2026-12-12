@@ -219,3 +219,57 @@ test "a panel of a narrow button near the right edge ends at the right edge of t
     try fixtures.expectRect(.{ .x = 128, .y = 30, .w = 232, .h = 12 }, boxes[3].rect);
     try std.testing.expectEqual(boxes[2].rect.x + boxes[2].rect.w, boxes[3].rect.x + 232);
 }
+
+fn sheetOf(screen: units.Rect, insets: [4]f32, keyboard: units.Rect, tall: f32) !units.Rect {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const l = try layout.Layout.open(std.testing.allocator, undefined);
+    defer l.close();
+    l.screen = screen;
+    l.insets = insets;
+    l.keyboard = keyboard;
+    l.touch = .{ .popups = .sheet, .min_press_pt = 44, .hover = false };
+    const bar: types.Style = .{ .row = true, .width = screen.w, .height = 40 };
+    const tool: types.Style = .{ .width = 36, .height = 36 };
+    const pinned: types.Style = .{ .inset = .{ 0, 0, null, null } };
+    const body: types.Style = .{ .width = 288, .height = tall };
+    var all = [_]types.Node{
+        fixtures.node("bar", .container, &bar),
+        fixtures.node("at", .container, &tool),
+        fixtures.node("pop", fixtures.popup(true), &pinned),
+        fixtures.node("body", .container, &body),
+    };
+    const ups = [_]u32{ types.none, 0, 1, 2 };
+    for (&all, ups) |*n, up| {
+        n.end = 4;
+        n.parent = up;
+    }
+    const task: layout.Arrange = .{ .scene = 1, .list = &all, .area = screen, .now_ns = 0 };
+    const boxes = l.arrange(arena.allocator(), task);
+    try std.testing.expect(boxes[2].shown);
+    return boxes[2].rect;
+}
+
+test "a root popup in sheet mode sits centred at the bottom of the space at every space size" {
+    const none: [4]f32 = @splat(0);
+    const phone: units.Rect = .{ .w = 360, .h = 780 };
+    try fixtures.expectRect(
+        .{ .x = 8, .y = 640, .w = 344, .h = 132 },
+        try sheetOf(phone, none, .{}, 120),
+    );
+    const tall: units.Rect = .{ .w = 402, .h = 874 };
+    try fixtures.expectRect(
+        .{ .x = 8, .y = 700, .w = 386, .h = 132 },
+        try sheetOf(tall, .{ 62, 0, 34, 0 }, .{}, 120),
+    );
+    const wide: units.Rect = .{ .w = 900, .h = 400 };
+    try fixtures.expectRect(
+        .{ .x = 210, .y = 104, .w = 480, .h = 288 },
+        try sheetOf(wide, none, .{}, 400),
+    );
+    const keys: units.Rect = .{ .x = 0, .y = 480, .w = 360, .h = 300 };
+    try fixtures.expectRect(
+        .{ .x = 8, .y = 340, .w = 344, .h = 132 },
+        try sheetOf(phone, .{ 0, 0, 34, 0 }, keys, 120),
+    );
+}
