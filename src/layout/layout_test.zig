@@ -990,3 +990,80 @@ test "a hover sends its motion over the shared motion token and reduced motion s
     }
     try std.testing.expectEqual(@as(f64, 200), tokens.motion.ms);
 }
+
+test "a new jump request on a list in a scroll box puts its row at the top once" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var l: Layout = .{ .gpa = std.testing.allocator, .texts = undefined };
+    defer dropScenes(&l);
+    const wrap: types.Style = .{ .width = 200, .height = 400, .scroll_y = true };
+    const wide: types.Style = .{ .full_width = true };
+    var wl = list.flat(1000, 0);
+    wl.anchor = .{ .request = 0, .index = 300 };
+    var all = [_]Node{
+        fixtures.node("wrap", .container, &wrap),
+        fixtures.node("list", .{ .window_list = wl }, &wide),
+    };
+    adopt(&all);
+    const task: Arrange = .{
+        .scene = 1,
+        .list = &all,
+        .area = .{ .x = 0, .y = 0, .w = 400, .h = 500 },
+        .now_ns = 0,
+    };
+    _ = l.arrange(arena.allocator(), task);
+    try std.testing.expectEqual(0, l.find(1, "wrap").?.scroll[1]);
+    all[1].widget.window_list.anchor.?.request = 5;
+    _ = l.arrange(arena.allocator(), task);
+    try std.testing.expectEqual(300 * 20, l.find(1, "wrap").?.scroll[1]);
+    l.find(1, "wrap").?.scroll[1] = 40;
+    _ = l.arrange(arena.allocator(), task);
+    try std.testing.expectEqual(40, l.find(1, "wrap").?.scroll[1]);
+    all[1].widget.window_list.anchor.?.request = 0;
+    _ = l.arrange(arena.allocator(), task);
+    try std.testing.expectEqual(40, l.find(1, "wrap").?.scroll[1]);
+}
+
+test "a list in a scroll box gives its first visible row as the top row" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var l: Layout = .{ .gpa = std.testing.allocator, .texts = undefined };
+    defer dropScenes(&l);
+    const wrap: types.Style = .{ .width = 200, .height = 400, .scroll_y = true };
+    const wide: types.Style = .{ .full_width = true };
+    var all = [_]Node{
+        fixtures.node("wrap", .container, &wrap),
+        fixtures.node("list", .{ .window_list = list.flat(1000, 0) }, &wide),
+    };
+    adopt(&all);
+    const task: Arrange = .{
+        .scene = 1,
+        .list = &all,
+        .area = .{ .x = 0, .y = 0, .w = 400, .h = 500 },
+        .now_ns = 0,
+    };
+    _ = l.arrange(arena.allocator(), task);
+    try std.testing.expectEqual(0, l.rows(1, "list").?.top);
+    l.scrollTo(1, "wrap", .{ 0, 2015 }, 0);
+    _ = l.arrange(arena.allocator(), task);
+    const rows = l.rows(1, "list").?;
+    try std.testing.expectEqual(101, rows.top);
+    try std.testing.expect(rows.first <= rows.top and rows.top < rows.end);
+}
+
+test "a row in the built reach past the sight is ahead and a row in the sight is not" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var l: Layout = .{ .gpa = std.testing.allocator, .texts = undefined };
+    defer dropScenes(&l);
+    const wrap: types.Style = .{ .width = 200, .height = 400, .scroll_y = true };
+    const row: types.Style = .{ .width = 200, .height = 20 };
+    var all: [61]Node = @splat(fixtures.node("row", .container, &row));
+    all[0] = fixtures.node("wrap", .container, &wrap);
+    adopt(&all);
+    _ = arranged(&l, arena.allocator(), &all);
+    l.scrollTo(1, "wrap", .{ 0, 0 }, 0);
+    const boxes = arranged(&l, arena.allocator(), &all);
+    try std.testing.expect(boxes[1].shown and !boxes[1].ahead);
+    try std.testing.expect(boxes[26].shown and boxes[26].ahead);
+}

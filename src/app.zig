@@ -22,7 +22,6 @@ const log = std.log.scoped(.app);
 
 pub const arena_keep: std.heap.ArenaAllocator.ResetMode = .{ .retain_with_limit = 16 * 1024 };
 const release_ms = 30;
-const idle_release_ms = 50;
 const blank_frame_ms = 4;
 const quiet_ns = 2 * std.time.ns_per_s;
 const never = std.math.maxInt(u64);
@@ -177,6 +176,7 @@ pub const Driver = struct {
             d.overlay_arena.deinit();
         }
         if (options.trace) units.meter.on = true;
+        if (options.trace) units.meter.walled = true;
         if (options.trace) zui.HostHeap.count_vulkan = true;
         if (options.pipeline_cache_dir.len != 0) {
             zui.pipeline_cache.directory = options.pipeline_cache_dir;
@@ -300,7 +300,7 @@ pub const Driver = struct {
         }
         if (display.zoom) |zoom| {
             d.zoom = zoom;
-            if (d.ready and zoom != d.painter.zoom) {
+            if (d.ready and !d.interact.down and zoom != d.painter.zoom) {
                 d.painter.zoom = zoom;
                 d.onEvent(.{ .resize = d.window.size() });
             }
@@ -367,8 +367,9 @@ pub const Driver = struct {
     }
 
     pub fn rest(d: *Driver) void {
-        if (d.interact.input_ns > d.rest_ns) {
+        if (d.interact.input_ns > d.rest_ns or d.interact.down) {
             d.rest_ns = d.interact.input_ns;
+            d.rest_step = 0;
             return d.events.arm(d.rest_timer, features.active.rest_ms);
         }
         const resumed = d.refitting and d.rest_step == 0;
@@ -380,7 +381,7 @@ pub const Driver = struct {
                 _ = d.event_arena.reset(arena_keep);
                 _ = d.painter.arena.reset(arena_keep);
                 _ = d.layout.scratch.reset(arena_keep);
-                d.painter.pictureTrim(paint.picture_budget);
+                d.painter.pictureTrim();
                 d.refitting = d.painter.canvas.rest();
             },
             2 => {
@@ -390,7 +391,8 @@ pub const Driver = struct {
                 };
             },
             3 => {
-                if (d.text.fonts.wanted_n != 0 and !d.hidden) d.requestFrame();
+                const ahead = d.interact.texts.shaped > text_module.Text.shaped_most;
+                if ((d.text.fonts.wanted_n != 0 or ahead) and !d.hidden) d.requestFrame();
                 d.interact.texts.trim(d.hidden);
             },
             else => {
@@ -405,7 +407,7 @@ pub const Driver = struct {
             units.faults(.thread) -| faulted,
         });
         if (resumed or d.rest_step == 4) d.rest_step = 0;
-        if (d.rest_step != 0) return d.events.arm(d.rest_timer, 0);
+        if (d.rest_step != 0) return d.events.arm(d.rest_timer, release_ms);
         d.events.disarm(d.rest_timer);
         if (d.refitting) d.events.arm(d.rest_timer, features.active.rest_ms);
         if (d.trace) d.traceMemory(!resumed);
@@ -477,7 +479,12 @@ pub const Driver = struct {
         }
         for (&canvas.scenes) |*scene| sum.scene_lists += units.bytesOf(scene);
         var placed = d.layout.scenes.valueIterator();
-        while (placed.next()) |scene| sum.boxes += units.bytesOf(scene);
+        while (placed.next()) |scene| {
+            sum.boxes += units.bytesOf(scene);
+            sum.maps += units.bytesOf(&scene.map) + units.bytesOf(&scene.frames);
+            var kept = scene.map.valueIterator();
+            while (kept.next()) |e| sum.maps += e.heights.heights.len * 4 + e.heights.bit.len * 8;
+        }
         const frames = .{ &d.frame_arena, &d.event_arena, &d.overlay_arena };
         inline for (frames ++ .{ &d.painter.arena, &d.text.scratch }) |arena| {
             sum.arenas += arena.queryCapacity();
@@ -487,12 +494,21 @@ pub const Driver = struct {
         while (!q.lock.tryLock()) std.atomic.spinLoopHint();
         defer q.lock.unlock();
         for (q.done.items) |ask| if (ask.image) |image| {
-            if (image.mapping == null and !image.borrowed) sum.decoded += image.data.len;
+            if (!image.borrowed) sum.decoded += image.data.len;
         };
         return sum;
     }
 
     fn releasePages(d: *Driver) void {
+        const release_cpu = if (d.trace) units.clock(.THREAD_CPUTIME_ID) else 0;
+        const release_flt = if (d.trace) units.faults(.thread) else 0;
+        defer if (d.trace) std.debug.print("release\tat={d}\tus={d}\tminflt={d}\n", .{
+            units.clock(.MONOTONIC),
+            (units.clock(.THREAD_CPUTIME_ID) -| release_cpu) / std.time.ns_per_us,
+            units.faults(.thread) -| release_flt,
+        });
+        if (d.interact.down) return d.armRelease();
+        if (d.rest_step != 0) d.events.arm(d.rest_timer, release_ms);
         d.text.fonts.release();
         if (d.host.rest) |f| f(d.host.context);
     }
@@ -538,6 +554,15 @@ pub const Driver = struct {
     }
 
     pub fn onEvent(d: *Driver, event: window.Event) void {
+        const ev_on = d.trace and event != .frame;
+        const ev_cpu = if (ev_on) units.clock(.THREAD_CPUTIME_ID) else 0;
+        const ev_flt = if (ev_on) units.faults(.thread) else 0;
+        defer if (ev_on) std.debug.print("ev\t{s}\tat={d}\tus={d}\tminflt={d}\n", .{
+            @tagName(event),
+            units.clock(.MONOTONIC),
+            (units.clock(.THREAD_CPUTIME_ID) -| ev_cpu) / std.time.ns_per_us,
+            units.faults(.thread) -| ev_flt,
+        });
         switch (event) {
             .frame => |ns| d.frame(ns),
             .resize => |size| {
@@ -580,6 +605,9 @@ pub const Driver = struct {
                 }
                 d.interact.event(arena, scaled);
                 if (d.interact.close_asked) return d.host.close(d.host.context, .requested);
+                if (!d.interact.down and d.zoom != d.painter.zoom) {
+                    _ = d.applyDisplay(.{ .zoom = d.zoom });
+                }
                 const prev_due = d.tip_tracker.due_ms;
                 if (d.tip_tracker.noteInput(&d.overlay, d.interact, scaled, wallMs())) {
                     d.stale = true;
@@ -685,7 +713,7 @@ pub const Driver = struct {
         if (!d.painter.pending()) return false;
         if (!paint.decoder.enabled) return true;
         var keys: [8][]const u8 = undefined;
-        d.interact.arrived(keys[0..d.painter.lateKeys(&keys)]);
+        _ = d.interact.arrived(keys[0..d.painter.lateKeys(&keys)]);
         return true;
     }
 
@@ -709,20 +737,25 @@ pub const Driver = struct {
             const w = &std.debug.lockStderr(&buffer).file_writer.interface;
             d.endTrace(w, writeFrame(w, head, &units.meter.spent, units.takeWork()));
             units.meter.spent = .initFill(0);
+            std.debug.print("wall\t{any}\n", .{units.meter.wall.values});
+            units.meter.wall = .initFill(0);
         }
         _ = units.meter.enter(.event);
-        d.painter.pictureTrim(paint.picture_budget);
+        d.painter.pictureTrim();
         if (d.trace) d.traceMemory(false);
         const late = d.decode_late;
         if (d.decoder) |q| {
             if (late and d.painter.canvas.atlas.textures.uploads.items.len < q.ready) d.wake.wake();
         }
         if (d.interact.texts.atlas.torn) d.interact.arrival = true;
-        if (d.layout.busy or (d.layout.due and !d.painter.moving())) d.stale = true;
+        const calm = (ns -| d.interact.input_ns) / std.time.ns_per_ms >= features.active.rest_ms;
+        const pending = calm and d.interact.texts.shaped > text_module.Text.shaped_most;
+        if (pending or d.layout.busy or (d.layout.due and !d.painter.moving())) d.stale = true;
         const again = d.stale or d.interact.arrival or d.painter.moving();
         d.due_ns = @min(d.painter.shown.step_ns +| ns, d.painter.due_ns);
         if (d.due_ns != never) d.timed();
         const going = d.painter.moving() or d.due_ns != never;
+        d.text.fonts.releaseInked(going or again);
         const long = going and ns -| d.interact.input_ns > quiet_ns;
         const quiet = ns -| d.rest_ns >= quiet_ns;
         const restart = if (long) quiet else again or late or d.painter.shown.drawn;
@@ -738,9 +771,8 @@ pub const Driver = struct {
             return d.window.requestFrame(if (blank) blank_frame_ms else 0);
         }
         if (!drawn) return d.window.requestFrame(1);
-        if (!going) d.text.fonts.releaseInked();
         if (d.release_timer) |t|
-            if (going) d.events.disarm(t) else d.events.arm(t, idle_release_ms);
+            if (going) d.events.disarm(t) else d.events.arm(t, release_ms);
     }
 
     fn openModules(d: *Driver) paint.Error!void {
@@ -790,7 +822,7 @@ pub const Driver = struct {
             }
             return;
         }
-        if (d.overlay != null) d.closeOverlay();
+        if (d.overlay != null and got.input.rows == null) d.closeOverlay();
         switch (node.widget) {
             inline .choice, .menu => |c| for (d.interact.scenes) |sc| if (sc.id == scene) {
                 d.openOptions(scene, sc.list, sc.boxes, node, c.options, c.selected);
@@ -846,15 +878,17 @@ pub const Driver = struct {
             const ask = q.take(&q.done, wref) orelse break;
             ask.to.release();
             urls[count] = ask.url;
-            if (ask.image) |image| d.painter.pictureAdopt(ask.url, image) catch {};
+            const shown = d.interact.arrived(urls[count .. count + 1]);
+            if (ask.image) |image|
+                if (shown) d.painter.pictureAdopt(ask.url, image) catch {} else image.release();
         }
         if (count == urls.len) d.wake.wake();
+        if (d.decode_late) d.window.requestFrame(blank_frame_ms);
         if (count == 0) return;
         d.armRelease();
         if (q.data) |data| data.wake();
-        d.interact.arrived(urls[0..count]);
         for (urls[0..count]) |url| q.gpa.free(url);
-        d.window.requestFrame(0);
+        if (d.interact.arrival) d.window.requestFrame(0);
     }
 
     fn onPicture(context: *anyopaque, _: u32, url: []const u8) bool {
@@ -924,6 +958,7 @@ const Owners = struct {
     harfbuzz: i64 = 0,
     xkb: i64 = 0,
     vulkan: u64 = 0,
+    maps: u64 = 0,
 };
 
 fn writeOwners(w: *std.Io.Writer, heap: units.Heap, kit: Owners) std.Io.Writer.Error!void {
@@ -988,7 +1023,7 @@ test "a memory trace line ends with the heap values, the kit owners and the note
     try std.testing.expectEqualStrings("\tminflt=1\tanon=2\tuordblks=3\tfordblks=4" ++
         "\thblkhd=5\tfaces=6\tlayouts=7\tlayout_bytes=8\tscene_lists=9\tboxes=10" ++
         "\tglyph_lists=11\tarenas=12\tdecoded=13\tfreetype=14\tharfbuzz=15\txkb=16" ++
-        "\tvulkan=17\theld=512\tsqlite=64\n", w.buffered());
+        "\tvulkan=17\tmaps=0\theld=512\tsqlite=64\n", w.buffered());
 }
 
 const StubHost = struct {
@@ -1143,7 +1178,7 @@ test "a press draws at once inside the frame gap, then frames wait; a press clos
     try std.testing.expectEqual(idle_ns - d.pacer.gap_ns, d.pacer.at_ns);
 }
 
-test "a rest after new input waits one rest delay, keeps its step and does no work" {
+test "a rest after new input waits one rest delay, starts at the first step and does no work" {
     var clock: loop.ManualClock = .{};
     var events: loop.Loop = try .init(std.testing.allocator, .{ .clock = .{ .manual = &clock } });
     defer events.deinit();
@@ -1165,7 +1200,7 @@ test "a rest after new input waits one rest delay, keeps its step and does no wo
     };
     d.rest();
     try std.testing.expectEqual(@as(u64, 20), d.rest_ns);
-    try std.testing.expectEqual(@as(u8, 2), d.rest_step);
+    try std.testing.expectEqual(@as(u8, 0), d.rest_step);
     try std.testing.expectEqual(@as(i32, -1), events.waitMs());
     clock.advance(@as(u64, features.active.rest_ms) * std.time.ns_per_ms);
     try std.testing.expectEqual(@as(i32, 0), events.waitMs());
@@ -1228,7 +1263,7 @@ test "a frame that stops before it sets scenes keeps no scene in the arena it re
     try std.testing.expectEqual(@as(usize, 0), touch.tip.text.len);
 }
 
-test "an option press opens a menu at least 168 px wide and asks for a whole frame" {
+test "an option press opens a menu that a row request keeps and another outcome closes" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -1256,6 +1291,10 @@ test "an option press opens a menu at least 168 px wide and asks for a whole fra
     const shown = d.overlay orelse return error.TestUnexpectedResult;
     try std.testing.expect(!shown.tip and d.stale and win.frame_wanted);
     try std.testing.expect(shown.list[0].style.width.? >= 200);
+    Driver.onOutcome(&d, 1, &list[0], .{ .input = .{ .rows = .{ 0, 10, 0 } } });
+    try std.testing.expect(d.overlay != null);
+    Driver.onOutcome(&d, 1, &list[0], .{});
+    try std.testing.expect(d.overlay == null);
 }
 
 test "a tooltip shows its text after the pointer rests and hides when the pointer leaves" {

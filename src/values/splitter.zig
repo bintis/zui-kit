@@ -58,7 +58,7 @@ pub fn panel(
     if (phase == .cancel) return .{ .action = .save, .width = drag.start_width };
     if (!moved) return .{ .action = if (ended) .flip else .wait, .width = current };
     if (!open and dx >= spec.open_past) return .{ .action = .wait, .width = current };
-    const next = drag.start_width - dx;
+    const next = drag.start_width - @round(dx);
     if (!open or (ended and next < spec.close_below)) {
         const restore = drag.start_width;
         drag.start_width = 0;
@@ -83,7 +83,7 @@ pub fn rail(
     }
     drag.moved = drag.moved or @abs(dx) > spec.still_px;
     if (drag.moved) {
-        const raw = drag.start_width + dx;
+        const raw = drag.start_width + @round(dx);
         const clamped = std.math.clamp(raw, spec.least, spec.most);
         const next_compact = raw < spec.collapse_below;
         return .{

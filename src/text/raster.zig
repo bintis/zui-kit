@@ -12,11 +12,11 @@ const Box = outlines.Box;
 
 pub const capacity = 256;
 const batch = 4;
-pub const free: u8 = 0;
-const posted: u8 = 1;
-pub const running: u8 = 2;
-const dropped: u8 = 3;
-const done: u8 = 4;
+pub const free: u32 = 0;
+const posted: u32 = 1;
+pub const running: u32 = 2;
+const dropped: u32 = 3;
+const done: u32 = 4;
 const idle: u8 = 0;
 const serving: u8 = 1;
 const closing: u8 = 2;
@@ -31,7 +31,7 @@ pub const Job = struct {
 
 pub const Ring = struct {
     jobs: [capacity]Job = @splat(.{}),
-    states: [capacity]std.atomic.Value(u8) = @splat(.init(free)),
+    states: [capacity]std.atomic.Value(u32) = @splat(.init(free)),
     top: std.atomic.Value(u32) = .init(0),
     awake: std.atomic.Value(bool) = .init(false),
     bench: std.atomic.Value(u8) = .init(idle),
@@ -105,6 +105,13 @@ pub const Ring = struct {
         };
     }
 
+    pub fn wait(r: *Ring, hint: u16) void {
+        if (hint == 0 or hint > capacity) return;
+        const state = &r.states[hint - 1];
+        const io = std.Io.Threaded.global_single_threaded.io();
+        while (state.load(.acquire) == running) io.futexWaitUncancelable(u32, &state.raw, running);
+    }
+
     pub fn finish(r: *Ring, gpa: Allocator, hint: u16) void {
         const job = &r.jobs[hint - 1];
         if (job.pixels) |pixels| gpa.free(pixels[0 .. @as(usize, job.box.w) * job.box.h]);
@@ -113,6 +120,7 @@ pub const Ring = struct {
     }
 
     pub fn sweep(r: *Ring, gpa: Allocator, keep: bool) void {
+        r.since = r.head;
         if (r.live == 0) return;
         r.live = 0;
         r.fresh = 0;
@@ -170,6 +178,7 @@ pub const Ring = struct {
     fn run(r: *Ring, gpa: Allocator, at: usize) void {
         const job = &r.jobs[at];
         const state = &r.states[at];
+        defer std.Io.Threaded.global_single_threaded.io().futexWake(u32, &state.raw, 1);
         const begun = units.clock(.MONOTONIC);
         const made = r.make(gpa, job);
         if (made and state.cmpxchgStrong(running, done, .release, .monotonic) == null) {
