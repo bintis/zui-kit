@@ -425,7 +425,7 @@ pub const Interact = struct {
             if (!kept) continue;
             const passive = sc.handler != null and node.widget == .container and
                 !node.interactive and node.style.background[3] == 0 and
-                !node.style.scroll_x and !node.style.scroll_y;
+                !node.style.scroll_x and !node.style.scroll_y and !(n == 0 and b.sheet);
             if (passive) continue;
             if (best != null and b.layer < top) continue;
             best, top = .{ .{ .s = s, .n = @intCast(n) }, b.layer };

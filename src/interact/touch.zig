@@ -472,6 +472,25 @@ test "a sheet drag past half its height presses the sheet one time, a short drag
     try std.testing.expectEqualStrings("", r.probe.sent);
 }
 
+test "a drag down from the bare top of a root sheet sends Escape once" {
+    var r: Rig = undefined;
+    try r.open();
+    defer r.close();
+    var stub: ptr.Stub = .{ .rules = &.{} };
+    r.scenes[0].handler = stub.handler();
+    r.list[0].style = &fixtures.plain;
+    r.boxes[0].sheet = true;
+    r.l.touch.popups = .sheet;
+    try std.testing.expectEqual(0, r.i.hit(.{ 50, 60 }).?.n);
+    _ = r.touch(1, .down, .{ 50, 60 }, 0);
+    _ = r.touch(1, .move, .{ 50, 120 }, 300);
+    try std.testing.expectEqual(Mode.pull, r.i.touch.mode);
+    _ = r.touch(1, .up, .{ 50, 120 }, 2000);
+    try std.testing.expect(!r.l.sheet.is_open);
+    try std.testing.expectEqual(1, r.probe.seen);
+    try std.testing.expectEqual(kbd.escape, r.probe.last);
+}
+
 test "a drag down on a drag-close surface presses its close control only in the touch layout" {
     for ([_]bool{ true, false }) |phone| {
         var r: Rig = undefined;

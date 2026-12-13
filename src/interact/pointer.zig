@@ -783,7 +783,7 @@ pub fn files(i: *Interact, arena: Allocator, paths: []const []const u8) void {
 
 const fixtures = @import("../fixtures.zig");
 
-const Stub = struct {
+pub const Stub = struct {
     const Act = enum { toggle, set, call };
     const Rule = struct { id: []const u8, event: types.Event, act: Act };
     const Live = struct { key: u64, value: f64, held: bool = true };
@@ -860,7 +860,7 @@ const Stub = struct {
         of(raw).live = null;
     }
 
-    fn handler(stub: *Stub) root.Handler {
+    pub fn handler(stub: *Stub) root.Handler {
         return .{
             .context = stub,
             .is_dirty = dirty,
