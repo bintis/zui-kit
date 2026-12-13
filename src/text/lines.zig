@@ -42,8 +42,15 @@ pub const Layout = struct {
     dots: Dots = .{},
     slots: []@import("atlas.zig").Slot = &.{},
     stamp: u64 = 0,
+    paragraph: ?shape.Paragraph = null,
+    source: ?*Layout = null,
 
     pub fn destroy(l: *Layout, gpa: Allocator) void {
+        if (l.paragraph) |p| {
+            gpa.free(p.glyphs);
+            gpa.free(p.clusters);
+            gpa.free(p.runs);
+        }
         gpa.free(l.glyphs);
         gpa.free(l.clusters);
         gpa.free(l.lines);
@@ -76,72 +83,16 @@ fn indent(style: *const Style, limit: f32, advance: f32) f32 {
     return @max(0, limit - advance) * factor;
 }
 
-pub fn clip(gpa: Allocator, l: *const Layout, style: *const Style, limit: f32) !?*Layout {
-    if (style.direction) |d| if (d == .right_to_left) return null;
-    for (l.clusters) |cluster| if (cluster.rtl) return null;
-    const room = limit + 0.0625;
+pub fn keep(gpa: Allocator, p: *const shape.Paragraph) !*Layout {
+    var own = p.*;
+    own.glyphs = try gpa.dupe(shape.Glyph, p.glyphs);
+    errdefer gpa.free(own.glyphs);
+    own.clusters = try gpa.dupe(shape.Cluster, p.clusters);
+    errdefer gpa.free(own.clusters);
+    own.runs = try gpa.dupe(shape.Run, p.runs);
+    errdefer gpa.free(own.runs);
     const out = try gpa.create(Layout);
-    out.* = .{ .height = l.height, .dots = l.dots };
-    errdefer out.destroy(gpa);
-    var glyphs = try std.ArrayList(PGlyph).initCapacity(gpa, l.glyphs.len + l.lines.len);
-    errdefer glyphs.deinit(gpa);
-    var clusters = try std.ArrayList(PCluster).initCapacity(gpa, l.clusters.len);
-    errdefer clusters.deinit(gpa);
-    var lines = try std.ArrayList(PLine).initCapacity(gpa, l.lines.len);
-    errdefer lines.deinit(gpa);
-    var at: usize = 0;
-    for (l.lines) |line| {
-        const all = l.clusters[line.cluster..][0..line.clusters];
-        var kept = all.len;
-        var advance = line.width;
-        const omitted = advance > room;
-        if (omitted) {
-            while (kept > 0 and (advance + l.dots.advance > room or all[kept - 1].glyphs == 0)) {
-                kept -= 1;
-                advance -= all[kept].width;
-            }
-            advance += l.dots.advance;
-            out.cut = true;
-        }
-        const x = indent(style, limit, advance);
-        const first = clusters.items.len;
-        var pen = x;
-        for (all, 0..) |cluster, position| {
-            const held = l.glyphs[at..][0..cluster.glyphs];
-            at += held.len;
-            if (position >= kept) continue;
-            for (held) |g| glyphs.appendAssumeCapacity(.{
-                .face = g.face,
-                .id = g.id,
-                .x = if (pen == cluster.x) g.x else pen + (g.x - cluster.x),
-                .y = g.y,
-            });
-            clusters.appendAssumeCapacity(cluster);
-            clusters.items[clusters.items.len - 1].x = pen;
-            pen += cluster.width;
-        }
-        if (omitted) glyphs.appendAssumeCapacity(.{
-            .face = l.dots.face,
-            .id = l.dots.id,
-            .x = pen,
-            .y = line.baseline,
-        });
-        out.width = @max(out.width, advance);
-        lines.appendAssumeCapacity(.{
-            .start = line.start,
-            .end = if (kept > 0) all[kept - 1].end else line.start,
-            .x = x,
-            .top = line.top,
-            .width = advance,
-            .height = line.height,
-            .cluster = @intCast(first),
-            .clusters = @intCast(clusters.items.len - first),
-            .baseline = line.baseline,
-        });
-    }
-    out.glyphs = try glyphs.toOwnedSlice(gpa);
-    out.clusters = try clusters.toOwnedSlice(gpa);
-    out.lines = try lines.toOwnedSlice(gpa);
+    out.* = .{ .paragraph = own };
     return out;
 }
 

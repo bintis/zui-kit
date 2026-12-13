@@ -15,15 +15,16 @@ const lines = @import("lines.zig");
 const shape = @import("shape.zig");
 
 const Allocator = std.mem.Allocator;
-const log = std.log.scoped(.text);
 const Style = text.Style;
 const Rect = text.Rect;
+const Held = std.HashMapUnmanaged(u64, *Layout, units.Hashed, 80);
 
 pub const Text = struct {
     gpa: Allocator,
     fonts: Fonts,
     atlas: Atlas,
-    layouts: std.HashMapUnmanaged(u64, *lines.Layout, @import("../units.zig").Hashed, 80) = .empty,
+    layouts: Held = .empty,
+    shapes: Held = .empty,
     scratch: std.heap.ArenaAllocator,
     buffer: *c.hb_buffer_t,
     painter: *paint.Painter,
@@ -50,6 +51,7 @@ pub const Text = struct {
         if (t.atlas.jobs) |q| q.glyphs.close(q.gpa);
         t.clear();
         t.layouts.deinit(t.gpa);
+        t.shapes.deinit(t.gpa);
         t.atlas.deinit();
         t.fonts.deinit();
         t.scratch.deinit();
@@ -58,9 +60,11 @@ pub const Text = struct {
     }
 
     fn clear(t: *Text) void {
-        var it = t.layouts.valueIterator();
-        while (it.next()) |l| l.*.destroy(t.gpa);
-        t.layouts.clearRetainingCapacity();
+        for ([_]*Held{ &t.layouts, &t.shapes }) |map| {
+            var it = map.valueIterator();
+            while (it.next()) |l| l.*.destroy(t.gpa);
+            map.clearRetainingCapacity();
+        }
     }
 
     pub fn setFonts(t: *Text, family: []const u8) !bool {
@@ -91,22 +95,26 @@ pub const Text = struct {
         for (t.atlas.pages.items) |*page| page.used = false;
         t.atlas.torn = false;
         if (t.layouts.count() <= most) return;
-        const before = t.layouts.count();
-        var it = t.layouts.iterator();
-        while (it.next()) |entry| if (entry.value_ptr.*.seen != t.turn) {
-            entry.value_ptr.*.destroy(t.gpa);
-            t.layouts.removeByPtr(entry.key_ptr);
-        };
-        if (t.layouts.count() != before) t.layouts.rehash(units.Hashed{});
+        for ([_]*Held{ &t.layouts, &t.shapes }) |map| {
+            const before = map.count();
+            var it = map.iterator();
+            while (it.next()) |entry| if (entry.value_ptr.*.seen != t.turn) {
+                entry.value_ptr.*.destroy(t.gpa);
+                map.removeByPtr(entry.key_ptr);
+            };
+            if (map.count() != before) map.rehash(units.Hashed{});
+        }
     }
 
     pub fn trim(t: *Text, hidden: bool) void {
         const loaded = t.fonts.makeWanted();
-        var held = t.layouts.valueIterator();
-        while (held.next()) |l| {
-            if (loaded and l.*.early) l.*.seen = t.turn -% 1;
-            if (hidden) t.gpa.free(l.*.slots);
-            if (hidden) l.*.slots = &.{};
+        for ([_]*Held{ &t.layouts, &t.shapes }) |map| {
+            var held = map.valueIterator();
+            while (held.next()) |l| {
+                if (loaded and l.*.early) l.*.seen = t.turn -% 1;
+                if (hidden) t.gpa.free(l.*.slots);
+                if (hidden) l.*.slots = &.{};
+            }
         }
         t.trimLayouts(0);
         t.atlas.rest();
@@ -164,6 +172,7 @@ pub const Text = struct {
             const along = if (flat or style.wrap) held.width else held.height;
             if (along <= limit + 0.0625 and (roomy or held.height <= block)) {
                 held.seen = t.turn;
+                if (held.source) |s| s.seen = t.turn;
                 return held;
             }
         };
@@ -172,33 +181,36 @@ pub const Text = struct {
         for ([_]u64{ free, key }) |at| if (t.layouts.get(at)) |held| {
             if (at != key and !roomy and held.height > block) continue;
             held.seen = t.turn;
+            if (held.source) |s| s.seen = t.turn;
             return held;
         };
         const was = units.meter.enter(.shape);
         defer _ = units.meter.enter(was);
         if (near == null) units.note("miss_new") else units.note("miss_limit");
-        const whole = if (flat and !style.wrap) near else null;
-        const clipped = if (whole) |held|
-            lines.clip(t.gpa, held, style, limit) catch |err| {
-                log.warn("a text layout is not clipped: {t}", .{err});
-                return null;
-            }
-        else
-            null;
-        const built = clipped orelse fresh: {
+        _ = t.scratch.reset(.retain_capacity);
+        const arena = t.scratch.allocator();
+        const source = t.shapes.get(base) orelse fresh: {
             units.note("shapes");
             t.shaped +|= @intFromBool(t.ahead or t.shaped < shaped_most);
             if (t.ahead and t.shaped > shaped_most) return null;
             if (!std.unicode.utf8ValidateSlice(bytes)) return null;
-            _ = t.scratch.reset(.retain_capacity);
-            const arena = t.scratch.allocator();
             const shaped = shape.shape(&t.fonts, t.buffer, arena, bytes, style) catch return null;
             const paragraph = shaped orelse return null;
-            const building = lines.build(t.gpa, arena, &paragraph, bytes, style, limit, block);
-            break :fresh building catch return null;
+            const kept = lines.keep(t.gpa, &paragraph) catch return null;
+            kept.early = t.fonts.wanted_n != 0;
+            t.shapes.put(t.gpa, base, kept) catch {
+                kept.destroy(t.gpa);
+                return null;
+            };
+            break :fresh kept;
         };
+        source.seen = t.turn;
+        const kept_runs = &source.paragraph.?;
+        const building = lines.build(t.gpa, arena, kept_runs, bytes, style, limit, block);
+        const built = building catch return null;
         built.seen = t.turn;
-        built.early = t.fonts.wanted_n != 0;
+        built.early = t.fonts.wanted_n != 0 or source.early;
+        built.source = source;
         const full = start and !style.wrap and !built.cut and near == null;
         const bounded = if (roomy or built.height <= block) free else key;
         t.layouts.put(t.gpa, if (full) loose else bounded, built) catch {

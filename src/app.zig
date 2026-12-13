@@ -477,6 +477,12 @@ pub const Driver = struct {
                 sum.layout_bytes += std.mem.sliceAsBytes(@field(held.*, name)).len;
             }
         }
+        var sources = d.text.shapes.valueIterator();
+        while (sources.next()) |held| if (held.*.paragraph) |p| {
+            inline for (.{ "glyphs", "clusters", "runs" }) |name| {
+                sum.layout_bytes += std.mem.sliceAsBytes(@field(p, name)).len;
+            }
+        };
         for (&canvas.scenes) |*scene| sum.scene_lists += units.bytesOf(scene);
         var placed = d.layout.scenes.valueIterator();
         while (placed.next()) |scene| {
