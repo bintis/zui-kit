@@ -659,7 +659,7 @@ pub const Driver = struct {
             d.stale = false;
             d.interact.stale = false;
             d.layout.stale = false;
-            d.layout.due = false;
+            d.layout.due = std.math.inf(f64);
             d.layout.busy = false;
             const held = ns -| d.interact.input_ns < quiet_ns;
             _ = d.frame_arena.reset(if (held) .retain_capacity else frame_keep);
@@ -753,7 +753,8 @@ pub const Driver = struct {
         if (d.interact.texts.atlas.torn) d.interact.arrival = true;
         const calm = (ns -| d.interact.input_ns) / std.time.ns_per_ms >= features.active.rest_ms;
         const pending = calm and d.interact.texts.shaped > text_module.Text.shaped_most;
-        if (pending or d.layout.busy or (d.layout.due and !d.painter.moving())) d.stale = true;
+        const due = d.layout.due * 1e6 <= @as(f64, @floatFromInt(ns)) and !d.painter.moving();
+        if (pending or d.layout.busy or due) d.stale = true;
         const again = d.stale or d.interact.arrival or d.painter.moving();
         d.due_ns = @min(d.painter.shown.step_ns +| ns, d.painter.due_ns);
         if (d.due_ns != never) d.timed();
