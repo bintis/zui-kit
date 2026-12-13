@@ -326,7 +326,6 @@ pub fn press(i: *Interact, arena: Allocator, p: window.Pointer) void {
     const dbl = i.clicked_ms != 0 and now - i.clicked_ms < 400 and !far(i.point, i.clicked_at, 6);
     i.clicked_ms = if (dbl) 0 else now;
     i.clicked_at = i.point;
-    seize(i, h);
     i.used = grabBar(i, h);
     if (i.used) return;
     if (heading(i, h, i.point)) |found| {
@@ -586,7 +585,7 @@ fn swipeOf(i: *const Interact, h: Hit) gesture.Swipe {
     return i.scenes[h.s].list[h.n].widget.gesture.swipe.?;
 }
 
-fn seize(i: *Interact, h: Hit) void {
+pub fn seize(i: *Interact, h: Hit) void {
     const sc = i.scenes[h.s];
     const found = ancestor(i, h, isSwipe);
     i.assign(&i.drag.gesture, sc.id, if (found) |g| sc.list[g.n].id else null);
@@ -786,6 +785,7 @@ pub fn files(i: *Interact, arena: Allocator, paths: []const []const u8) void {
 }
 
 const fixtures = @import("../fixtures.zig");
+const tch = @import("touch.zig");
 
 pub const Stub = struct {
     const Act = enum { toggle, set, call };
@@ -1749,7 +1749,10 @@ test "a press on a thumb that slid on the GPU holds the list, a drag moves the t
 }
 
 const Pad = struct {
-    const rules = [_]Stub.Rule{.{ .id = "row", .event = .drag, .act = .call }};
+    const rules = [_]Stub.Rule{
+        .{ .id = "row", .event = .drag, .act = .call },
+        .{ .id = "row", .event = .press, .act = .set },
+    };
     const scrolling: types.Style = .{ .scroll_y = true };
 
     events: loop.Loop,
@@ -1792,13 +1795,17 @@ const Pad = struct {
         p.state.deinit();
     }
 
+    fn touch(p: *Pad, phase: window.TouchPhase, at: [2]f32) void {
+        const t: window.Touch = .{ .id = 1, .phase = phase, .x = at[0], .y = at[1] };
+        _ = tch.event(p.i, p.state.allocator(), t, units.clock(.MONOTONIC));
+    }
+
     fn stroke(p: *Pad, from: [2]f32, to: [2]f32) []const u8 {
-        const arena = p.state.allocator();
         p.v.len = 0;
-        press(p.i, arena, .{ .x = from[0], .y = from[1], .button = 1 });
-        if (!std.meta.eql(from, to)) motion(p.i, arena, .{ .x = to[0], .y = to[1], .button = 1 });
+        p.touch(.down, from);
+        if (!std.meta.eql(from, to)) p.touch(.move, to);
         p.i.drag.paced_ms -|= 1000;
-        release(p.i, arena, .{ .x = to[0], .y = to[1], .button = 1 });
+        p.touch(.up, to);
         return p.v.last();
     }
 };
@@ -1832,4 +1839,24 @@ test "a second tap inside the window is a double tap and a late second tap is no
     try std.testing.expectEqualStrings("", p.stroke(.{ 50, 50 }, .{ 50, 50 }));
     p.i.drag.tapped_ms -= 400;
     try std.testing.expectEqualStrings("", p.stroke(.{ 50, 50 }, .{ 50, 50 }));
+}
+
+test "a mouse press in a swipe row holds no swipe and presses on release; a touch waits" {
+    var p: Pad = undefined;
+    try p.open(.{ .take = .x, .distance = 80 }, 40);
+    defer p.close();
+    const arena = p.state.allocator();
+    press(p.i, arena, .{ .x = 200, .y = 20, .button = 1 });
+    try std.testing.expect(p.i.drag.gesture == null);
+    motion(p.i, arena, .{ .x = 100, .y = 30, .button = 1 });
+    release(p.i, arena, .{ .x = 100, .y = 30, .button = 1 });
+    try std.testing.expect(p.v.flag and p.v.len == 0 and p.i.drag.swiping == null);
+    p.v.flag = false;
+    p.touch(.down, .{ 250, 20 });
+    try std.testing.expect(p.i.drag.gesture != null and !p.v.flag);
+    p.touch(.up, .{ 250, 20 });
+    try std.testing.expect(p.v.flag);
+    p.v.flag = false;
+    try std.testing.expectEqualStrings("swipe left", p.stroke(.{ 200, 20 }, .{ 100, 30 }));
+    try std.testing.expect(!p.v.flag);
 }
