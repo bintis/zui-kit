@@ -10,6 +10,7 @@ pub const Sheet = struct {
     is_open: bool = false,
     height: f32 = 0,
     shift: f32 = 0,
+    key: u64 = 0,
 
     pub fn open(s: *Sheet, height: f32) void {
         s.* = .{ .is_open = true, .height = height };

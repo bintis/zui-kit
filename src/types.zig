@@ -158,6 +158,7 @@ pub const Style = struct {
     full_width: bool = false,
     fit: bool = false,
     square: bool = false,
+    drag_close: bool = false,
     gap: f32 = 0,
     padding: [2]f32 = @splat(0),
     padding_edges: ?[4]f32 = null,

@@ -199,9 +199,11 @@ fn sheetOf(i: *Interact, at: [2]f32) ?Hit {
     }
     var h = i.hit(at) orelse return null;
     const list = i.scenes[h.s].list;
+    const bare = ptr.openPopup(i) == null;
     var found: ?u32 = null;
     while (true) : (h.n = list[h.n].parent) {
         if (list[h.n].widget == .popup) found = h.n;
+        if (bare and found == null and list[h.n].style.drag_close) found = h.n;
         if (list[h.n].parent == types.none) break;
     }
     return .{ .s = h.s, .n = found orelse return null };
@@ -214,6 +216,7 @@ fn grabSheet(i: *Interact, h: Hit, c: Contact, now_ns: u64) bool {
     const sc = i.scenes[h.s];
     i.assign(&s.from, sc.id, sc.list[h.n].id);
     i.layout.sheet.open(sc.boxes[h.n].rect.h);
+    i.layout.sheet.key = layout.hash(0, sc.list[h.n].id);
     return pullSheet(i, c, c.start, now_ns);
 }
 
@@ -237,7 +240,17 @@ fn dropSheet(i: *Interact, arena: Allocator, c: Contact, now_ns: u64) bool {
     const closes = sheet.release(c.at[1] - c.start[1], speed, sheet.height / 2);
     i.redraw();
     const h = i.findRef(s.from) orelse return false;
-    return closes and kbd.press(i, arena, h);
+    return closes and kbd.press(i, arena, shutOf(i, h) orelse return false);
+}
+
+fn shutOf(i: *const Interact, h: Hit) ?Hit {
+    const list = i.scenes[h.s].list;
+    if (list[h.n].widget == .popup) return h;
+    for (h.n + 1..list[h.n].end) |n| {
+        const kid: Hit = .{ .s = h.s, .n = @intCast(n) };
+        if (i.interactive(kid, .press)) return kid;
+    }
+    return null;
 }
 
 fn fling(i: *Interact, now_ns: u64) bool {
@@ -442,6 +455,22 @@ test "a sheet drag past half its height presses the sheet one time, a short drag
     r.probe.sent = "";
     _ = r.touch(2, .up, .{ 50, 90 }, 3500);
     try std.testing.expectEqualStrings("", r.probe.sent);
+}
+
+test "a drag down on a drag-close surface presses its close control only in the touch layout" {
+    for ([_]bool{ true, false }) |phone| {
+        var r: Rig = undefined;
+        try r.open();
+        defer r.close();
+        const surface: types.Style = .{ .scroll_y = true, .drag_close = true };
+        r.list[0].style = &surface;
+        if (phone) r.l.touch.popups = .sheet;
+        _ = r.touch(1, .down, .{ 50, 20 }, 0);
+        _ = r.touch(1, .move, .{ 50, 90 }, 300);
+        try std.testing.expectEqual(if (phone) Mode.pull else Mode.scroll, r.i.touch.mode);
+        _ = r.touch(1, .up, .{ 50, 90 }, 400);
+        try std.testing.expectEqualStrings(if (phone) "row" else "", r.probe.sent);
+    }
 }
 
 test "a touch on a moving list stops it and presses nothing" {

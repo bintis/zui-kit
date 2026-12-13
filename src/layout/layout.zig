@@ -1268,6 +1268,7 @@ pub const Ctx = struct {
             });
             local = unbounded;
         }
+        if (s.drag_close and c.l.sheet.key == hash(0, n.id)) move[1] += c.l.sheet.shift;
         const shift = [2]f32{ pass.shift[0] + move[0], pass.shift[1] + move[1] };
         const shown: Rect = .{
             .x = target.x + shift[0],
