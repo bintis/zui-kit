@@ -241,6 +241,7 @@ pub const Window = struct {
     layer: Id,
     timer: ?loop.Timer = null,
     frames: units.FrameGate = .{},
+    draw_now: bool = false,
     link: Id = null,
     ticking: bool = false,
     vsync: std.atomic.Value(bool) = .init(false),
@@ -370,7 +371,8 @@ pub const Window = struct {
 
     pub fn requestFrame(w: *Window, delay_ms: u64) void {
         if (w.background) return;
-        if (w.frames.request(delay_ms)) w.events.arm(w.timer.?, delay_ms);
+        const wait_ms = if (w.draw_now) 0 else delay_ms;
+        if (w.frames.request(wait_ms)) w.events.arm(w.timer.?, wait_ms);
     }
 
     pub fn presented(w: *Window, committed: bool) void {
@@ -622,6 +624,7 @@ pub const Window = struct {
     }
 
     fn frameReady(w: *Window) void {
+        w.draw_now = false;
         w.frames.start(w.link != null and !w.background);
         if (w.background) return;
         if (!w.shown) {
