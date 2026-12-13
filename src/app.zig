@@ -802,7 +802,8 @@ pub const Driver = struct {
             const now = units.clock(.MONOTONIC);
             const input_ns = d.interact.input_ns;
             const head = [_]u64{ cpu, gpu, ns, now, counts[0], counts[1], input_ns };
-            const vsync = if (@hasField(window.Window, "frames")) d.window.frames.vsync_ns else 0;
+            const gate: units.FrameGate =
+                if (@hasField(window.Window, "frames")) d.window.frames else .{};
             if (d.decoder) |q| {
                 const served = q.glyphs.counts();
                 units.work.served = served[0];
@@ -810,7 +811,7 @@ pub const Driver = struct {
             }
             var buffer: [1024]u8 = undefined;
             const w = &std.debug.lockStderr(&buffer).file_writer.interface;
-            d.endTrace(w, writeFrame(w, head, &units.meter.spent, units.takeWork(), vsync));
+            d.endTrace(w, writeFrame(w, head, &units.meter.spent, units.takeWork(), gate));
             units.meter.spent = .initFill(0);
             std.debug.print("wall\t{any}\n", .{units.meter.wall.values});
             units.meter.wall = .initFill(0);
@@ -1013,7 +1014,7 @@ fn writeFrame(
     head: [7]u64,
     spent: *const units.Meter.Spent,
     work: units.Work,
-    vsync_ns: ?u64,
+    gate: units.FrameGate,
 ) !void {
     try w.writeAll("frame");
     for (head) |value| try w.print("\t{d}", .{value});
@@ -1021,7 +1022,8 @@ fn writeFrame(
         try w.print("\t{t}_us={d}", .{ phase, spent.get(phase) / std.time.ns_per_us });
     }
     try units.writeFields(w, work);
-    try w.print("\tvsync_ns={d}\n", .{vsync_ns orelse 0});
+    const marks = .{ gate.vsync_ns orelse 0, gate.cb_ns, gate.in_ns };
+    try w.print("\tvsync_ns={d}\tcb_ns={d}\tin_ns={d}\n", marks);
 }
 
 const Owners = struct {
@@ -1053,25 +1055,27 @@ fn writeOwners(w: *std.Io.Writer, heap: units.Heap, kit: Owners) std.Io.Writer.E
 
 const fixtures = @import("fixtures.zig");
 
-test "a frame trace line keeps its seven leading fields, then names each phase in microseconds" {
+test "a frame trace line keeps its seven leading fields, names each phase, then the frame times" {
     var spent: units.Meter.Spent = .initFill(0);
     for (std.enums.values(units.Phase), 1..) |phase, at| spent.set(phase, at * 1000 + 999);
     var buffer: [1024]u8 = undefined;
     var w: std.Io.Writer = .fixed(&buffer);
     const work: units.Work = .{ .shapes = 106, .new_glyphs = 200, .face_opens = 2, .minflt = 1810 };
-    try writeFrame(&w, .{ 734_000, 49_000, 11, 12, 1004, 2, 10 }, &spent, work, 733_000);
+    const times: units.FrameGate = .{ .vsync_ns = 733_000, .cb_ns = 733_400, .in_ns = 731_000 };
+    try writeFrame(&w, .{ 734_000, 49_000, 11, 12, 1004, 2, 10 }, &spent, work, times);
     try std.testing.expectEqualStrings("frame\t734000\t49000\t11\t12\t1004\t2\t10" ++
         "\tevent_us=1\tcompose_us=2\tlayout_us=3\tshape_us=4\tglyph_us=5" ++
         "\tpaint_us=6\tpicture_us=7\tsubmit_us=8\ttrace_us=9" ++
         "\tshapes=106\tnew_glyphs=200\tface_opens=2\tnew_chains=0\tserved=0\tserved_ns=0" ++
         "\ttaken=0\town=0\town_ns=0\tmiss_new=0\tmiss_limit=0\tchain_key=0" ++
-        "\tminflt=1810\tvsync_ns=733000\n", w.buffered());
+        "\tminflt=1810\tvsync_ns=733000\tcb_ns=733400\tin_ns=731000\n", w.buffered());
     const most = std.math.maxInt(u64);
     spent = .initFill(most);
     w = .fixed(&buffer);
     var full: units.Work = .{};
     inline for (@typeInfo(units.Work).@"struct".field_names) |name| @field(full, name) = most;
-    try writeFrame(&w, @splat(most), &spent, full, most);
+    const top: units.FrameGate = .{ .vsync_ns = most, .cb_ns = most, .in_ns = most };
+    try writeFrame(&w, @splat(most), &spent, full, top);
     try std.testing.expect(std.mem.endsWith(u8, w.buffered(), "\n"));
 }
 
