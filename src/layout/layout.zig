@@ -1202,7 +1202,7 @@ pub const Ctx = struct {
             const still_zero = pose.opacity <= 0.001 and pose.active == 0;
             live = !(m.exiting and still_zero);
             if (still_zero and m.exit == null) hidden = true;
-            if (m.exiting and pose.active != 0) c.l.due = true;
+            if (m.exiting and pose.active != 0) c.l.due = @min(c.l.due, e.motion.opacity.at);
             frame = c.enter(.{
                 .tag = sink.tags[0],
                 .parent = frame,
@@ -1350,7 +1350,7 @@ pub const Layout = struct {
     scenes: std.AutoHashMapUnmanaged(u32, Scene) = .empty,
     reduced: bool = false,
     stale: bool = false,
-    due: bool = false,
+    due: f64 = std.math.inf(f64),
     busy: bool = false,
     motions: std.ArrayList(paint.Motion) = .empty,
     hover: Marked = .{},

@@ -188,10 +188,8 @@ pub const Fonts = struct {
                 }
                 continue;
             }
-            inline for (.{ std.posix.MADV.RANDOM, std.posix.MADV.DONTNEED }) |advice| {
-                std.posix.madvise(@ptrCast(@alignCast(start)), face.data.len, advice) catch |err|
-                    std.log.scoped(.fonts).warn("font pages stay resident: {t}", .{err});
-            }
+            std.posix.madvise(@alignCast(start), face.data.len, std.posix.MADV.DONTNEED) catch |err|
+                std.log.scoped(.fonts).warn("font pages stay resident: {t}", .{err});
         }
     }
 

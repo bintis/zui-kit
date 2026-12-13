@@ -264,6 +264,7 @@ pub fn options(
 pub const Tips = struct {
     list: [2]types.Node = undefined,
     styles: [2]types.Style = undefined,
+    boxes: [2]layout.Box = undefined,
     buf: [512]u8 = undefined,
     len: usize = 0,
 
