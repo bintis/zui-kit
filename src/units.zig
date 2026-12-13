@@ -196,6 +196,43 @@ pub fn faults(scope: enum { process, thread }) u64 {
     const rc = linux.getrusage(who, &usage);
     return if (linux.errno(rc) == .SUCCESS) @intCast(usage.minflt) else 0;
 }
+pub const pages: std.mem.Allocator = if (builtin.os.tag == .linux and @sizeOf(usize) == 8)
+    .{ .ptr = undefined, .vtable = &Reserve.vtable }
+else
+    std.heap.page_allocator;
+const Reserve = struct {
+    const span = 64 << 20;
+    const vtable: std.mem.Allocator.VTable = .{
+        .alloc = alloc,
+        .resize = resize,
+        .remap = remap,
+        .free = free,
+    };
+    fn spanOf(len: usize) usize {
+        return std.mem.alignForward(usize, @max(len, 1), span);
+    }
+    fn alloc(_: *anyopaque, n: usize, alignment: std.mem.Alignment, _: usize) ?[*]u8 {
+        if (alignment.toByteUnits() > std.heap.pageSize()) return null;
+        const flags: linux.MAP = .{ .TYPE = .PRIVATE, .ANONYMOUS = true, .NORESERVE = true };
+        const rw: linux.PROT = .{ .READ = true, .WRITE = true };
+        const got = std.posix.mmap(null, spanOf(n), rw, flags, -1, 0) catch return null;
+        _ = linux.madvise(got.ptr, got.len, linux.MADV.NOHUGEPAGE);
+        return got.ptr;
+    }
+    fn resize(_: *anyopaque, memory: []u8, _: std.mem.Alignment, len: usize, _: usize) bool {
+        if (spanOf(len) != spanOf(memory.len)) return false;
+        const keep = std.mem.alignForward(usize, len, std.heap.pageSize());
+        const used = std.mem.alignForward(usize, memory.len, std.heap.pageSize());
+        if (used > keep) _ = linux.madvise(memory.ptr + keep, used - keep, linux.MADV.DONTNEED);
+        return true;
+    }
+    fn remap(c: *anyopaque, memory: []u8, a: std.mem.Alignment, len: usize, r: usize) ?[*]u8 {
+        return if (resize(c, memory, a, len, r)) memory.ptr else null;
+    }
+    fn free(_: *anyopaque, memory: []u8, _: std.mem.Alignment, _: usize) void {
+        std.posix.munmap(@alignCast(memory.ptr[0..spanOf(memory.len)]));
+    }
+};
 pub fn bytesOf(held: anytype) usize {
     const T = @TypeOf(held.*);
     if (T == std.heap.ArenaAllocator) return held.queryCapacity();
@@ -423,4 +460,21 @@ test "FrameGate holds asked frames to the display period after two silent time-o
         try std.testing.expect(g.refresh(false));
         try std.testing.expectEqual(bound_ms, g.wait(bound_ms));
     }
+}
+
+test "an arena on pages grows in place and keeps its touched pages after a reset" {
+    if (pages.vtable == std.heap.page_allocator.vtable) return error.SkipZigTest;
+    var arena: std.heap.ArenaAllocator = .init(pages);
+    defer arena.deinit();
+    const first = try arena.allocator().alloc(u8, 4096);
+    @memset(first, 7);
+    const grown = try arena.allocator().alloc(u8, 1 << 20);
+    @memset(grown, 9);
+    try std.testing.expect(@intFromPtr(grown.ptr) -% @intFromPtr(first.ptr) < Reserve.span);
+    try std.testing.expect(arena.reset(.retain_capacity));
+    try std.testing.expectEqual(@as(u8, 7), first[0]);
+    const again = try arena.allocator().alloc(u8, 4096);
+    try std.testing.expectEqual(first.ptr, again.ptr);
+    try std.testing.expect(arena.reset(.{ .retain_with_limit = 16 * 1024 }));
+    try std.testing.expectEqual(first.ptr, (try arena.allocator().alloc(u8, 4096)).ptr);
 }

@@ -145,9 +145,12 @@ pub fn dim(c: units.Color, a: f32) units.Color {
 pub fn ranged(w: anytype, now_ns: u64, px: f64) struct { f64, u64 } {
     const ran: f64 = @floatFromInt(now_ns -| w.at_ns);
     const value = @min(w.max, w.value + w.rate * ran / std.time.ns_per_s);
+    const never = std.math.maxInt(u64);
     const step = (w.max - w.min) / px / w.rate * std.time.ns_per_s;
-    if (!(w.rate > 0 and value < w.max and step < 9e18)) return .{ value, std.math.maxInt(u64) };
-    return .{ value, now_ns + @as(u64, @intFromFloat(@ceil(step))) };
+    const moving = w.rate > 0 and value < w.max;
+    const fits = step < @as(f64, @floatFromInt(never));
+    if (!moving or !fits) return .{ value, never };
+    return .{ value, now_ns +| @as(u64, @intFromFloat(@ceil(step))) };
 }
 
 fn maskText(buf: []u8, source: []const u8) []const u8 {
@@ -422,11 +425,14 @@ pub fn draw(
     p: *Painter,
     texts: *text.Text,
     scene: u32,
-    n: *const Node,
-    box: *const Box,
+    list: []const Node,
+    boxes: []const Box,
+    at: usize,
     state: State,
     edit: ?*const Edit,
 ) void {
+    const n = &list[at];
+    const box = &boxes[at];
     if (!box.shown) return;
     const s = n.style;
     const pt = paintOf(n);
@@ -443,7 +449,7 @@ pub fn draw(
     const tag = controlEaseTag(scene, n.id, r, pt.thumb);
     defer p.eased(0, null);
     if (!n.enabled) p.opacity(pt.disabled_alpha orelse tokens.opacity.disabled);
-    if (wet) if (pt.thumb and liquid.segment(p, scene, n, box)) return;
+    if (wet) if (pt.thumb and liquid.segment(p, scene, list, boxes, at)) return;
     const seg = if (pt.thumb and pt.shadow != null) p.look.under.segment else null;
     if (seg) |under| {
         p.eased(tag, pace);
@@ -671,21 +677,26 @@ test "flat looks draw each control with no effect and with the 200 ms curves of 
         node.end = @intCast(end);
     }
     list[2].active = true;
-    const box = fixtures.box(10, 10, 80, 32, 0);
+    const boxes: [list.len]Box = @splat(fixtures.box(10, 10, 80, 32, 0));
+    var heap: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer heap.deinit();
+    const a = heap.allocator();
+    const canvas = try fixtures.canvas(a, .{ .width = 1, .height = 1, .scale = 1 });
     var painter: Painter = .{
-        .gpa = std.testing.allocator,
-        .canvas = undefined,
-        .scene = undefined,
-        .arena = .init(std.testing.allocator),
+        .gpa = a,
+        .canvas = canvas,
+        .scene = canvas.scene(0),
+        .arena = .init(a),
         .trace = false,
         .depth = 1,
     };
-    defer painter.arena.deinit();
+    const texts = try text.Text.open(a, &painter);
+    defer texts.close();
     const states = [_]State{ .{}, .{ .hovered = true }, .{ .hovered = true, .pressed = true } };
     for ([_]tokens.Look{ tokens.look.dark, tokens.look.light }) |look| for (states) |state| {
         painter.look = look;
         painter.layers[0].clearRetainingCapacity();
-        for (&list) |*node| draw(&painter, undefined, 1, node, &box, state, null);
+        for (0..list.len) |at| draw(&painter, texts, 1, &list, &boxes, at, state, null);
         const span: f32 = if (state.pressed) 0 else 200;
         var count: usize = 0;
         for (painter.layers[0].items) |op| switch (op) {
@@ -714,7 +725,7 @@ test "flat looks draw each control with no effect and with the 200 ms curves of 
     };
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
-    const l = try layout.Layout.open(std.testing.allocator, undefined);
+    const l = try layout.Layout.open(std.testing.allocator, texts);
     defer l.close();
     l.screen = .{ .w = 400, .h = 300 };
     const room: types.Style = .{ .width = 100, .height = 40 };
@@ -872,7 +883,8 @@ test "a moving range wakes at its next device pixel and a still or ended range d
     w.rate = 0;
     try std.testing.expectEqual(@as(f64, 30 * s), ranged(w, 7 + s, 376)[0]);
     try std.testing.expectEqual(never, ranged(w, 7 + s, 376)[1]);
-    w.rate, w.max = .{ s, 30 * s };
+    w.rate = s;
+    w.max = 30 * s;
     try std.testing.expectEqual(never, ranged(w, 7 + s, 376)[1]);
 }
 
@@ -910,7 +922,7 @@ test "an overlay root on Layout.touch gets the sheet width, gutter, popover and 
         try std.testing.expectEqual(@as(f32, if (phone) 68 else 800), boxes[0].rect.h);
         try std.testing.expectEqual(@as(f32, if (phone) 24 else 5), boxes[1].rect.x);
         painter.layers[0].clearRetainingCapacity();
-        draw(&painter, undefined, 1, &all[0], &boxes[0], .{}, null);
+        draw(&painter, undefined, 1, &all, boxes, 0, .{}, null);
         var fills: usize = 0;
         for (painter.layers[0].items) |op| if (op == .item and op.item.value == .box) {
             fills += 1;

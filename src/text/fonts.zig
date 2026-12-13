@@ -144,6 +144,8 @@ pub const Fonts = struct {
     ui: stacks.Families = stacks.ui,
     jp: stacks.Families = stacks.jp,
     rested: bool = false,
+    inked: bool = false,
+    owed: bool = false,
     framing: bool = false,
     base: ?usize = null,
     wanted: [8]Want = undefined,
@@ -174,12 +176,7 @@ pub const Fonts = struct {
     pub fn deinit(f: *Fonts) void {
         f.dropChains();
         f.chains.deinit(f.gpa);
-        for (f.faces.items) |face| {
-            _ = c.FT_Done_Face(face.ft);
-            c.hb_font_destroy(face.hb);
-            c.hb_font_destroy(face.outline);
-            f.gpa.free(face.path);
-        }
+        for (f.faces.items) |face| f.closeFace(face);
         f.faces.deinit(f.gpa);
         for (f.bundled.items) |entry| {
             f.gpa.free(entry.family);
@@ -194,16 +191,41 @@ pub const Fonts = struct {
 
     pub fn release(f: *Fonts) void {
         if (windows) return;
+        f.inked = true;
+        f.releaseInked(false);
+        if (@import("builtin").os.tag == .linux) releaseCaches();
+        f.rested = true;
+    }
+
+    pub fn releaseInked(f: *Fonts, going: bool) void {
+        if (windows or !(f.inked or (f.owed and !going))) return;
+        f.inked = false;
+        f.owed = going;
         for (f.faces.items) |face| {
             const start = @constCast(face.data.ptr);
             if (face.data.len == 0 or @intFromPtr(start) % std.heap.pageSize() != 0) continue;
+            if (going) {
+                if (comptime @import("builtin").abi.isAndroid()) continue;
+                const face_hb = c.hb_font_get_face(face.hb);
+                for ([_]*const [4]u8{ "CFF2", "CFF ", "glyf" }) |tag| {
+                    const table = c.hb_face_reference_table(face_hb, packTag(tag.*));
+                    defer c.hb_blob_destroy(table);
+                    var length: c_uint = 0;
+                    const at = @intFromPtr(c.hb_blob_get_data(table, &length) orelse continue);
+                    const first = std.mem.alignForward(usize, at, std.heap.pageSize());
+                    const end = std.mem.alignBackward(usize, at + length, std.heap.pageSize());
+                    const base = @intFromPtr(start);
+                    if (first < base or end > base + face.data.len) continue;
+                    const size = if (end > first) end - first else continue;
+                    std.posix.madvise(@ptrFromInt(first), size, std.posix.MADV.DONTNEED) catch {};
+                }
+                continue;
+            }
             inline for (page_advice) |advice| {
                 std.posix.madvise(@ptrCast(@alignCast(start)), face.data.len, advice) catch |err|
                     std.log.scoped(.fonts).warn("font pages stay resident: {t}", .{err});
             }
         }
-        if (@import("builtin").os.tag == .linux) releaseCaches();
-        f.rested = true;
     }
 
     fn releaseCaches() void {
@@ -441,8 +463,8 @@ pub const Fonts = struct {
         defer f.framing = true;
         for ([_][]const u8{ "en-US", "ja", "zh-CN" }) |loc| for ([_]u16{ 400, 500, 600, 700 }) |w| {
             _ = f.chain(&.{}, w, loc);
+            if (loc[0] != 'z') _ = f.chain(stacks.mono, w, loc);
         };
-        for ([_]u16{ 400, 500, 600 }) |w| _ = f.chain(stacks.mono, w, "en-US");
         f.base = f.chain(&.{}, 400, "");
     }
 
@@ -670,6 +692,13 @@ pub const Fonts = struct {
         return held.hb;
     }
 
+    fn closeFace(f: *Fonts, face: Face) void {
+        _ = c.FT_Done_Face(face.ft);
+        c.hb_font_destroy(face.hb);
+        c.hb_font_destroy(face.outline);
+        f.gpa.free(face.path);
+    }
+
     pub fn closeIdle(f: *Fonts) usize {
         var closed: usize = 0;
         for (f.faces.items) |*held| {
@@ -731,19 +760,26 @@ pub const Fonts = struct {
                 return null;
             }
         }
-        const path_copy = f.gpa.dupe(u8, entry.path) catch return null;
-        f.faces.append(f.gpa, .{
+        var face: Face = .{
             .ft = ft,
             .hb = font,
             .outline = outline,
             .data = bytes[0..length],
-            .path = path_copy,
+            .path = &.{},
             .index = entry.index,
             .color = ft != null and ft.*.face_flags & (1 << 14) != 0,
             .scalable = ft == null or ft.*.face_flags & 1 != 0,
             .han = han,
             .fallback = position > 0,
-        }) catch return null;
+        };
+        face.path = f.gpa.dupe(u8, entry.path) catch {
+            f.closeFace(face);
+            return null;
+        };
+        f.faces.append(f.gpa, face) catch {
+            f.closeFace(face);
+            return null;
+        };
         entry.face = @intCast(f.faces.items.len - 1);
         return f.faces.items.len - 1;
     }
@@ -770,6 +806,8 @@ fn drawable(face: ?*const c.hb_face_t) bool {
 
 fn isCacheMap(line: []const u8) bool {
     const has = std.mem.indexOf;
+    const fc = has(u8, line, "/libfontconfig.so") != null;
+    if (has(u8, line, " r-xp ") != null) return fc or has(u8, line, "/libexpat.so") != null;
     if (has(u8, line, ".so") != null) return false;
     if (has(u8, line, " r--p ") == null and has(u8, line, " r--s ") == null) return false;
     return has(u8, line, ".cache-") != null or has(u8, line, "locale-archive") != null;
@@ -787,6 +825,8 @@ test "releaseCaches only advises fontconfig cache files and locale-archive, neve
     try ok(isCacheMap("7f00-7f10 r--s 0000 00:1a 1 /var/cache/fontconfig/abc-le64.cache-9"));
     try ok(isCacheMap("7f00-7f10 r--p 0000 00:1a 2 /nix/store/x/lib/locale/locale-archive"));
     try ok(!isCacheMap("7f00-7f10 r--p 0004 00:1a 3 /nix/store/fontconfig/libfontconfig.so.1"));
+    try ok(isCacheMap("7f00-7f10 r-xp 0004 00:1a 3 /nix/store/fontconfig/libfontconfig.so.1"));
+    try ok(!isCacheMap("7f00-7f10 r-xp 0004 00:1a 5 /nix/store/glibc/lib/libc.so.6"));
     try ok(!isCacheMap("7f00-7f10 rw-p 0000 00:1a 4 /var/cache/fontconfig/abc-le64.cache-9"));
 }
 

@@ -1,0 +1,63 @@
+diff --git a/lib/compiler/translate-c/ast.zig b/lib/compiler/translate-c/ast.zig
+index 5d825d7e..35b42fcc 100644
+--- a/lib/compiler/translate-c/ast.zig
++++ b/lib/compiler/translate-c/ast.zig
+@@ -1690,7 +1690,7 @@ fn renderNode(c: *Context, node: Node) Allocator.Error!NodeIndex {
+         .bit_or_assign => return renderBinOp(c, node, .assign_bit_or, .pipe_equal, "|="),
+         .bit_xor => return renderBinOpGrouped(c, node, .bit_xor, .caret, "^"),
+         .bit_xor_assign => return renderBinOp(c, node, .assign_bit_xor, .caret_equal, "^="),
+-        .cat => return renderBinOp(c, node, .cat, .plus_plus, "++"),
++        .cat => return renderBinOpGrouped(c, node, .cat, .plus_plus, "++"),
+         .ellipsis3 => return renderBinOpGrouped(c, node, .switch_range, .ellipsis3, "..."),
+         .assign => return renderBinOp(c, node, .assign, .equal, "="),
+         .empty_block => {
+diff --git a/src/link/Elf2.zig b/src/link/Elf2.zig
+index ab0c765a..60f8fd1b 100644
+--- a/src/link/Elf2.zig
++++ b/src/link/Elf2.zig
+@@ -6299,7 +6299,7 @@ fn initHeaders(
+         if (have_self_hosted_debug_info) {
+             shnum += 1; // .debug_abbrev
+             shnum += 1; // .debug_addr
+-            shnum += @intFromBool(!comp.config.any_unwind_tables); // .debug_frame
++            shnum += 1; // .debug_frame
+             shnum += 1; // .debug_info
+             shnum += 1; // .debug_line
+             shnum += 1; // .debug_line_str
+@@ -7552,7 +7552,7 @@ fn initHeaders(
+             .node_align = elf.mf.flags.block_size,
+             .node_tag = .custom,
+         });
+-        if (!comp.config.any_unwind_tables) elf.shndx.debug_frame = try elf.addSection(elf.ni.elf, .{
++        elf.shndx.debug_frame = try elf.addSection(elf.ni.elf, .{
+             .name = ".debug_frame",
+             .addralign = addr_align,
+             .node_align = elf.mf.flags.block_size,
+diff --git a/lib/include/immintrin.h b/lib/include/immintrin.h
+--- a/lib/include/immintrin.h
++++ b/lib/include/immintrin.h
+@@ -58,9 +58,7 @@
+ 
+ #include <avx512bitalgintrin.h>
+ 
+-#include <avx512bmmintrin.h>
+ 
+-#include <avx512bmmvlintrin.h>
+ 
+ #include <avx512cdintrin.h>
+ 
+diff --git a/lib/compiler/Maker.zig b/lib/compiler/Maker.zig
+--- a/lib/compiler/Maker.zig
++++ b/lib/compiler/Maker.zig
+@@ -1303,6 +1303,11 @@
+                 // Prevents a `zig build` from getting a false positive cache hit following
+                 // a `zig build --cache-poison=ignored`.
+                 config_man_allocation.hash.add(options.cache_poison == .ignored);
++
++                for (graph.environ_map.keys(), graph.environ_map.values()) |key, value| {
++                    config_man_allocation.hash.addBytes(key);
++                    config_man_allocation.hash.addBytes(value);
++                }
+
+                 break :m &config_man_allocation;
+             },

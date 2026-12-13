@@ -4,7 +4,7 @@ Wayland + Vulkan 240Hz benchmark application implementing the [`huacnlee/gui-ben
 
 ## Requirements (Linux)
 
-- Zig `0.17.1+`
+- Zig `0.18.0-dev.1452+1261d08ff`
 - Sibling `zui` checkout (`../../zui`, or explicit `ZUI_ROOT=/path/to/zui`)
 - `pkg-config`, `wayland-client`, `wayland-protocols`, `wlr-protocols`, `wayland-scanner`
 - `freetype2`, `harfbuzz`, `fontconfig`, `xkbcommon`, `libpng`, `zlib`, `libturbojpeg`

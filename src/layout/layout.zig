@@ -18,9 +18,11 @@ const Allocator = std.mem.Allocator;
 const Rect = units.Rect;
 const Node = types.Node;
 const inf = std.math.inf(f32);
+pub const built_slack_views: f32 = 1.25;
+pub const room_views: f32 = 2;
 
 pub const Error = Allocator.Error;
-pub const Rows = struct { first: u64, end: u64 };
+pub const Rows = struct { first: u64, end: u64, top: u64 = 0 };
 pub const Box = struct {
     rect: Rect = .{},
     clip: Rect = .{},
@@ -30,6 +32,7 @@ pub const Box = struct {
     shown: bool = false,
     hidden: bool = false,
     away: bool = false,
+    ahead: bool = false,
     local: Rect = unbounded,
     round: f32 = 0,
     frame: u32 = types.none,
@@ -88,6 +91,7 @@ pub const Entry = struct {
     view: [2]f32 = .{ 0, 0 },
     glide: [2]motion.Track = .{ .{}, .{} },
     paused: bool = false,
+    jumped: bool = false,
     away: bool = false,
     locate: bool = false,
     follow: u64 = 0,
@@ -129,6 +133,7 @@ const Memo = struct {
     keys: [4][2]f32 = undefined,
     sizes: [4][2]f32 = undefined,
     label: ?[2]f32 = null,
+    slot: u32 = 0,
 };
 const FlowMemo = struct { n: u8 = 0, keys: [4][2]f32 = undefined, flows: [4]Flow = undefined };
 const Pass = struct {
@@ -138,6 +143,7 @@ const Pass = struct {
     local: Rect,
     round: f32 = 0,
     cull: Rect,
+    sight: Rect,
     layer: i32 = 0,
     frame: u32 = types.none,
     hidden: bool = false,
@@ -153,10 +159,14 @@ pub fn tagOf(scene: u32, id: []const u8, kind: u64) u32 {
     return @max(value, 1);
 }
 
-fn reach(r: Rect, e: *const Entry) Rect {
+fn reach(r: Rect, e: *const Entry, path: bool) Rect {
     if (r.w <= 0 or r.h <= 0) return r;
-    const lo = [2]f32{ e.reach[0][0] - e.base[0], e.reach[1][0] - e.base[1] };
-    const hi = [2]f32{ e.reach[0][1] - e.base[0], e.reach[1][1] - e.base[1] };
+    var span = e.reach;
+    if (path) {
+        for (&span, e.scroll, e.base) |*v, at, to| v.* = .{ @min(at, to), @max(at, to) };
+    }
+    const lo = [2]f32{ span[0][0] - e.base[0], span[1][0] - e.base[1] };
+    const hi = [2]f32{ span[0][1] - e.base[0], span[1][1] - e.base[1] };
     const size = [2]f32{ r.w + hi[0] - lo[0], r.h + hi[1] - lo[1] };
     return .{ .x = r.x + lo[0], .y = r.y + lo[1], .w = size[0], .h = size[1] };
 }
@@ -345,7 +355,9 @@ pub const Ctx = struct {
         for (0..2) |a| e.pace[a] = if (controls.barSpan(&c.all[i], &c.boxes[i], a)) |v| v[1] else 0;
         if (e.drift or !std.meta.eql(e.base, e.scroll)) {
             const glide = e.glide[0].active or e.glide[1].active;
-            c.l.slide(e, e.scroll, e.base, glide, c.at_ns);
+            var rest = e.base;
+            for (&rest, e.glide, e.scroll) |*r, g, at| r.* = if (g.active) r.* else at;
+            c.l.slide(e, e.scroll, rest, glide, c.at_ns);
         }
         e.drift = false;
         return c.enter(.{
@@ -522,7 +534,8 @@ pub const Ctx = struct {
     }
 
     fn flow(c: *Ctx, i: u32, cw: f32, ch: f32) Flow {
-        const m = &c.fmemo[i];
+        var spare: FlowMemo = .{};
+        const m = if (c.start[i + 1] > c.start[i]) &c.fmemo[c.dmemo[i].slot] else &spare;
         const bh = if (c.free[i] == 2) 0 else ch;
         for (m.keys[0..@min(m.n, 4)], 0..) |k, j| if (k[0] == cw and k[1] == bh) return m.flows[j];
         const f = if (c.all[i].widget == .window_list)
@@ -901,20 +914,17 @@ pub const Ctx = struct {
                 if (anchored or (tid != null and std.mem.eql(u8, d.id, tid.?))) break true;
             } else false;
             if (!found) continue;
-            const kpad = padded(c.l, ks);
-            const kw = @max(0, fr.w - kpad[1] - kpad[3]);
-            const kh = @max(0, fr.h - kpad[0] - kpad[2]);
-            const sub = c.flow(kid, kw, kh);
-            if (c.locateIn(kid, sub, tid)) |in| {
-                return .{
-                    .x = fr.x + kpad[3] + in.x,
-                    .y = fr.y + kpad[0] + in.y,
-                    .w = in.w,
-                    .h = in.h,
-                };
-            }
+            if (c.kidSpot(kid, fr, tid)) |in| return in;
         }
         return null;
+    }
+
+    fn kidSpot(c: *Ctx, kid: u32, fr: Rect, tid: ?[]const u8) ?Rect {
+        const kpad = padded(c.l, c.all[kid].style);
+        const kw = @max(0, fr.w - kpad[1] - kpad[3]);
+        const kh = @max(0, fr.h - kpad[0] - kpad[2]);
+        const in = c.locateIn(kid, c.flow(kid, kw, kh), tid) orelse return null;
+        return .{ .x = fr.x + kpad[3] + in.x, .y = fr.y + kpad[0] + in.y, .w = in.w, .h = in.h };
     }
 
     fn scrollOf(c: *Ctx, i: u32, fl: Flow, cw: f32, ch: f32) [2]f32 {
@@ -924,10 +934,11 @@ pub const Ctx = struct {
         const a: usize = if (s.scroll_x and !s.scroll_y) 0 else 1;
         const space = followRoom(s, .{ cw, ch });
         const down = s.scroll_y or n.widget == .popup or (i == 0 and c.sheet != null);
-        const limit = [2]f32{
+        const edge = [2]f32{
             if (s.scroll_x) @max(0, fl.right + space[1][0] - cw) else 0,
             if (down) @max(0, fl.extent + space[1][1] - ch) else 0,
         };
+        const limit = [2]f32{ c.l.snap(edge[0]), c.l.snap(edge[1]) };
         var goal: ?f32 = null;
         const e = c.entry(i);
         const kept = if (e.away and e.limit[a] == limit[a]) e.target else null;
@@ -942,18 +953,26 @@ pub const Ctx = struct {
             }
             if (wl.per_row > 0) {
                 if (e.rows) |r| if (e.cols != fl.geo.cols or @abs(e.step - fl.geo.pitch) > 0.5) {
-                    e.scroll[a] = list.start(fl.geo, r.first) + space[0][a];
+                    e.scroll[a] = c.l.snap(list.start(fl.geo, r.first) + space[0][a]);
                     for (&e.glide) |*g| g.active = false;
                 };
                 e.cols = fl.geo.cols;
                 e.step = fl.geo.pitch;
             }
-            if (wl.anchor) |an| if (an.request != e.anchor) {
-                e.anchor = an.request;
-                e.scroll[a] = list.start(fl.geo, an.index) + an.offset + space[0][a];
-                for (&e.glide) |*g| g.active = false;
-            };
         }
+        const own = [1]u32{i};
+        const lists: []const u32 = if (n.widget == .window_list) &own else c.kids(i);
+        for (lists, 0..) |at, nth| if (c.all[at].widget == .window_list) {
+            const an = c.all[at].widget.window_list.anchor orelse continue;
+            if (an.request == 0 or an.request == e.anchor) continue;
+            const fr = if (at == i) Rect{} else fl.frames[nth];
+            if (at != i and (fr.w <= 0 or fr.h <= 0)) continue;
+            const got = if (at == i) c.locateIn(i, fl, null) else c.kidSpot(at, fr, null);
+            const spot = got orelse continue;
+            e.anchor = an.request;
+            e.scroll[a] = c.l.snap((if (a == 0) spot.x else spot.y) + an.offset + space[0][a]);
+            for (&e.glide) |*g| g.active = false;
+        };
         var span: ?[2]f32 = null;
         const size = if (a == 0) cw else ch;
         if (s.scroll_follow) |f| {
@@ -961,7 +980,7 @@ pub const Ctx = struct {
             span = if (at) |fr| (if (a == 0) .{ fr.x, fr.w } else .{ fr.y, fr.h }) else kept;
             if (at != null) span.?[0] += space[0][a];
             const h = if (f.target) |tid| hash(0, tid) else 0;
-            const fresh = (h != 0 and h != e.follow) or (!e.paused and e.follow == 0);
+            const fresh = !e.paused and ((h != 0 and h != e.follow) or e.follow == 0);
             if (span) |sp| if (e.locate or (f.enabled and (fresh or f.@"resume" != e.resumed))) {
                 e.locate = false;
                 e.resumed = f.@"resume";
@@ -973,7 +992,7 @@ pub const Ctx = struct {
         current(e, now);
         for (0..2) |ax| e.scroll[ax] = std.math.clamp(e.scroll[ax], 0, limit[ax]);
         if (goal) |g| {
-            const to = std.math.clamp(g, 0, limit[a]);
+            const to = std.math.clamp(c.l.snap(g), 0, limit[a]);
             if (c.l.reduced) {
                 e.scroll[a] = to;
             } else {
@@ -986,7 +1005,7 @@ pub const Ctx = struct {
         for (c.kids(i)) |kid| pinned = pinned or c.all[kid].style.sticky != null;
         for (0..2) |ax| {
             const glide = &e.glide[ax];
-            const room = 2 * e.view[ax];
+            const room = room_views * e.view[ax];
             const at = e.scroll[ax];
             const aim: f32 = if (glide.active) @floatCast(glide.to) else at;
             const to = std.math.clamp(aim, 0, limit[ax]);
@@ -996,13 +1015,17 @@ pub const Ctx = struct {
             if (far) {
                 const start = std.math.clamp(at, to - room, to + room);
                 const built = std.math.clamp(start, e.reach[ax][0], e.reach[ax][1]);
-                e.scroll[ax] = if (@abs(start - built) < 1.25 * e.view[ax]) built else start;
-                glide.at, glide.from = .{ now, e.scroll[ax] };
+                const near = @abs(start - built) < built_slack_views * e.view[ax];
+                e.scroll[ax] = if (near) built else start;
+                glide.at = now;
+                glide.from = e.scroll[ax];
             }
-            e.base[ax] = if (pinned) e.scroll[ax] else to;
+            const held = !pinned and !glide.active and @abs(e.base[ax] - to) <= e.view[ax] and
+                to >= 2 * e.view[ax] and e.reach[ax][0] <= to and to <= e.reach[ax][1];
+            e.base[ax] = if (pinned) e.scroll[ax] else if (held) e.base[ax] else to;
             const zero_pad = pinned or !e.paused or limit[ax] <= 0;
             const left = @max(0, room - @abs(e.base[ax] - e.scroll[ax]));
-            const pad: f32 = if (zero_pad) 0 else left / 2 + 1;
+            const pad: f32 = if (zero_pad) 0 else if (e.jumped) e.view[ax] / 8 else left / 2 + 1;
             const lo = @min(e.scroll[ax], e.base[ax]) - pad;
             const hi = @max(e.scroll[ax], e.base[ax]) + pad;
             e.reach[ax] = .{ @max(0, lo), @min(limit[ax], hi) };
@@ -1033,6 +1056,9 @@ pub const Ctx = struct {
             }
         };
         var band_scroll: f32 = 0;
+        const traced = units.meter.on and shown != null and
+            c.all[i].widget.window_list.columns.len > 0;
+        var told: u32 = 0;
         for (k, fl.frames) |kid, f| {
             const row = c.all[kid].row;
             if (shown) |rows| {
@@ -1058,6 +1084,13 @@ pub const Ctx = struct {
             }
             const x = org[0] + f.x - scr[0];
             c.place(kid, .{ .x = x, .y = org[1] + y, .w = f.w, .h = f.h }, held);
+            if (traced and !in_band and told < 2) {
+                told += 1;
+                std.debug.print(
+                    "placed\tid={s}\tfirst={d}\tend={d}\tlift={d}\tscroll={d}\trow={d}\ty={d}\n",
+                    .{ c.all[i].id, shown.?.first, shown.?.end, lift, scr[1], row, org[1] + y },
+                );
+            }
             const table = c.all[kid].widget == .window_list and !c.all[kid].style.row;
             const headed = table and c.all[kid].widget.window_list.columns.len > 0;
             if (headed) band_scroll = c.boxes[kid].scroll[1];
@@ -1177,7 +1210,8 @@ pub const Ctx = struct {
         const inner: Pass = .{
             .clip = if (docked) cut else view,
             .local = unbounded,
-            .cull = reach(panel, e),
+            .cull = reach(panel, e, false),
+            .sight = panel,
             .layer = top,
             .frame = c.scrolled(i, own, view, 0),
         };
@@ -1284,7 +1318,9 @@ pub const Ctx = struct {
         }
         const pulled = s.drag_close or (i == 0 and c.sheet != null);
         if (pulled and c.l.sheet.key == hash(0, n.id)) move[1] += c.l.sheet.shift;
-        const shift = [2]f32{ pass.shift[0] + move[0], pass.shift[1] + move[1] };
+        var shift = [2]f32{ pass.shift[0] + move[0], pass.shift[1] + move[1] };
+        if (s.rotation != null) shift[0] = c.l.snap(target.x + shift[0]) - target.x;
+        if (s.rotation != null) shift[1] = c.l.snap(target.y + shift[1]) - target.y;
         const shown: Rect = .{
             .x = target.x + shift[0],
             .y = target.y + shift[1],
@@ -1312,9 +1348,11 @@ pub const Ctx = struct {
             next.local = local.overlap(shown);
             next.round = s.radius;
             next.cull = pass.cull.overlap(shown);
+            next.sight = pass.sight.overlap(shown);
         }
         const visible = pass.cull.overlap(shown);
         const least = c.l.touch.min_press_pt / c.l.zoom;
+        const in_sight = pass.sight.overlap(shown);
         c.boxes[i] = .{
             .rect = shown,
             .clip = pass.clip,
@@ -1325,6 +1363,7 @@ pub const Ctx = struct {
             .layer = layer,
             .shown = live and visible.w > 0 and visible.h > 0,
             .hidden = hidden,
+            .ahead = !(in_sight.w > 0 and in_sight.h > 0),
             .unstuck = pass.unstuck,
             .least = if (controls.pressable(n, least)) least else 0,
             .sheet = i == 0 and c.sheet != null,
@@ -1352,13 +1391,14 @@ pub const Ctx = struct {
             next.clip = next.clip.overlap(body);
             next.local = next.local.overlap(body);
             next.cull = next.cull.overlap(body);
+            next.sight = next.sight.overlap(body);
         }
         c.boxes[i].content = .{ fl.right + px + space[1][0], fl.extent + py + space[1][1] };
         c.boxes[i].scroll = scroll;
         if (scrolling) {
             next.frame = c.scrolled(i, frame, next.local, next.round);
             next.local = unbounded;
-            next.cull = reach(next.cull, c.entry(i));
+            next.cull = reach(next.cull, c.entry(i), false);
         }
         if (n.widget == .window_list) {
             const e = c.entry(i);
@@ -1377,11 +1417,21 @@ pub const Ctx = struct {
             else
                 list.visible(fl.geo, span[0] + off, span[1] + off);
             const full = !scrolling and fl.geo.total <= 64;
+            const eye = next.clip;
+            const lag = if (!scrolling or e.glide[a].active) 0 else e.scroll[a] - scroll[a];
+            const near = (if (across) eye.x - shown.x else eye.y - shown.y) + off + lag;
+            const from = near + fl.geo.pitch / 2;
+            const top = if (variable)
+                e.heights.visible(from, from)
+            else
+                list.visible(fl.geo, from, from);
             e.rows = .{
                 .first = if (full) 0 else r[0],
                 .end = if (full) fl.geo.total else r[1],
+                .top = top[0],
             };
         }
+        if (scrolling) next.sight = reach(next.sight, c.entry(i), true);
         const slid = [2]f32{ scroll[0] - space[0][0], scroll[1] - space[0][1] };
         c.placeKids(i, fl, .{ target.x + pad[3], target.y + pad[0] }, slid, fl.extent, next);
         for (c.kids(i)) |kid| {
@@ -1425,10 +1475,11 @@ pub const Layout = struct {
     touch: Touch = .{},
     zoom: f32 = 1,
     sheet: Sheet = .{},
+    scale: f32 = 1,
     grid: [2]f32 = tokens.look.dark.grid,
     table: tokens.MotionTable = .standard,
     pointed: Pointed = .{},
-    scratch: std.heap.ArenaAllocator = .init(std.heap.page_allocator),
+    scratch: std.heap.ArenaAllocator = .init(units.pages),
 
     pub fn safeInsets(l: *const Layout) [4]f32 {
         var out = l.insets;
@@ -1516,15 +1567,19 @@ pub const Layout = struct {
     fn follow(l: *Layout, e: *Entry, before: [2]f32, at_ns: u64, glide: bool) void {
         var target = e.scroll;
         var inside = e.tags[0] != 0;
+        var far = false;
         for (0..2) |a| {
             if (e.glide[a].active) target[a] = @floatCast(e.glide[a].to);
             inside = inside and target[a] >= e.reach[a][0] and target[a] <= e.reach[a][1];
+            const out = @max(e.reach[a][0] - target[a], target[a] - e.reach[a][1]);
+            far = far or out > room_views * e.view[a];
         }
         if (e.target) |span| {
             const at = span[0] - target[e.axis];
             if ((at + span[1] <= 0 or at >= e.view[e.axis]) != e.away) inside = false;
         }
         if (!inside) {
+            e.jumped = far and !glide;
             l.stale = true;
             return;
         }
@@ -1553,12 +1608,16 @@ pub const Layout = struct {
         return (l.find(scene, id) orelse return null).rows;
     }
 
+    fn snap(l: *const Layout, v: f32) f32 {
+        return @round(v * l.scale) / l.scale;
+    }
+
     pub fn scrollTo(l: *Layout, scene: u32, id: []const u8, offset: [2]f32, now_ns: u64) void {
         const e = l.find(scene, id) orelse return;
         current(e, @as(f64, @floatFromInt(now_ns)) / 1e6);
         const before = e.scroll;
         for (0..2) |a| {
-            e.scroll[a] = std.math.clamp(offset[a], 0, e.limit[a]);
+            e.scroll[a] = std.math.clamp(l.snap(offset[a]), 0, e.limit[a]);
             e.glide[a].active = false;
         }
         e.paused = true;
@@ -1592,7 +1651,7 @@ pub const Layout = struct {
                 delta[a];
             if (step == 0) continue;
             const cur = if (e.glide[a].active) @as(f32, @floatCast(e.glide[a].to)) else e.scroll[a];
-            const to = std.math.clamp(cur + step, 0, e.limit[a]);
+            const to = std.math.clamp(l.snap(cur + step), 0, e.limit[a]);
             if (to == cur) continue;
             moved = true;
             if (glide) {
@@ -1617,7 +1676,7 @@ pub const Layout = struct {
         const boxes = out.alloc(Box, n) catch return &.{};
         @memset(boxes, .{});
         if (n == 0) return boxes;
-        defer _ = l.scratch.reset(.{ .retain_with_limit = 256 * 1024 });
+        defer _ = l.scratch.reset(.retain_capacity);
         const arena = l.scratch.allocator();
         const got = l.scenes.getOrPut(l.gpa, task.scene) catch return boxes;
         if (!got.found_existing) got.value_ptr.* = .{};
@@ -1626,14 +1685,19 @@ pub const Layout = struct {
         const start = arena.alloc(u32, n + 1) catch return boxes;
         const flat = arena.alloc(u32, n) catch return boxes;
         const dmemo = arena.alloc(Memo, n) catch return boxes;
-        const fmemo = arena.alloc(FlowMemo, n) catch return boxes;
         @memset(start, 0);
         @memset(dmemo, .{});
-        @memset(fmemo, .{});
         for (task.list[1..]) |node| if (node.parent < n) {
             start[node.parent + 1] += 1;
         };
-        for (0..n) |i| start[i + 1] += start[i];
+        var slots: u32 = 0;
+        for (0..n) |i| {
+            dmemo[i].slot = slots;
+            slots += @intFromBool(start[i + 1] != 0);
+            start[i + 1] += start[i];
+        }
+        const fmemo = arena.alloc(FlowMemo, slots) catch return boxes;
+        @memset(fmemo, .{});
         const cursor = arena.dupe(u32, start[0..n]) catch return boxes;
         for (task.list[1..], 1..) |node, i| if (node.parent < n) {
             flat[cursor[node.parent]] = @intCast(i);
@@ -1707,7 +1771,8 @@ pub const Layout = struct {
         boxes[0].rect = .{ .x = at[0], .y = at[1], .w = root[0], .h = tall };
         if (!task.placing) return boxes;
         sc.frames.clearRetainingCapacity();
-        const whole: Pass = .{ .clip = task.area, .local = task.area, .cull = task.area };
+        const area = task.area;
+        const whole: Pass = .{ .clip = area, .local = area, .cull = area, .sight = area };
         c.place(0, boxes[0].rect, whole);
         const before = sc.map.count();
         var keys = sc.map.iterator();
@@ -1715,7 +1780,17 @@ pub const Layout = struct {
             kv.value_ptr.heights.deinit(l.gpa);
             sc.map.removeByPtr(kv.key_ptr);
         };
-        if (sc.map.count() != before) sc.map.rehash(units.Hashed{});
+        if (sc.map.count() * 4 < sc.map.capacity()) {
+            var most: u32 = 0;
+            var all = l.scenes.valueIterator();
+            while (all.next()) |each| most = @max(most, each.map.capacity());
+            const lean = l.scratch.queryCapacity() / 4;
+            if (sc.map.capacity() == most) _ = l.scratch.reset(.{ .retain_with_limit = lean });
+            const kept = sc.map.cloneContext(l.gpa, units.Hashed{}) catch return boxes;
+            sc.map.deinit(l.gpa);
+            sc.map = kept;
+            sc.frames.shrinkAndFree(l.gpa, sc.frames.items.len);
+        } else if (sc.map.count() != before) sc.map.rehash(units.Hashed{});
         return boxes;
     }
 };

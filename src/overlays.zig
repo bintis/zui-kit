@@ -616,18 +616,18 @@ pub fn stepLens(
     const list = ix.scenes[h.s].list;
     const at = if (list[h.n].parent == types.none) h.n else list[h.n].parent;
     const rail = ix.scenes[h.s].boxes[at].rect;
-    const pad = @min(@as(f32, 14), rail.h / 2);
+    const pad = ix.scenes[h.s].boxes[h.n].rect.h / 2;
     const y = std.math.clamp(ix.point[1], rail.y + pad, rail.y + rail.h - pad);
     const near = ix.hit(.{ rail.x + rail.w / 2, y }) orelse h;
     const on = near.s == h.s and list[near.n].parent == at and list[near.n].enabled;
     const pick = if (on) near.n else h.n;
     const tip: Tip = if (ix.down) .lens else .fading;
     const spot: [2]f32 = .{ rail.x + rail.w - 102, y - 23 };
+    if (pick != h.n) ix.send(arena, h.s, pick, .press, .{});
     overlay.* = tooltip(tips, th, list[pick].label, spot, tip) catch null;
     tracker.due_ms = if (ix.down) 0 else now_ms + 650;
     const kept = if (ix.down) list[pick].id else null;
     if (!ix.down or pick != h.n) ix.assign(&ix.lens, lens.scene, kept);
-    if (pick != h.n) ix.send(arena, h.s, pick, .press, .{});
     return true;
 }
 
@@ -952,8 +952,7 @@ test "handleKey navigates enabled menu rows, picks on enter, and closes on escap
     );
     var events: @import("loop").Loop = try .init(std.testing.allocator, .{});
     defer events.deinit();
-    var win: window.Window = undefined;
-    try fixtures.idleWindow(&win, &events);
+    var win = try fixtures.idleWindow(&events);
     var lay: layout.Layout = .{ .gpa = std.testing.allocator, .texts = undefined };
     defer {
         lay.gpa.free(lay.hover.id);
@@ -962,15 +961,11 @@ test "handleKey navigates enabled menu rows, picks on enter, and closes on escap
     const scenes = [_]interact.Scene{
         .{ .id = scene_id, .list = overlay.?.list, .boxes = &.{} },
     };
-    var ix: interact.Interact = .{
-        .gpa = std.testing.allocator,
+    var ix = fixtures.interact(std.testing.allocator, .{
         .win = &win,
-        .painter = undefined,
-        .texts = undefined,
         .layout = &lay,
-        .sink = undefined,
         .scenes = &scenes,
-    };
+    });
     defer ix.assign(&ix.focus_ref, 0, null);
     const down_k = std.mem.zeroInit(window.Key, .{ .sym = 0xff54, .down = true });
     const up_k = std.mem.zeroInit(window.Key, .{ .sym = 0xff52, .down = true });
@@ -998,22 +993,17 @@ test "TipTracker schedules tooltip on hover, opens on poll, and closes on leave"
     const scenes = [_]interact.Scene{.{ .id = 1, .list = &list, .boxes = &boxes }};
     var events: @import("loop").Loop = try .init(std.testing.allocator, .{});
     defer events.deinit();
-    var win: window.Window = undefined;
-    try fixtures.idleWindow(&win, &events);
+    var win = try fixtures.idleWindow(&events);
     var lay: layout.Layout = .{ .gpa = std.testing.allocator, .texts = undefined };
     defer {
         lay.gpa.free(lay.hover.id);
         lay.gpa.free(lay.host.id);
     }
-    var ix: interact.Interact = .{
-        .gpa = std.testing.allocator,
+    var ix = fixtures.interact(std.testing.allocator, .{
         .win = &win,
-        .painter = undefined,
-        .texts = undefined,
         .layout = &lay,
-        .sink = undefined,
         .scenes = &scenes,
-    };
+    });
     defer ix.assign(&ix.hover, 0, null);
     var tips: Tips = .{};
     var overlay: ?Overlay = null;
@@ -1058,8 +1048,7 @@ test "TipTracker opens no tooltip when the touch layout has no hover" {
     const scenes = [_]interact.Scene{.{ .id = 1, .list = &list, .boxes = &boxes }};
     var events: @import("loop").Loop = try .init(std.testing.allocator, .{});
     defer events.deinit();
-    var win: window.Window = undefined;
-    try fixtures.idleWindow(&win, &events);
+    var win = try fixtures.idleWindow(&events);
     var lay: layout.Layout = .{ .gpa = std.testing.allocator, .texts = undefined };
     lay.touch.hover = false;
     defer {

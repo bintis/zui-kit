@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const log = std.log.scoped(.interact);
 const types = @import("../types.zig");
 const window = @import("../window/window.zig");
 const root = @import("interact.zig");
@@ -167,7 +168,10 @@ fn grasp(i: *Interact, h: Hit, free: bool) void {
 }
 
 fn wait(i: *Interact) void {
-    const timer = i.drag.hold orelse (i.win.events.addTimer(.init(i, swell)) catch return);
+    const timer = i.drag.hold orelse (i.win.events.addTimer(.init(i, swell)) catch |err| {
+        log.warn("the hold timer is not armed: {t}", .{err});
+        return;
+    });
     i.drag.hold = timer;
     i.win.events.arm(timer, stage.hold_ms);
 }
@@ -950,8 +954,7 @@ test "an edge hovers at its middle and presses on its line, the strip only at it
     const scenes = [_]root.Scene{ upper, lower };
     var events: @import("loop").Loop = try .init(std.testing.allocator, .{});
     defer events.deinit();
-    var win: window.Window = undefined;
-    try fixtures.idleWindow(&win, &events);
+    var win = try fixtures.idleWindow(&events);
     var l: Layout = .{ .gpa = std.testing.allocator, .texts = undefined };
     var probe: kbd.Probe = .{};
     const sink: root.Sink = .{
@@ -960,15 +963,12 @@ test "an edge hovers at its middle and presses on its line, the strip only at it
         .key = kbd.Probe.taken,
         .picture = kbd.Probe.picture,
     };
-    var i: Interact = .{
-        .gpa = std.testing.allocator,
+    var i = fixtures.interact(std.testing.allocator, .{
         .win = &win,
-        .painter = undefined,
-        .texts = undefined,
         .layout = &l,
         .sink = sink,
         .scenes = &scenes,
-    };
+    });
     var state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer {
         state.deinit();
@@ -1034,8 +1034,7 @@ test "a header cell takes a press on its body or its right edge, a drag gives mo
     const scenes = [_]root.Scene{scene};
     var events: @import("loop").Loop = try .init(gpa, .{});
     defer events.deinit();
-    var win: window.Window = undefined;
-    try fixtures.idleWindow(&win, &events);
+    var win = try fixtures.idleWindow(&events);
     const Layout = @import("../layout/layout.zig").Layout;
     var l: Layout = .{ .gpa = gpa, .texts = undefined };
     defer {
@@ -1137,8 +1136,7 @@ test "a range drag sends each step and the final value; a gone or disabled knob 
     const scenes = [_]root.Scene{scene};
     var events: @import("loop").Loop = try .init(gpa, .{});
     defer events.deinit();
-    var win: window.Window = undefined;
-    try fixtures.idleWindow(&win, &events);
+    var win = try fixtures.idleWindow(&events);
     const Layout = @import("../layout/layout.zig").Layout;
     var l: Layout = .{ .gpa = gpa, .texts = undefined };
     defer {
@@ -1211,8 +1209,7 @@ test "a wheel that scrolls the page closes the menu that a secondary press opene
     const scenes = [_]root.Scene{.{ .id = 1, .list = &list, .boxes = &boxes }};
     var events: @import("loop").Loop = try .init(std.testing.allocator, .{});
     defer events.deinit();
-    var win: window.Window = undefined;
-    try fixtures.idleWindow(&win, &events);
+    var win = try fixtures.idleWindow(&events);
     var l: Layout = .{ .gpa = std.testing.allocator, .texts = undefined };
     defer {
         var it = l.scenes.valueIterator();
@@ -1230,15 +1227,12 @@ test "a wheel that scrolls the page closes the menu that a secondary press opene
         .key = kbd.Probe.taken,
         .picture = kbd.Probe.picture,
     };
-    var i: Interact = .{
-        .gpa = std.testing.allocator,
+    var i = fixtures.interact(std.testing.allocator, .{
         .win = &win,
-        .painter = undefined,
-        .texts = undefined,
         .layout = &l,
         .sink = sink,
         .scenes = &scenes,
-    };
+    });
     var state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer state.deinit();
     const arena = state.allocator();
@@ -1289,8 +1283,7 @@ test "a row popup after the closed pointer menu of its row stays open on a focus
     }
     var events: @import("loop").Loop = try .init(std.testing.allocator, .{});
     defer events.deinit();
-    var win: window.Window = undefined;
-    try fixtures.idleWindow(&win, &events);
+    var win = try fixtures.idleWindow(&events);
     var l: Layout = .{ .gpa = std.testing.allocator, .texts = undefined };
     defer {
         l.forget(1);
@@ -1320,15 +1313,12 @@ test "a row popup after the closed pointer menu of its row stays open on a focus
         .key = kbd.Probe.taken,
         .picture = kbd.Probe.picture,
     };
-    var i: Interact = .{
-        .gpa = std.testing.allocator,
+    var i = fixtures.interact(std.testing.allocator, .{
         .win = &win,
-        .painter = undefined,
-        .texts = undefined,
         .layout = &l,
         .sink = sink,
         .scenes = &scenes,
-    };
+    });
     i.event(arena, .{ .focus = false });
     try std.testing.expectEqualStrings("", probe.sent);
     l.pointed = .{ .scene = 1, .key = row, .at = .{ 50, 40 } };
@@ -1370,8 +1360,7 @@ test "a press in a submenu also presses the menu of its row, a press in a row me
     const scenes = [_]root.Scene{.{ .id = 1, .list = &list, .boxes = &boxes }};
     var events: @import("loop").Loop = try .init(std.testing.allocator, .{});
     defer events.deinit();
-    var win: window.Window = undefined;
-    try fixtures.idleWindow(&win, &events);
+    var win = try fixtures.idleWindow(&events);
     const Layout = @import("../layout/layout.zig").Layout;
     var l: Layout = .{ .gpa = std.testing.allocator, .texts = undefined };
     l.pointed = .{ .scene = 1, .key = std.hash.Wyhash.hash(0, "row"), .at = .{ 10, 30 } };
@@ -1382,15 +1371,12 @@ test "a press in a submenu also presses the menu of its row, a press in a row me
         .key = kbd.Probe.taken,
         .picture = kbd.Probe.picture,
     };
-    var i: Interact = .{
-        .gpa = std.testing.allocator,
+    var i = fixtures.interact(std.testing.allocator, .{
         .win = &win,
-        .painter = undefined,
-        .texts = undefined,
         .layout = &l,
         .sink = sink,
         .scenes = &scenes,
-    };
+    });
     var state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer state.deinit();
     const arena = state.allocator();
@@ -1459,8 +1445,7 @@ test "no pointer handler reads an old scene after a send that clears the scenes"
     const gpa = std.testing.allocator;
     var events: @import("loop").Loop = try .init(gpa, .{});
     defer events.deinit();
-    var win: window.Window = undefined;
-    try fixtures.idleWindow(&win, &events);
+    var win = try fixtures.idleWindow(&events);
     const Layout = @import("../layout/layout.zig").Layout;
     var l: Layout = .{ .gpa = gpa, .texts = undefined };
     const i = try Interact.open(gpa, &win, undefined, undefined, &l, undefined);
@@ -1521,8 +1506,7 @@ test "a pointer runs hover actions on entry only; a press on an activate row mar
     const scenes = [_]root.Scene{scene};
     var events: @import("loop").Loop = try .init(gpa, .{});
     defer events.deinit();
-    var win: window.Window = undefined;
-    try fixtures.idleWindow(&win, &events);
+    var win = try fixtures.idleWindow(&events);
     var l: @import("../layout/layout.zig").Layout = .{ .gpa = gpa, .texts = undefined };
     defer {
         l.gpa.free(l.hover.id);
@@ -1573,8 +1557,7 @@ test "a press that sends an intent stays pressed and asks a frame before any ans
     const scenes = [_]root.Scene{scene};
     var events: @import("loop").Loop = try .init(gpa, .{});
     defer events.deinit();
-    var win: window.Window = undefined;
-    try fixtures.idleWindow(&win, &events);
+    var win = try fixtures.idleWindow(&events);
     var l: @import("../layout/layout.zig").Layout = .{ .gpa = gpa, .texts = undefined };
     defer {
         l.gpa.free(l.hover.id);
@@ -1622,8 +1605,7 @@ test "a grid scroll that moves the rows under a hovered tile leaves no tile hove
     const scenes = [_]root.Scene{.{ .id = 1, .list = &list, .boxes = &boxes }};
     var events: @import("loop").Loop = try .init(std.testing.allocator, .{});
     defer events.deinit();
-    var win: window.Window = undefined;
-    try fixtures.idleWindow(&win, &events);
+    var win = try fixtures.idleWindow(&events);
     var l: Layout = .{ .gpa = std.testing.allocator, .texts = undefined };
     defer {
         var it = l.scenes.valueIterator();
@@ -1643,15 +1625,12 @@ test "a grid scroll that moves the rows under a hovered tile leaves no tile hove
         .key = kbd.Probe.taken,
         .picture = kbd.Probe.picture,
     };
-    var i: Interact = .{
-        .gpa = std.testing.allocator,
+    var i = fixtures.interact(std.testing.allocator, .{
         .win = &win,
-        .painter = undefined,
-        .texts = undefined,
         .layout = &l,
         .sink = sink,
         .scenes = &scenes,
-    };
+    });
     defer i.assign(&i.hover, 0, null);
     var state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer state.deinit();
@@ -1715,8 +1694,7 @@ test "a press on a thumb that slid on the GPU holds the list, a drag moves the t
     });
     var events: loop.Loop = try .init(gpa, .{});
     defer events.deinit();
-    var win: window.Window = undefined;
-    try fixtures.idleWindow(&win, &events);
+    var win = try fixtures.idleWindow(&events);
     var drawn: Drawn = .init(gpa, undefined, 0);
     defer drawn.deinit();
     var painter: Painter = .{
@@ -1727,15 +1705,12 @@ test "a press on a thumb that slid on the GPU holds the list, a drag moves the t
         .trace = false,
     };
     defer painter.arena.deinit();
-    var i: Interact = .{
-        .gpa = gpa,
+    var i = fixtures.interact(gpa, .{
         .win = &win,
         .painter = &painter,
-        .texts = undefined,
         .layout = &l,
-        .sink = undefined,
         .scenes = &scenes,
-    };
+    });
     defer i.assign(&i.press, 0, null);
     var state = std.heap.ArenaAllocator.init(gpa);
     defer state.deinit();
@@ -1790,7 +1765,7 @@ const Pad = struct {
     fn open(p: *Pad, swipe: gesture.Swipe, tall: f32) !void {
         const gpa = std.testing.allocator;
         p.events = try .init(gpa, .{});
-        try fixtures.idleWindow(&p.win, &p.events);
+        p.win = try fixtures.idleWindow(&p.events);
         p.l = .{ .gpa = gpa, .texts = undefined };
         p.v = .{ .rules = &rules };
         const row: types.Widget = .{ .gesture = .{ .pointer = true, .swipe = swipe } };

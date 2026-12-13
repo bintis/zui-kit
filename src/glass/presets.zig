@@ -140,8 +140,11 @@ fn covering(pane: *const Pane) units.Color {
 fn brightest(pane: *const Pane, tint: units.Color) f32 {
     const ink = pane.ink orelse return 1;
     if (!pane.dark or tint[3] >= 1) return 1;
-    const luma = 0.2126 * tint[0] + 0.7152 * tint[1] + 0.0722 * tint[2];
-    return std.math.clamp((ink.ceiling() - tint[3] * luma) / (1 - tint[3]), 0, 1);
+    return std.math.clamp((ink.ceiling() - tint[3] * luma(tint)) / (1 - tint[3]), 0, 1);
+}
+
+pub fn luma(color: units.Color) f32 {
+    return 0.2126 * color[0] + 0.7152 * color[1] + 0.0722 * color[2];
 }
 
 test "a sheet reads no backdrop and keeps the given colour" {

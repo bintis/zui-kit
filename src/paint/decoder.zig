@@ -20,6 +20,7 @@ pub const Ask = struct {
     path: []u8,
     image: ?pictures.Image = null,
     full_res: bool = false,
+    paint: u32 = 0,
 };
 
 pub const Queue = struct {
@@ -33,6 +34,7 @@ pub const Queue = struct {
     items: std.ArrayList(Ask) = .empty,
     done: std.ArrayList(Ask) = .empty,
     pipelines: ?[]u8 = null,
+    paint: u32 = 0,
 
     pub fn push(q: *Queue, to: loop.WakerRef, url: []const u8, skip: usize) !?Ask {
         return q.pushFullRes(to, url, skip, false);
@@ -55,6 +57,7 @@ pub const Queue = struct {
             .url = own_url,
             .path = own_url[skip..],
             .full_res = full_res,
+            .paint = q.paint,
         });
         to.retain();
         if (q.data) |waker| if (q.done.items.len < q.ready) waker.wake();
@@ -91,7 +94,13 @@ pub const Queue = struct {
         q.lock.unlock();
         if (pipelines) |bytes| zui.pipeline_cache.store(bytes);
         if (q.glyphs.serve(q.gpa, q.events, q)) return q.data.?.wake();
-        var got = q.take(&q.items, null) orelse return;
+        while (!q.lock.tryLock()) std.atomic.spinLoopHint();
+        var at = q.items.items.len;
+        const last = if (at == 0) 0 else q.items.items[at - 1].paint;
+        while (at > 0 and q.items.items[at - 1].paint == last) at -= 1;
+        const newest = if (q.items.items.len == 0) null else q.items.orderedRemove(at);
+        q.lock.unlock();
+        var got = newest orelse return;
         got.image = if (got.full_res)
             pictures.fromFileFullRes(q.gpa, got.path)
         else

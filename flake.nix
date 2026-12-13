@@ -5,10 +5,12 @@
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
-    zui.url = "path:../zui";
+    nixpkgs-zig.url = "github:NixOS/nixpkgs/f9a75f41be3a74eab55d3a7679d34ad6cc0da977";
+    zig-src = { url = "github:ziglang/zig/1261d08ffd93df457a6d2cb3b07df343228b3a39"; flake = false; };
+    zui = { url = "git+file:///home/bintis/Code/zui?ref=refs/tags/v0.1.4"; flake = false; };
   };
 
-  outputs = { self, nixpkgs, zui }:
+  outputs = { self, nixpkgs, nixpkgs-zig, zig-src, zui }:
     let
       systems = [ "x86_64-linux" "aarch64-linux" ];
       forAll = nixpkgs.lib.genAttrs systems;
@@ -23,10 +25,14 @@
           pkgs = import nixpkgs { inherit system; };
           freetype = import ./build-support/freetype.nix { inherit pkgs; };
           harfbuzz = import ./build-support/harfbuzz.nix { inherit pkgs; };
+          zig = import ./build-support/zig-master.nix {
+            pkgs = nixpkgs-zig.legacyPackages.${system};
+            src = zig-src;
+          };
         in {
           default = pkgs.mkShell {
             nativeBuildInputs = [
-              pkgs.zig
+              zig
               pkgs.pkg-config
               pkgs.wayland-scanner
             ];
