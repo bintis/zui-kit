@@ -19,6 +19,7 @@ pub const slop: f32 = 8;
 pub const hold_ms: u64 = 480;
 pub const most = 10;
 const still_ns: u64 = 100 * std.time.ns_per_ms;
+const blend_ms: f32 = 32;
 const reach_ms: f32 = @floatCast(motion.glide.decay.time_constant_ms);
 
 pub const Contact = struct { id: u32, start: [2]f32, at: [2]f32 };
@@ -46,7 +47,7 @@ pub fn event(i: *Interact, arena: Allocator, t: window.Touch, now_ns: u64) bool 
     return switch (t.phase) {
         .down => down(i, arena, t.id, at, now_ns),
         .move => move(i, arena, t.id, at, now_ns),
-        .up => up(i, arena, t.id, now_ns),
+        .up => up(i, arena, t.id, at, now_ns),
         .cancel => cancel(i),
     };
 }
@@ -164,7 +165,7 @@ fn pan(i: *Interact, from: [2]f32, to: [2]f32, now_ns: u64) bool {
     return ptr.scrollFrom(i, h, delta, null);
 }
 
-fn up(i: *Interact, arena: Allocator, id: u32, now_ns: u64) bool {
+fn up(i: *Interact, arena: Allocator, id: u32, end: [2]f32, now_ns: u64) bool {
     const s = &i.touch;
     const c = (slot(s, id) orelse return false).*;
     const at = c.at;
@@ -184,7 +185,7 @@ fn up(i: *Interact, arena: Allocator, id: u32, now_ns: u64) bool {
             i.redraw();
             return fling(i, now_ns);
         },
-        .pull => return dropSheet(i, arena, c, now_ns),
+        .pull => return dropSheet(i, arena, c, end, now_ns),
         .idle, .caught, .spent => {},
     }
     return false;
@@ -223,22 +224,19 @@ fn grabSheet(i: *Interact, h: Hit, c: Contact, now_ns: u64) bool {
 
 fn pullSheet(i: *Interact, c: Contact, last: [2]f32, now_ns: u64) bool {
     const s = &i.touch;
-    const gap = now_ns -| s.moved_ns;
-    if (gap > 0) {
-        const v = (c.at[1] - last[1]) * std.time.ns_per_ms / @as(f32, @floatFromInt(gap));
-        s.speed = if (s.speed == 0) v else (v + s.speed) / 2;
-    }
+    const gap = @as(f32, @floatFromInt(now_ns -| s.moved_ns)) / std.time.ns_per_ms;
+    s.speed = (s.speed * blend_ms + c.at[1] - last[1]) / (gap + blend_ms);
     s.moved_ns = now_ns;
     i.layout.sheet.drag(c.at[1] - c.start[1]);
     i.redraw();
     return true;
 }
 
-fn dropSheet(i: *Interact, arena: Allocator, c: Contact, now_ns: u64) bool {
+fn dropSheet(i: *Interact, arena: Allocator, c: Contact, end: [2]f32, now_ns: u64) bool {
     const s = &i.touch;
-    const speed = if (now_ns -| s.moved_ns > still_ns) 0 else s.speed;
+    _ = pullSheet(i, .{ .id = c.id, .start = c.start, .at = end }, c.at, now_ns);
     const sheet = &i.layout.sheet;
-    const closes = sheet.release(c.at[1] - c.start[1], speed, sheet.height / 2);
+    const closes = sheet.release(end[1] - c.start[1], s.speed, sheet.height / 2);
     i.redraw();
     const h = i.findRef(s.from) orelse return false;
     const sc = i.scenes[h.s];
@@ -470,6 +468,36 @@ test "a sheet drag past half its height presses the sheet one time, a short drag
     r.probe.sent = "";
     _ = r.touch(2, .up, .{ 50, 90 }, 3500);
     try std.testing.expectEqualStrings("", r.probe.sent);
+}
+
+test "a sheet release reads the release point and a speed over time" {
+    const Step = struct { y: f32, ms: u64 };
+    const Case = struct { steps: []const Step, closes: bool };
+    const cases = [_]Case{
+        .{ .closes = false, .steps = &.{
+            .{ .y = 30, .ms = 100 }, .{ .y = 40, .ms = 200 }, .{ .y = 45, .ms = 300 },
+            .{ .y = 50, .ms = 301 }, .{ .y = 50, .ms = 320 },
+        } },
+        .{ .closes = true, .steps = &.{ .{ .y = 40, .ms = 40 }, .{ .y = 95, .ms = 100 } } },
+        .{ .closes = true, .steps = &.{
+            .{ .y = 30, .ms = 10 }, .{ .y = 40, .ms = 20 }, .{ .y = 55, .ms = 30 },
+        } },
+    };
+    for (cases) |case| {
+        var r: Rig = undefined;
+        try r.open();
+        defer r.close();
+        r.list[0].widget = fixtures.popup(true);
+        r.l.touch.popups = .sheet;
+        _ = r.touch(1, .down, .{ 50, 20 }, 0);
+        const moves = case.steps[0 .. case.steps.len - 1];
+        for (moves) |step| _ = r.touch(1, .move, .{ 50, step.y }, step.ms);
+        try std.testing.expectEqual(Mode.pull, r.i.touch.mode);
+        const end = case.steps[case.steps.len - 1];
+        _ = r.touch(1, .up, .{ 50, end.y }, end.ms);
+        try std.testing.expectEqualStrings(if (case.closes) "list" else "", r.probe.sent);
+        try std.testing.expectEqual(!case.closes, r.l.sheet.is_open);
+    }
 }
 
 test "a drag down from the bare top of a root sheet sends Escape once" {
