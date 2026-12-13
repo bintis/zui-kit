@@ -514,20 +514,22 @@ pub const Window = struct {
     }
 
     fn frameReady(win: *Window) void {
+        win.refresh(true);
+    }
+
+    fn refresh(win: *Window, timed: bool) void {
+        const s = hold();
+        const due = s.state.refreshed;
+        s.state.refreshed = false;
+        unhold(s);
+        if (!(due or timed) or !win.frames.refresh(timed)) return;
         win.draw_now = false;
         const shown = !win.hidden and win.native != null;
         win.frames.start(shown and win.choreographer != null);
         if (!shown) return;
         if (win.choreographer) |known| AChoreographer_postFrameCallback64(known, &onRefresh, null);
+        if (win.frames.pending) win.events.arm(win.timer.?, units.FrameGate.bound(0));
         win.emit(.{ .frame = win.events.now() });
-    }
-
-    fn refresh(win: *Window) void {
-        const s = hold();
-        const due = s.state.refreshed;
-        s.state.refreshed = false;
-        unhold(s);
-        if (due and win.frames.refresh()) win.frameReady();
     }
 
     fn ready(win: *Window, readiness: loop.Readiness) void {
@@ -538,7 +540,7 @@ pub const Window = struct {
             const note = pop() orelse break;
             win.deliver(note);
         }
-        if (win.live) win.refresh();
+        if (win.live) win.refresh(false);
         if (win.live) win.flush();
         win.inside = false;
         if (!win.live) win.close();

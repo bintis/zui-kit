@@ -46,10 +46,15 @@ pub const FrameGate = struct {
         g.pending = paced;
     }
 
-    pub fn refresh(g: *FrameGate) bool {
-        if (!g.pending) return false;
+    pub fn refresh(g: *FrameGate, timed: bool) bool {
+        if (!g.pending and !timed) return false;
         g.pending = false;
         return g.wanted;
+    }
+
+    pub fn bound(fps: u64) u64 {
+        const rate = if (fps > 0) fps else 60;
+        return (2 * std.time.ms_per_s + rate - 1) / rate;
     }
 };
 const k32 = struct {
@@ -337,7 +342,7 @@ test "FrameGate draws the first frame at once and at most one frame per display 
     while (ns < 250 * ms) : (ns += ms / 4) {
         if (ns >= refresh_at) {
             refresh_at += refresh_ns;
-            if (g.refresh()) {
+            if (g.refresh(false)) {
                 g.start(true);
                 frames += 1;
             }
@@ -348,9 +353,9 @@ test "FrameGate draws the first frame at once and at most one frame per display 
         }
     }
     try std.testing.expect(frames >= 15 and frames <= 17);
-    try std.testing.expect(g.refresh());
+    try std.testing.expect(g.refresh(false));
     g.start(true);
-    try std.testing.expect(!g.refresh());
+    try std.testing.expect(!g.refresh(false));
     try std.testing.expect(g.request(5));
     try std.testing.expect(!g.request(5));
     g.start(true);
@@ -358,4 +363,37 @@ test "FrameGate draws the first frame at once and at most one frame per display 
     try std.testing.expect(g.request(0));
     g.start(false);
     try std.testing.expect(g.request(0));
+}
+
+test "FrameGate keeps frames coming at the bound when the display refresh is silent" {
+    const ms = std.time.ns_per_ms;
+    const refresh_ns: u64 = std.time.ns_per_s / 60;
+    const bound_ns = FrameGate.bound(60) * ms;
+    try std.testing.expectEqual(FrameGate.bound(60), FrameGate.bound(0));
+    try std.testing.expectEqual(@as(u64, 17), FrameGate.bound(120));
+    for ([_]bool{ false, true }) |live| {
+        var g: FrameGate = .{};
+        var frames: u64 = 0;
+        var due: ?u64 = null;
+        var refresh_at = refresh_ns;
+        var ns: u64 = 0;
+        while (ns < 350 * ms) : (ns += ms / 4) {
+            if (ns < 250 * ms and g.request(0)) due = ns;
+            const display = live and ns >= refresh_at;
+            if (display) refresh_at += refresh_ns;
+            const timed = due != null and ns >= due.?;
+            if (timed) due = null;
+            if ((display or timed) and g.refresh(timed)) {
+                g.start(true);
+                due = ns + bound_ns;
+                frames += 1;
+            }
+        }
+        if (live) {
+            try std.testing.expect(frames >= 15 and frames <= 17);
+        } else {
+            try std.testing.expectEqual((250 * ms + bound_ns - 1) / bound_ns + 1, frames);
+        }
+        try std.testing.expect(g.request(0));
+    }
 }

@@ -243,7 +243,8 @@ pub const Window = struct {
     frames: units.FrameGate = .{},
     draw_now: bool = false,
     link: Id = null,
-    ticking: bool = false,
+    ticking: std.atomic.Value(bool) = .init(false),
+    bound_ms: u64 = units.FrameGate.bound(0),
     vsync: std.atomic.Value(bool) = .init(false),
     shown: bool = false,
     background: bool = false,
@@ -303,6 +304,9 @@ pub const Window = struct {
         };
         objc.slot(Window, view, s.view_offset).* = w;
         errdefer w.release();
+        const screen = send(Id, classOf("UIScreen"), "mainScreen", .{});
+        const fps = send(isize, screen, "maximumFramesPerSecond", .{});
+        w.bound_ms = units.FrameGate.bound(@intCast(@max(fps, 0)));
         w.timer = events.addTimer(.init(w, frameReady)) catch return failed("timer");
         w.wake = loop.Waker.create(gpa) catch return failed("waker");
         const cb = loop.SourceCallback.init(w, ready);
@@ -537,7 +541,7 @@ pub const Window = struct {
             w.deliver(note.event);
             drop(note);
         }
-        if (w.live and w.vsync.swap(false, .acquire)) w.refresh();
+        if (w.live and w.vsync.swap(false, .acquire)) w.refresh(false);
         w.inside = false;
         if (!w.live) w.close();
     }
@@ -624,6 +628,11 @@ pub const Window = struct {
     }
 
     fn frameReady(w: *Window) void {
+        w.refresh(true);
+    }
+
+    fn refresh(w: *Window, timed: bool) void {
+        if (!w.frames.refresh(timed)) return w.ticking.store(false, .release);
         w.draw_now = false;
         w.frames.start(w.link != null and !w.background);
         if (w.background) return;
@@ -632,18 +641,9 @@ pub const Window = struct {
             w.emit(.{ .resize = w.readSize() });
             w.emit(.{ .insets = w.safeInsets() });
         }
-        if (w.link != null and !w.ticking) {
-            w.ticking = true;
-            pauseLink(w.link, 0);
-        }
+        if (w.frames.pending) w.events.arm(w.timer.?, w.bound_ms);
+        if (w.link != null and !w.ticking.swap(true, .acq_rel)) resumeLink(w.link);
         w.emit(.{ .frame = w.events.now() });
-    }
-
-    fn refresh(w: *Window) void {
-        if (w.frames.refresh()) return w.frameReady();
-        if (!w.ticking) return;
-        w.ticking = false;
-        pauseLink(w.link, 1);
     }
 
     fn tap(w: *Window, usage: u32) void {
@@ -687,18 +687,19 @@ fn layout(self: Id, _: Sel) callconv(.c) void {
 
 fn refreshed(self: Id, _: Sel, link: Id) callconv(.c) void {
     const w = owner(self) orelse return send(void, link, "setPaused:", .{@as(u8, 1)});
+    if (!w.ticking.load(.acquire)) return send(void, link, "setPaused:", .{@as(u8, 1)});
     w.vsync.store(true, .release);
     if (w.wake) |waker| waker.wake();
 }
 
-fn pauseLink(link: Id, comptime paused: u8) void {
-    const Pause = struct {
+fn resumeLink(link: Id) void {
+    const Resume = struct {
         fn run(held: ?*anyopaque) callconv(.c) void {
-            send(void, held, "setPaused:", .{paused});
+            send(void, held, "setPaused:", .{@as(u8, 0)});
             send(void, held, "release", .{});
         }
     };
-    dispatch_async_f(&_dispatch_main_q, send(Id, link, "retain", .{}), Pause.run);
+    dispatch_async_f(&_dispatch_main_q, send(Id, link, "retain", .{}), Resume.run);
 }
 
 fn insetsChanged(self: Id, _: Sel) callconv(.c) void {
