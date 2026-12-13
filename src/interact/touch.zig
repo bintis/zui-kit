@@ -203,7 +203,8 @@ fn sheetOf(i: *Interact, at: [2]f32) ?Hit {
     var found: ?u32 = null;
     while (true) : (h.n = list[h.n].parent) {
         if (list[h.n].widget == .popup) found = h.n;
-        if (bare and found == null and list[h.n].style.drag_close) found = h.n;
+        const pulls = list[h.n].style.drag_close or (h.n == 0 and i.scenes[h.s].boxes[0].sheet);
+        if (bare and found == null and pulls) found = h.n;
         if (list[h.n].parent == types.none) break;
     }
     return .{ .s = h.s, .n = found orelse return null };
@@ -240,6 +241,19 @@ fn dropSheet(i: *Interact, arena: Allocator, c: Contact, now_ns: u64) bool {
     const closes = sheet.release(c.at[1] - c.start[1], speed, sheet.height / 2);
     i.redraw();
     const h = i.findRef(s.from) orelse return false;
+    const sc = i.scenes[h.s];
+    const root_sheet = h.n == 0 and sc.boxes[0].sheet and !sc.list[0].style.drag_close;
+    if (closes and root_sheet and sc.list[0].widget != .popup) {
+        const esc: window.Key = .{
+            .sym = kbd.escape,
+            .code = 0,
+            .text = "",
+            .down = true,
+            .repeated = false,
+            .modifiers = .{},
+        };
+        return i.sink.key(i.sink.context, esc);
+    }
     return closes and kbd.press(i, arena, shutOf(i, h) orelse return false);
 }
 
@@ -284,7 +298,8 @@ fn scroller(i: *const Interact, at: [2]f32, axis: u1) ?Hit {
     var h = i.hit(at) orelse return null;
     while (true) {
         const node = &i.scenes[h.s].list[h.n];
-        const scrolls = if (axis == 0) node.style.scroll_x else node.style.scroll_y;
+        const rolls = node.style.scroll_y or (h.n == 0 and i.scenes[h.s].boxes[0].sheet);
+        const scrolls = if (axis == 0) node.style.scroll_x else rolls;
         if (scrolls) return h;
         if (node.parent == types.none or node.widget == .popup) return null;
         h.n = node.parent;
@@ -299,7 +314,7 @@ fn stop(i: *Interact, from: Hit) bool {
     while (true) {
         const sc = i.scenes[h.s];
         const node = &sc.list[h.n];
-        if (node.style.scroll_x or node.style.scroll_y) {
+        if (node.style.scroll_x or node.style.scroll_y or (h.n == 0 and sc.boxes[0].sheet)) {
             if (i.layout.find(sc.id, node.id)) |e| {
                 if (e.glide[0].active or e.glide[1].active) {
                     layout.current(e, now);

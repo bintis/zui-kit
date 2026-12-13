@@ -763,7 +763,8 @@ pub fn scrollFrom(i: *Interact, from: Hit, delta: [2]f32, step: ?[2]f32) bool {
     while (true) {
         const sc = i.scenes[h.s];
         const node = &sc.list[h.n];
-        const scrolls = node.style.scroll_x or node.style.scroll_y;
+        const sheet = h.n == 0 and sc.boxes[0].sheet;
+        const scrolls = node.style.scroll_x or node.style.scroll_y or sheet;
         if (scrolls and i.layout.scrollBy(sc.id, node.id, delta, step, units.clock(.MONOTONIC))) {
             i.follow();
             i.setHover(null);

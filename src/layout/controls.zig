@@ -327,7 +327,7 @@ fn editField(
 pub fn barSpan(n: *const Node, box: *const Box, a: usize) ?[2]f32 {
     const s = n.style;
     const len = if (a == 1) box.rect.h else box.rect.w;
-    const on = if (a == 1) s.scroll_y or n.widget == .popup else s.scroll_x;
+    const on = if (a == 1) s.scroll_y or n.widget == .popup or box.sheet else s.scroll_x;
     if (s.hide_scroll_bar or !on or box.content[a] <= len + 1) return null;
     const size = @max(24, len * len / box.content[a]);
     return .{ size, (len - size) / (box.content[a] - len) };
@@ -918,5 +918,32 @@ test "an overlay root on Layout.touch gets the sheet width, gutter, popover and 
             try std.testing.expectEqual(tokens.radius.xl, op.item.value.box.radii[0]);
         };
         try std.testing.expectEqual(@as(usize, @intFromBool(phone)), fills);
+    }
+}
+
+test "an overlay sheet on Layout.touch sits on the space bottom, at most 72 % tall, and scrolls" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const l = try layout.Layout.open(std.testing.allocator, undefined);
+    defer l.close();
+    const hud: types.Style = .{ .height_percent = 100 };
+    for ([_]f32{ 1000, 100, 1000 }, [_]bool{ false, true, true }) |tall, phone| {
+        const line: types.Style = .{ .full_width = true, .height = tall };
+        var all = [_]Node{
+            fixtures.node("hud", .container, &hud),
+            fixtures.node("line", .container, &line),
+        };
+        all[0].end = 2;
+        all[1].parent = 0;
+        all[1].end = 2;
+        l.touch = if (phone) .{ .popups = .sheet } else .{};
+        const area: units.Rect = .{ .y = 40, .w = 390, .h = 800 };
+        const task: layout.Arrange = .{ .scene = 2, .list = &all, .area = area, .now_ns = 0 };
+        var hud_task = task;
+        hud_task.sheet = 24;
+        const box = l.arrange(arena.allocator(), hud_task)[0];
+        try std.testing.expectEqual(@as(f32, 840), box.rect.y + box.rect.h);
+        try std.testing.expectEqual(if (phone) @min(tall + 48, 0.72 * 800) else 800, box.rect.h);
+        try std.testing.expectEqual(phone and tall > 528, l.scrollBy(2, "hud", .{ 0, 9 }, null, 0));
     }
 }

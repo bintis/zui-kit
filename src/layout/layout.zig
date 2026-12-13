@@ -78,6 +78,7 @@ const popup_pad: f32 = 6;
 const popup_gap: f32 = 6;
 const submenu_gap: f32 = 2;
 const above_page: i32 = 2000;
+const sheet_share: f32 = 0.72;
 
 pub const Entry = struct {
     seen: u32 = 0,
@@ -920,9 +921,10 @@ pub const Ctx = struct {
         const now = c.now;
         const a: usize = if (s.scroll_x and !s.scroll_y) 0 else 1;
         const space = followRoom(s, .{ cw, ch });
+        const down = s.scroll_y or n.widget == .popup or (i == 0 and c.sheet != null);
         const limit = [2]f32{
             if (s.scroll_x) @max(0, fl.right + space[1][0] - cw) else 0,
-            if (s.scroll_y or n.widget == .popup) @max(0, fl.extent + space[1][1] - ch) else 0,
+            if (down) @max(0, fl.extent + space[1][1] - ch) else 0,
         };
         var goal: ?f32 = null;
         const e = c.entry(i);
@@ -1201,7 +1203,7 @@ pub const Ctx = struct {
         const top = lim.y + e[0];
         const bottom = lim.y + lim.h - e[2] - 8;
         const space = lim.h - c.l.insets[0] - c.l.insets[2];
-        const h = @max(0, @min(extent, 0.72 * space, bottom - top));
+        const h = @max(0, @min(extent, sheet_share * space, bottom - top));
         const x = lim.x + e[3] + (lim.w - e[1] - e[3] - w) / 2;
         return .{ .x = x, .y = bottom - h + c.l.sheet.shift, .w = w, .h = h };
     }
@@ -1278,7 +1280,8 @@ pub const Ctx = struct {
             });
             local = unbounded;
         }
-        if (s.drag_close and c.l.sheet.key == hash(0, n.id)) move[1] += c.l.sheet.shift;
+        const pulled = s.drag_close or (i == 0 and c.sheet != null);
+        if (pulled and c.l.sheet.key == hash(0, n.id)) move[1] += c.l.sheet.shift;
         const shift = [2]f32{ pass.shift[0] + move[0], pass.shift[1] + move[1] };
         const shown: Rect = .{
             .x = target.x + shift[0],
@@ -1295,7 +1298,7 @@ pub const Ctx = struct {
             own = c.enter(.{ .tag = tag, .parent = frame, .node = i, .pivot = pivot });
             if (c.l.table == .liquid and s.motion != null and surfaced(pt)) frame = own;
         }
-        const scrolling = s.scroll_x or s.scroll_y;
+        const scrolling = s.scroll_x or s.scroll_y or (i == 0 and c.sheet != null);
         var next = pass;
         next.shift = shift;
         next.layer = layer;
@@ -1694,8 +1697,10 @@ pub const Layout = struct {
             if (ordered) std.sort.insertion(u32, @constCast(k), task.list, orderBefore);
         }
         const root = c.dims(0, task.area.w, task.area.h);
-        const at: [2]f32 = task.list[0].style.position orelse .{ task.area.x, task.area.y };
-        boxes[0].rect = .{ .x = at[0], .y = at[1], .w = root[0], .h = root[1] };
+        const tall = if (c.sheet == null) root[1] else @min(root[1], sheet_share * task.area.h);
+        const y = task.area.y + if (c.sheet == null) 0 else task.area.h - tall;
+        const at: [2]f32 = task.list[0].style.position orelse .{ task.area.x, y };
+        boxes[0].rect = .{ .x = at[0], .y = at[1], .w = root[0], .h = tall };
         if (!task.placing) return boxes;
         sc.frames.clearRetainingCapacity();
         const whole: Pass = .{ .clip = task.area, .local = task.area, .cull = task.area };
