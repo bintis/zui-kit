@@ -55,7 +55,7 @@ pub const FrameGate = struct {
     }
 
     pub fn wait(g: FrameGate, bound_ms: u64) u64 {
-        return if (g.silent < 2) bound_ms else (bound_ms + 1) / 2;
+        return if (g.silent < 2) bound_ms else bound_ms / 2;
     }
 
     pub fn bound(fps: u64) u64 {
@@ -338,37 +338,38 @@ test "FramePacer paces frames, locks phase on late ticks, and yields to urgent i
 
 test "FrameGate draws the first frame at once and at most one frame per display refresh" {
     const ms = std.time.ns_per_ms;
-    const refresh_ns: u64 = std.time.ns_per_s / 60;
-    var g: FrameGate = .{};
-    try std.testing.expect(g.request(0));
-    g.start(true);
-    var frames: u32 = 1;
-    var refresh_at = refresh_ns;
-    var ns: u64 = 0;
-    while (ns < 250 * ms) : (ns += ms / 4) {
-        if (ns >= refresh_at) {
-            refresh_at += refresh_ns;
-            if (g.refresh(false)) {
+    for ([_][3]u32{ .{ 60, 15, 17 }, .{ 120, 29, 31 } }) |case| {
+        const refresh_ns: u64 = std.time.ns_per_s / case[0];
+        var g: FrameGate = .{};
+        try std.testing.expect(g.request(0));
+        g.start(true);
+        var frames: u32 = 1;
+        var period: u64 = 0;
+        var refresh_at = refresh_ns;
+        var ns: u64 = 0;
+        while (ns < 250 * ms) : (ns += ms / 4) {
+            const display = ns >= refresh_at;
+            if (display) refresh_at += refresh_ns;
+            if ((display and g.refresh(false)) or g.request(0)) {
+                try std.testing.expect(ns / refresh_ns > period);
+                period = ns / refresh_ns;
                 g.start(true);
                 frames += 1;
             }
         }
-        if (g.request(0)) {
-            g.start(true);
-            frames += 1;
-        }
+        try std.testing.expect(frames >= case[1] and frames <= case[2]);
+        try std.testing.expect(!g.request(0));
+        try std.testing.expect(g.refresh(false));
+        g.start(true);
+        try std.testing.expect(!g.refresh(false));
+        try std.testing.expect(g.request(5));
+        try std.testing.expect(!g.request(5));
+        g.start(true);
+        g.pending = false;
+        try std.testing.expect(g.request(0));
+        g.start(false);
+        try std.testing.expect(g.request(0));
     }
-    try std.testing.expect(frames >= 15 and frames <= 17);
-    try std.testing.expect(g.refresh(false));
-    g.start(true);
-    try std.testing.expect(!g.refresh(false));
-    try std.testing.expect(g.request(5));
-    try std.testing.expect(!g.request(5));
-    g.start(true);
-    g.pending = false;
-    try std.testing.expect(g.request(0));
-    g.start(false);
-    try std.testing.expect(g.request(0));
 }
 
 test "FrameGate keeps frames coming at the bound when the display refresh is silent" {
@@ -406,18 +407,20 @@ test "FrameGate keeps frames coming at the bound when the display refresh is sil
 
 test "FrameGate holds asked frames to the display period after two silent time-outs" {
     const ms = std.time.ns_per_ms;
-    const bound_ms = FrameGate.bound(60);
-    var g: FrameGate = .{};
-    try std.testing.expect(g.request(0));
-    var frames: u32 = 0;
-    var ns: u64 = 0;
-    while (ns < 1000 * ms) : (ns += g.wait(bound_ms) * ms) {
-        try std.testing.expect(g.refresh(true));
-        g.start(true);
-        frames += 1;
-        try std.testing.expect(!g.request(0));
+    for ([_][3]u32{ .{ 60, 55, 60 }, .{ 120, 115, 125 } }) |case| {
+        const bound_ms = FrameGate.bound(case[0]);
+        var g: FrameGate = .{};
+        try std.testing.expect(g.request(0));
+        var frames: u32 = 0;
+        var ns: u64 = 0;
+        while (ns < 1000 * ms) : (ns += g.wait(bound_ms) * ms) {
+            try std.testing.expect(g.refresh(true));
+            g.start(true);
+            frames += 1;
+            try std.testing.expect(!g.request(0));
+        }
+        try std.testing.expect(frames >= case[1] and frames <= case[2]);
+        try std.testing.expect(g.refresh(false));
+        try std.testing.expectEqual(bound_ms, g.wait(bound_ms));
     }
-    try std.testing.expect(frames >= 55 and frames <= 60);
-    try std.testing.expect(g.refresh(false));
-    try std.testing.expectEqual(bound_ms, g.wait(bound_ms));
 }

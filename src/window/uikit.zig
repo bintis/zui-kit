@@ -319,6 +319,9 @@ pub const Window = struct {
         const link_class = classOf("CADisplayLink");
         w.link = send(Id, link_class, "displayLinkWithTarget:selector:", .{ view, tick });
         send(void, w.link, "setPaused:", .{@as(u8, 1)});
+        const Rates = extern struct { min: f32, max: f32, preferred: f32 };
+        const rates: Rates = .{ .min = 80, .max = 120, .preferred = 120 };
+        if (fps >= 120) send(void, w.link, "setPreferredFrameRateRange:", .{rates});
         const run_loop = send(Id, classOf("NSRunLoop"), "mainRunLoop", .{});
         send(void, w.link, "addToRunLoop:forMode:", .{ run_loop, s.modes });
         send(void, view, "setMultipleTouchEnabled:", .{@as(u8, 1)});

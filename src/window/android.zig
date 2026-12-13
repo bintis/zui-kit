@@ -81,11 +81,17 @@ extern fn ANativeWindow_getFormat(window: *NativeWindow) i32;
 extern fn ANativeWindow_setBuffersGeometry(window: *NativeWindow, w: i32, h: i32, format: i32) i32;
 extern fn ANativeWindow_acquire(window: *NativeWindow) void;
 extern fn ANativeWindow_release(window: *NativeWindow) void;
+extern fn ANativeWindow_setFrameRate(window: *NativeWindow, rate: f32, compatibility: i8) i32;
 extern fn ANativeActivity_finish(activity: *Activity) void;
 extern fn __android_log_write(priority: c_int, tag: [*:0]const u8, message: [*:0]const u8) c_int;
 extern fn ALooper_forThread() ?*Looper;
 extern fn AChoreographer_getInstance() ?*Choreographer;
 extern fn AChoreographer_postFrameCallback64(
+    choreographer: *Choreographer,
+    callback: Refresh,
+    data: ?*anyopaque,
+) void;
+extern fn AChoreographer_registerRefreshRateCallback(
     choreographer: *Choreographer,
     callback: Refresh,
     data: ?*anyopaque,
@@ -197,6 +203,7 @@ const Shared = struct {
     wake: ?*loop.Waker = null,
     ack: ?*loop.Waker = null,
     choreographer: ?*Choreographer = null,
+    bound_ms: u64 = units.FrameGate.bound(0),
     owned: bool = false,
     running: bool = false,
     notes: handover.Ring(Note, note_limit) = .{},
@@ -518,6 +525,7 @@ pub const Window = struct {
     fn refresh(win: *Window, timed: bool) void {
         const s = hold();
         const due = s.state.refreshed;
+        const bound_ms = s.bound_ms;
         s.state.refreshed = false;
         unhold(s);
         if (!(due or timed) or !win.frames.refresh(timed)) return;
@@ -526,7 +534,6 @@ pub const Window = struct {
         win.frames.start(shown and win.choreographer != null);
         if (!shown) return;
         if (win.choreographer) |known| AChoreographer_postFrameCallback64(known, &onRefresh, null);
-        const bound_ms = units.FrameGate.bound(0);
         if (win.frames.pending) win.events.arm(win.timer.?, win.frames.wait(bound_ms));
         win.emit(.{ .frame = win.events.now() });
     }
@@ -741,6 +748,14 @@ fn onRefresh(_: i64, _: ?*anyopaque) callconv(.c) void {
     change("refreshed", true);
 }
 
+fn onRate(period_ns: i64, _: ?*anyopaque) callconv(.c) void {
+    if (period_ns <= 0) return;
+    const period: u64 = @intCast(period_ns);
+    const s = hold();
+    s.bound_ms = units.FrameGate.bound((std.time.ns_per_s + period / 2) / period);
+    unhold(s);
+}
+
 fn onResume(_: *Activity) callconv(.c) void {
     change("resumed", true);
     if (hinge) |known| _ = ASensorEventQueue_enableSensor(known.queue, known.sensor);
@@ -769,6 +784,7 @@ fn onFocus(_: *Activity, focused: i32) callconv(.c) void {
 }
 
 fn onWindowCreated(_: *Activity, window: *NativeWindow) callconv(.c) void {
+    _ = ANativeWindow_setFrameRate(window, 120, 0);
     const s = hold();
     s.state.window = window;
     s.state.serial +%= 1;
@@ -1253,6 +1269,7 @@ fn onCreate(activity: *Activity, _: ?*anyopaque, _: usize) callconv(.c) void {
         hinge = .{ .queue = queue orelse break :watch, .sensor = sensor };
     }
     const choreographer = AChoreographer_getInstance();
+    if (choreographer) |known| AChoreographer_registerRefreshRateCallback(known, &onRate, null);
     const s = hold();
     s.activity = activity;
     if (s.wake == null) s.wake = loop.Waker.create(std.heap.c_allocator) catch null;
