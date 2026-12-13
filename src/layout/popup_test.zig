@@ -323,7 +323,7 @@ test "a root popup in sheet mode sits centred at the bottom of the space at ever
 test "a sheet taller than the space shows whole above the bottom inset and scrolls inside" {
     const phone: units.Rect = .{ .w = 402, .h = 874 };
     const got = try sheetOf(phone, .{ 62, 0, 34, 0 }, .{}, 1000);
-    const h = 0.72 * (874.0 - 62 - 34);
+    const h = @round(0.72 * (874.0 - 62 - 34));
     try fixtures.expectRect(.{ .x = 8, .y = 832 - h, .w = 386, .h = h }, got.panel);
     try std.testing.expectEqual(got.panel, got.clip.overlap(got.panel));
     try fixtures.expectRect(.{ .x = 8, .y = 838 - h, .w = 386, .h = h - 12 }, got.view);

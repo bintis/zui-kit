@@ -1239,7 +1239,7 @@ pub const Ctx = struct {
         const top = lim.y + e[0];
         const bottom = lim.y + lim.h - e[2] - 8;
         const space = lim.h - c.l.insets[0] - c.l.insets[2];
-        const h = @max(0, @min(extent, sheet_share * space, bottom - top));
+        const h = @max(0, @min(extent, c.l.snap(sheet_share * space), bottom - top));
         const x = lim.x + e[3] + (lim.w - e[1] - e[3] - w) / 2;
         return .{ .x = x, .y = bottom - h + c.l.sheet.shift, .w = w, .h = h };
     }

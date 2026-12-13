@@ -761,7 +761,7 @@ fn addIosChecks(b: *std.Build, optimize: std.builtin.OptimizeMode, kit: *std.Bui
     }
 }
 
-const android_libs = [_][]const u8{ "m", "dl", "android", "log" };
+const android_libs = [_][]const u8{ "m", "dl", "android", "nativewindow", "log" };
 
 fn addLibcIncludes(
     b: *std.Build,
