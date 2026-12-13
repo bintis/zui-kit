@@ -530,14 +530,14 @@ pub const Window = struct {
         const s = hold();
         const due = s.state.refreshed;
         const bound_ms = s.bound_ms;
-        const period_ns = s.period_ns;
+        const period = s.period_ns;
         s.state.refreshed = null;
         unhold(s);
         if (due == null and !timed) return;
         const shown = !win.hidden and win.native != null;
         const paced = shown and win.choreographer != null;
         const now = win.events.now();
-        const step = win.frames.refresh(due == null, paced, due orelse now, period_ns);
+        const step = win.frames.refresh(due == null, paced, win.draw_now, due orelse now, period);
         if (step == .idle) return;
         win.draw_now = false;
         if (!shown) return;

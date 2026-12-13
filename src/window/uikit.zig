@@ -647,7 +647,8 @@ pub const Window = struct {
     fn refresh(w: *Window, vsync_ns: ?u64) void {
         const now = w.events.now();
         const paced = w.link != null and !w.background;
-        const step = w.frames.refresh(vsync_ns == null, paced, vsync_ns orelse now, w.period_ns);
+        const timed = vsync_ns == null;
+        const step = w.frames.refresh(timed, paced, w.draw_now, vsync_ns orelse now, w.period_ns);
         if (step == .idle) return w.ticking.store(false, .release);
         w.draw_now = false;
         if (w.background) return;
