@@ -29,6 +29,12 @@ pub const Job = struct {
     size: u32 = 0,
 };
 
+pub const File = struct {
+    path: ?[:0]u8 = null,
+    blob: ?*c.hb_blob_t = null,
+    state: std.atomic.Value(u32) = .init(free),
+};
+
 pub const Ring = struct {
     jobs: [capacity]Job = @splat(.{}),
     states: [capacity]std.atomic.Value(u32) = @splat(.init(free)),
@@ -44,6 +50,7 @@ pub const Ring = struct {
     served: std.atomic.Value(u64) = .init(0),
     served_ns: std.atomic.Value(u64) = .init(0),
     since: u32 = 0,
+    files: [16]File = @splat(.{}),
 
     pub fn post(r: *Ring, gpa: Allocator, font: *c.hb_font_t, id: u32, size: u32) ?u16 {
         const at = r.head % capacity;
@@ -107,9 +114,53 @@ pub const Ring = struct {
 
     pub fn wait(r: *Ring, hint: u16) void {
         if (hint == 0 or hint > capacity) return;
-        const state = &r.states[hint - 1];
-        const io = std.Io.Threaded.global_single_threaded.io();
-        while (state.load(.acquire) == running) io.futexWaitUncancelable(u32, &state.raw, running);
+        settle(&r.states[hint - 1]);
+    }
+
+    pub fn map(r: *Ring, gpa: Allocator, path: []const u8) void {
+        var open: ?*File = null;
+        for (&r.files) |*file| {
+            const held = file.path orelse {
+                open = file;
+                continue;
+            };
+            if (std.mem.eql(u8, held, path)) return;
+        }
+        const file = open orelse return;
+        file.path = gpa.dupeZ(u8, path) catch return;
+        file.state.store(posted, .release);
+    }
+
+    pub fn mapped(r: *Ring, gpa: Allocator, path: []const u8) ?*c.hb_blob_t {
+        for (&r.files) |*file| {
+            const held = file.path orelse continue;
+            if (!std.mem.eql(u8, held, path)) continue;
+            _ = file.state.cmpxchgStrong(posted, free, .monotonic, .monotonic);
+            settle(&file.state);
+            const blob = file.blob;
+            file.blob = null;
+            gpa.free(held);
+            file.path = null;
+            file.state.store(free, .release);
+            return blob;
+        }
+        return null;
+    }
+
+    fn mapNext(r: *Ring) bool {
+        for (&r.files) |*file| {
+            if (file.state.cmpxchgStrong(posted, running, .acquire, .monotonic) != null) continue;
+            defer std.Io.Threaded.global_single_threaded.io().futexWake(u32, &file.state.raw, 1);
+            defer file.state.store(done, .release);
+            file.blob = c.hb_blob_create_from_file_or_fail(file.path.?.ptr);
+            var length: c_uint = 0;
+            const blob = file.blob orelse return true;
+            const data = c.hb_blob_get_data(blob, &length) orelse return true;
+            const hook = @import("text.zig").on_file_map orelse return true;
+            hook(@intFromPtr(data), @intFromPtr(data) + length);
+            return true;
+        }
+        return false;
     }
 
     pub fn finish(r: *Ring, gpa: Allocator, hint: u16) void {
@@ -144,6 +195,10 @@ pub const Ring = struct {
     pub fn close(r: *Ring, gpa: Allocator) void {
         r.rest(gpa);
         for (&r.states) |*state| while (state.load(.acquire) == dropped) std.atomic.spinLoopHint();
+        for (&r.files) |*file| {
+            const blob = r.mapped(gpa, file.path orelse continue) orelse continue;
+            c.hb_blob_destroy(blob);
+        }
     }
 
     pub fn serve(r: *Ring, gpa: Allocator, events: ?*loop.Loop, own: *const anyopaque) bool {
@@ -155,7 +210,7 @@ pub const Ring = struct {
         var cleared = false;
         while (true) {
             const at = r.next() orelse {
-                if (cleared) return false;
+                if (cleared) return r.mapNext();
                 _ = r.awake.swap(false, .acq_rel);
                 cleared = true;
                 continue;
@@ -221,6 +276,11 @@ pub const Ring = struct {
         r.bench.store(idle, .seq_cst);
     }
 };
+
+fn settle(state: *std.atomic.Value(u32)) void {
+    const io = std.Io.Threaded.global_single_threaded.io();
+    while (state.load(.acquire) == running) io.futexWaitUncancelable(u32, &state.raw, running);
+}
 
 const testing = std.testing;
 const Fonts = @import("fonts.zig").Fonts;
@@ -431,4 +491,31 @@ test "glyph jobs wait while the data loop has other ready work" {
     try testing.expect(r.serve(gpa, &events, r));
     try testing.expectEqual(posted, r.states[hint - 1].load(.acquire));
     r.close(gpa);
+}
+
+test "the data thread maps the files of a new chain and the render thread opens no file" {
+    const gpa = testing.allocator;
+    const hooks = @import("text.zig");
+    const Maps = struct {
+        var count: usize = 0;
+        fn map(_: usize, _: usize) void {
+            count += 1;
+        }
+    };
+    const hook = hooks.on_file_map;
+    hooks.on_file_map = &Maps.map;
+    defer hooks.on_file_map = hook;
+    var f = try Fonts.init(gpa);
+    defer f.deinit();
+    const r = try gpa.create(Ring);
+    defer gpa.destroy(r);
+    r.* = .{};
+    defer r.close(gpa);
+    f.ring = r;
+    const chain = f.chain(&.{}, 400, "") orelse return error.SkipZigTest;
+    while (r.serve(gpa, null, r)) {}
+    const mapped = Maps.count;
+    try testing.expect(mapped > 0);
+    _ = f.covering(chain, 'A', false) orelse return error.SkipZigTest;
+    try testing.expectEqual(mapped, Maps.count);
 }

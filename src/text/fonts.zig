@@ -155,6 +155,7 @@ pub const Fonts = struct {
     counted: bool = false,
     harfbuzz: i64 = 0,
     swept: std.AutoHashMapUnmanaged(u21, void) = .empty,
+    ring: ?*@import("raster.zig").Ring = null,
 
     pub fn init(gpa: Allocator) error{Unavailable}!Fonts {
         var found: lookup.System = try .init();
@@ -546,6 +547,8 @@ pub const Fonts = struct {
             }
             return null;
         };
+        const primary = if (found) |made| made.entries.items else &[_]Entry{};
+        if (f.ring) |r| if (primary.len > 0) r.map(f.gpa, primary[0].path);
         return f.chains.items.len - 1;
     }
 
@@ -735,13 +738,17 @@ pub const Fonts = struct {
         const path = zero(&buffer, entry.path);
         const before = if (f.counted) units.heapInUse() else 0;
         const shared = if (same) |owner| c.hb_face_reference_blob(owner) else null;
-        const blob = shared orelse c.hb_blob_create_from_file_or_fail(path) orelse return null;
+        const ready = if (f.ring) |r| r.mapped(f.gpa, entry.path) else null;
+        if (shared != null) if (ready) |unused| c.hb_blob_destroy(unused);
+        const blob = shared orelse ready orelse
+            c.hb_blob_create_from_file_or_fail(path) orelse return null;
         var length: c_uint = 0;
         const bytes: [*]const u8 = @ptrCast(c.hb_blob_get_data(blob, &length) orelse {
             c.hb_blob_destroy(blob);
             return null;
         });
-        if (@import("text.zig").on_file_map) |h| h(@intFromPtr(bytes), @intFromPtr(bytes) + length);
+        const hook = if (ready == null) @import("text.zig").on_file_map else null;
+        if (hook) |h| h(@intFromPtr(bytes), @intFromPtr(bytes) + length);
         const tables = if (twin) |owner| c.hb_face_reference(owner) else null;
         const hb_face = tables orelse c.hb_face_create(blob, @intCast(entry.index & 0xffff));
         const font = instanced(hb_face, entry.index);
