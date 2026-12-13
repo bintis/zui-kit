@@ -53,7 +53,7 @@ pub const FrameGate = struct {
         g.pending = false;
         if (!g.wanted) return .idle;
         const early = if (g.shown_ns) |shown_ns| now_ns -| shown_ns < period_ns else false;
-        const soon = paced and early and (free or !timed);
+        const soon = paced and early and free;
         g.pending = paced;
         g.wanted = soon;
         if (soon) return .wait;
@@ -501,13 +501,11 @@ test "FrameGate keeps one display period after a frame for input at 120 Hz" {
     try std.testing.expect(g.request(0));
     try std.testing.expect(g.refresh(true, true, 60 * p + 3 * ms, p) == .draw);
     g.presented(true);
-    try std.testing.expect(!g.request(0));
-    try std.testing.expect(g.refresh(false, true, 61 * p, p) == .wait);
-    try std.testing.expect(!g.request(0));
-    try std.testing.expect(g.refresh(false, true, 62 * p, p) == .draw);
-    g.presented(true);
-    try std.testing.expect(!g.request(0));
-    try std.testing.expect(g.refresh(false, true, 63 * p, p) == .draw);
+    while (beat < 63) : (beat += 1) {
+        try std.testing.expect(!g.request(0));
+        try std.testing.expect(g.refresh(false, true, (beat + 1) * p, p) == .draw);
+        g.presented(true);
+    }
 }
 
 test "an arena on pages grows in place and keeps its touched pages after a reset" {
