@@ -255,6 +255,8 @@ pub const Window = struct {
     bound_ms: u64 = units.FrameGate.bound(0),
     period_ns: u64 = 0,
     vsync: std.atomic.Value(u64) = .init(0),
+    cb_ns: std.atomic.Value(u64) = .init(0),
+    in_ns: std.atomic.Value(u64) = .init(0),
     shown: bool = false,
     background: bool = false,
     pressing: bool = false,
@@ -650,6 +652,8 @@ pub const Window = struct {
         const timed = vsync_ns == null;
         const step = w.frames.refresh(timed, paced, w.draw_now, vsync_ns orelse now, w.period_ns);
         if (step == .idle) return w.ticking.store(false, .release);
+        w.frames.cb_ns = w.cb_ns.load(.acquire);
+        w.frames.in_ns = w.in_ns.load(.acquire);
         w.draw_now = false;
         if (w.background) return;
         if (!w.shown) {
@@ -704,6 +708,7 @@ fn layout(self: Id, _: Sel) callconv(.c) void {
 fn refreshed(self: Id, _: Sel, link: Id) callconv(.c) void {
     const w = owner(self) orelse return send(void, link, "setPaused:", .{@as(u8, 1)});
     if (!w.ticking.load(.acquire)) return send(void, link, "setPaused:", .{@as(u8, 1)});
+    w.cb_ns.store(loop.monotonicNs(), .release);
     const age: f64 = @max(w.shared.media_time() - send(f64, link, "timestamp", .{}), 0);
     w.vsync.store(loop.monotonicNs() -| @as(u64, @intFromFloat(age * std.time.ns_per_s)), .release);
     if (w.wake) |waker| waker.wake();
@@ -733,6 +738,7 @@ fn traitsChanged(self: Id, _: Sel, previous: Id) callconv(.c) void {
 
 fn touches(self: Id, set: Id, phase: api.TouchPhase) void {
     const w = owner(self) orelse return;
+    w.in_ns.store(loop.monotonicNs(), .release);
     const all = send(Id, set, "allObjects", .{});
     const count = send(usize, all, "count", .{});
     for (0..count) |index| {

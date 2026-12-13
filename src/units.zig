@@ -36,6 +36,8 @@ pub const FrameGate = struct {
     pending: bool = false,
     silent: u8 = 0,
     vsync_ns: ?u64 = null,
+    cb_ns: u64 = 0,
+    in_ns: u64 = 0,
     begun_ns: u64 = 0,
     shown_ns: u64 = 0,
 

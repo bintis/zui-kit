@@ -206,6 +206,8 @@ const Shared = struct {
     choreographer: ?*Choreographer = null,
     bound_ms: u64 = units.FrameGate.bound(0),
     period_ns: u64 = 0,
+    cb_ns: std.atomic.Value(u64) = .init(0),
+    in_ns: std.atomic.Value(u64) = .init(0),
     owned: bool = false,
     running: bool = false,
     notes: handover.Ring(Note, note_limit) = .{},
@@ -539,6 +541,8 @@ pub const Window = struct {
         const now = win.events.now();
         const step = win.frames.refresh(due == null, paced, win.draw_now, due orelse now, period);
         if (step == .idle) return;
+        win.frames.cb_ns = shared.cb_ns.load(.acquire);
+        win.frames.in_ns = shared.in_ns.load(.acquire);
         win.draw_now = false;
         if (!shown) return;
         if (win.choreographer) |known| AChoreographer_postFrameCallback64(known, &onRefresh, null);
@@ -768,6 +772,7 @@ fn adoptProperties() void {
 }
 
 fn onRefresh(frame_ns: i64, _: ?*anyopaque) callconv(.c) void {
+    shared.cb_ns.store(loop.monotonicNs(), .release);
     change("refreshed", @as(u64, @intCast(@max(frame_ns, 0))));
 }
 
@@ -875,6 +880,7 @@ fn onInput(_: c_int, _: c_int, data: ?*anyopaque) callconv(.c) c_int {
     var event: ?*InputEvent = null;
     while (AInputQueue_getEvent(queue, &event) >= 0) {
         const got = event orelse continue;
+        shared.in_ns.store(loop.monotonicNs(), .release);
         if (AInputQueue_preDispatchEvent(queue, got) != 0) continue;
         const handled = switch (AInputEvent_getType(got)) {
             event_motion => motion(got),
