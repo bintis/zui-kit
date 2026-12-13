@@ -212,9 +212,12 @@ fn arm(fd: fd_t, entries: []pollfd) void {
     _ = c.kevent(fd, &changes, @intCast(count), &receipts, @intCast(count), &zero);
 }
 
+extern "c" fn pthread_main_np() c_int;
+
 pub fn poll(entries: [*]pollfd, count: usize, timeout_ms: i32) usize {
-    const now = result(c.poll(entries, @intCast(count), 0));
-    if (now != 0 or timeout_ms == 0) return now;
+    const main = pthread_main_np() != 0;
+    const now = result(c.poll(entries, @intCast(count), if (main) 0 else timeout_ms));
+    if (now != 0 or timeout_ms == 0 or !main) return now;
     const no_memory: isize = -@as(isize, @backingInt(c.E.NOMEM));
     if (shared == null) shared = openQueue() orelse return @bitCast(no_memory);
     const q = &shared.?;
