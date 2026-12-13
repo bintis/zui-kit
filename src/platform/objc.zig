@@ -33,7 +33,7 @@ pub const Runtime = struct {
 const Super = extern struct { receiver: Id, class: Id };
 
 const graphics = "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics";
-const foundation = "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation";
+pub const foundation = "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation";
 
 const interface = if (builtin.os.tag == .ios) "UIKit" else "AppKit";
 

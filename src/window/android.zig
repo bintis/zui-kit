@@ -397,9 +397,7 @@ pub const Window = struct {
         if (win.frames.request(wait_ms)) win.events.arm(win.timer.?, wait_ms);
     }
 
-    pub fn presented(win: *Window, committed: bool) void {
-        if (!committed) win.frames.pending = false;
-    }
+    pub fn presented(_: *Window, _: bool) void {}
 
     pub fn blurBehind(_: *Window, _: bool) bool {
         return false;
@@ -528,7 +526,8 @@ pub const Window = struct {
         win.frames.start(shown and win.choreographer != null);
         if (!shown) return;
         if (win.choreographer) |known| AChoreographer_postFrameCallback64(known, &onRefresh, null);
-        if (win.frames.pending) win.events.arm(win.timer.?, units.FrameGate.bound(0));
+        const bound_ms = units.FrameGate.bound(0);
+        if (win.frames.pending) win.events.arm(win.timer.?, win.frames.wait(bound_ms));
         win.emit(.{ .frame = win.events.now() });
     }
 

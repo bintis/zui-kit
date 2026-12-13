@@ -43,6 +43,7 @@ const Shared = struct {
     position_offset: usize,
     range_offset: usize,
     reduce_motion: ?Flag,
+    modes: Id,
     window: ?*Window = null,
     scene: Id = null,
 };
@@ -137,12 +138,15 @@ fn load() error{Unavailable}!*Shared {
     const meta = rt.objc_getMetaClass("ZuiView");
     _ = rt.class_addMethod(meta, layer_sel, @ptrCast(&layerClass), "#@:");
     var library = std.DynLib.open(uikit) catch return error.Unavailable;
+    var core = std.DynLib.open(objc.foundation) catch return error.Unavailable;
+    const modes = core.lookup(*const Id, "kCFRunLoopCommonModes") orelse return error.Unavailable;
     shared = .{
         .rt = rt,
         .view_offset = view_offset,
         .position_offset = position_offset,
         .range_offset = range_offset,
         .reduce_motion = library.lookup(Flag, "UIAccessibilityIsReduceMotionEnabled"),
+        .modes = modes.*,
     };
     return &shared.?;
 }
@@ -316,8 +320,7 @@ pub const Window = struct {
         w.link = send(Id, link_class, "displayLinkWithTarget:selector:", .{ view, tick });
         send(void, w.link, "setPaused:", .{@as(u8, 1)});
         const run_loop = send(Id, classOf("NSRunLoop"), "mainRunLoop", .{});
-        const modes = string("kCFRunLoopCommonModes");
-        send(void, w.link, "addToRunLoop:forMode:", .{ run_loop, modes });
+        send(void, w.link, "addToRunLoop:forMode:", .{ run_loop, s.modes });
         send(void, view, "setMultipleTouchEnabled:", .{@as(u8, 1)});
         send(void, w.layer, "setOpaque:", .{@as(u8, 0)});
         send(void, controller, "setView:", .{view});
@@ -379,9 +382,7 @@ pub const Window = struct {
         if (w.frames.request(wait_ms)) w.events.arm(w.timer.?, wait_ms);
     }
 
-    pub fn presented(w: *Window, committed: bool) void {
-        if (!committed) w.frames.pending = false;
-    }
+    pub fn presented(_: *Window, _: bool) void {}
 
     pub fn setPresentation(_: *Window, _: api.Presentation) void {}
 
@@ -641,7 +642,7 @@ pub const Window = struct {
             w.emit(.{ .resize = w.readSize() });
             w.emit(.{ .insets = w.safeInsets() });
         }
-        if (w.frames.pending) w.events.arm(w.timer.?, w.bound_ms);
+        if (w.frames.pending) w.events.arm(w.timer.?, w.frames.wait(w.bound_ms));
         if (w.link != null and !w.ticking.swap(true, .acq_rel)) resumeLink(w.link);
         w.emit(.{ .frame = w.events.now() });
     }

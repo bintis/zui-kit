@@ -34,6 +34,7 @@ pub const FramePacer = struct {
 pub const FrameGate = struct {
     wanted: bool = false,
     pending: bool = false,
+    silent: u8 = 0,
 
     pub fn request(g: *FrameGate, delay_ms: u64) bool {
         if (g.wanted and delay_ms > 0) return false;
@@ -48,8 +49,13 @@ pub const FrameGate = struct {
 
     pub fn refresh(g: *FrameGate, timed: bool) bool {
         if (!g.pending and !timed) return false;
+        g.silent = if (timed) g.silent +| @intFromBool(g.pending) else 0;
         g.pending = false;
         return g.wanted;
+    }
+
+    pub fn wait(g: FrameGate, bound_ms: u64) u64 {
+        return if (g.silent < 2) bound_ms else (bound_ms + 1) / 2;
     }
 
     pub fn bound(fps: u64) u64 {
@@ -396,4 +402,22 @@ test "FrameGate keeps frames coming at the bound when the display refresh is sil
         }
         try std.testing.expect(g.request(0));
     }
+}
+
+test "FrameGate holds asked frames to the display period after two silent time-outs" {
+    const ms = std.time.ns_per_ms;
+    const bound_ms = FrameGate.bound(60);
+    var g: FrameGate = .{};
+    try std.testing.expect(g.request(0));
+    var frames: u32 = 0;
+    var ns: u64 = 0;
+    while (ns < 1000 * ms) : (ns += g.wait(bound_ms) * ms) {
+        try std.testing.expect(g.refresh(true));
+        g.start(true);
+        frames += 1;
+        try std.testing.expect(!g.request(0));
+    }
+    try std.testing.expect(frames >= 55 and frames <= 60);
+    try std.testing.expect(g.refresh(false));
+    try std.testing.expectEqual(bound_ms, g.wait(bound_ms));
 }
