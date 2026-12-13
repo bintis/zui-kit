@@ -910,7 +910,6 @@ pub const Ctx = struct {
         const e = c.entry(i);
         const kept = if (e.away and e.limit[a] == limit[a]) e.target else null;
         e.limit = limit;
-        e.view = .{ cw, ch };
         if (n.widget == .window_list) {
             const wl = &n.widget.window_list;
             if (e.generation != wl.generation) {
@@ -947,7 +946,8 @@ pub const Ctx = struct {
             span = if (at) |fr| (if (a == 0) .{ fr.x, fr.w } else .{ fr.y, fr.h }) else kept;
             if (at != null) span.?[0] += space[0][a];
             const h = if (f.target) |tid| hash(0, tid) else 0;
-            const fresh = !e.paused and ((h != 0 and h != e.follow) or e.follow == 0);
+            const moved = e.view[a] != size or !std.meta.eql(span, e.target);
+            const fresh = !e.paused and ((h != 0 and h != e.follow) or e.follow == 0 or moved);
             if (span) |sp| if (e.locate or (f.enabled and (fresh or f.@"resume" != e.resumed))) {
                 e.locate = false;
                 e.resumed = f.@"resume";
@@ -956,6 +956,7 @@ pub const Ctx = struct {
                 goal = sp[0] - (size - sp[1]) * f.@"align";
             };
         }
+        e.view = .{ cw, ch };
         current(e, now);
         for (0..2) |ax| e.scroll[ax] = std.math.clamp(e.scroll[ax], 0, limit[ax]);
         if (goal) |g| {
