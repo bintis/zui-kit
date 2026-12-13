@@ -126,6 +126,7 @@ extern fn AConfiguration_delete(config: *Configuration) void;
 extern fn AConfiguration_fromAssetManager(config: *Configuration, assets: ?*anyopaque) void;
 extern fn AConfiguration_getUiModeNight(config: *Configuration) i32;
 extern fn __system_property_get(name: [*:0]const u8, value: [*]u8) c_int;
+extern fn setenv(name: [*:0]const u8, value: [*:0]const u8, overwrite: c_int) c_int;
 extern fn ASensorManager_getInstanceForPackage(package: [*:0]const u8) ?*SensorManager;
 extern fn ASensorManager_getDefaultSensor(manager: *SensorManager, kind: c_int) ?*const Sensor;
 extern fn ASensorManager_createEventQueue(
@@ -735,13 +736,28 @@ fn readConfig(activity: *Activity) void {
     AConfiguration_fromAssetManager(config, activity.asset_manager);
     const night = AConfiguration_getUiModeNight(config) == night_yes;
     var traits: [92]u8 = @splat(0);
-    const length = __system_property_get("ro.build.characteristics", &traits);
+    const device = input.deviceOf(property("ro.build.characteristics", &traits));
     const s = hold();
-    s.state.device = input.deviceOf(traits[0..@intCast(@max(length, 0))]);
+    s.state.device = device;
     s.state.night = night;
     const waker = s.wake;
     unhold(s);
     signal(waker);
+}
+
+fn property(name: [*:0]const u8, value: *[92]u8) [:0]const u8 {
+    const length = __system_property_get(name, value);
+    return value[0..@intCast(@max(length, 0)) :0];
+}
+
+fn adoptProperties() void {
+    const root = @import("root");
+    if (!@hasDecl(root, "android_environ")) return;
+    for (root.android_environ) |pair| {
+        var value: [92]u8 = @splat(0);
+        const text = property(pair[0], &value);
+        if (text.len > 0) _ = setenv(pair[1], text.ptr, 1);
+    }
 }
 
 fn onRefresh(_: i64, _: ?*anyopaque) callconv(.c) void {
@@ -1281,6 +1297,7 @@ fn onCreate(activity: *Activity, _: ?*anyopaque, _: usize) callconv(.c) void {
     register(activity);
     readConfig(activity);
     if (!spawn) return;
+    adoptProperties();
     const thread = std.Thread.spawn(.{}, runMain, .{}) catch {
         const back = hold();
         back.running = false;
