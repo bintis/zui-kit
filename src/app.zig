@@ -589,7 +589,7 @@ pub const Driver = struct {
                 d.requestFrame();
             },
             else => if (d.ready) {
-                _ = d.event_arena.reset(arena_keep);
+                _ = d.event_arena.reset(.retain_capacity);
                 d.armRelease();
                 const scaled = overlays.scaleEvent(event, d.painter.zoom);
                 if (overlays.outsidePress(d.overlay, d.interact, scaled)) {

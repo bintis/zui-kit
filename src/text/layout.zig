@@ -190,7 +190,7 @@ pub const Text = struct {
             t.shaped +|= @intFromBool(t.ahead or t.shaped < shaped_most);
             if (t.ahead and t.shaped > shaped_most) return null;
             if (!std.unicode.utf8ValidateSlice(bytes)) return null;
-            _ = t.scratch.reset(.{ .retain_with_limit = 64 * 1024 });
+            _ = t.scratch.reset(.retain_capacity);
             const arena = t.scratch.allocator();
             const shaped = shape.shape(&t.fonts, t.buffer, arena, bytes, style) catch return null;
             const paragraph = shaped orelse return null;
