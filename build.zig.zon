@@ -4,7 +4,7 @@
     .name = .zui_kit,
     .version = "0.1.1",
     .fingerprint = 0x2e0287aba4550eab,
-    .minimum_zig_version = "0.17.1",
+    .minimum_zig_version = "0.18.0-dev.1452+1261d08ff",
     .dependencies = .{
         .zui = .{
             .path = "../zui",
