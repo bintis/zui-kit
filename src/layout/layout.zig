@@ -36,6 +36,7 @@ pub const Box = struct {
     own: u32 = types.none,
     unstuck: bool = false,
     least: f32 = 0,
+    sheet: bool = false,
 
     pub fn pressArea(b: Box) Rect {
         const w = @max(b.rect.w, b.least);
@@ -61,6 +62,7 @@ pub const Arrange = struct {
     area: Rect,
     now_ns: u64,
     placing: bool = true,
+    sheet: ?f32 = null,
 };
 pub const Pointed = struct {
     scene: u32 = 0,
@@ -262,6 +264,12 @@ pub const Ctx = struct {
     free: []u2,
     hover: u32,
     spare: Entry = .{},
+    sheet: ?f32 = null,
+
+    fn padOf(c: *const Ctx, i: u32) [4]f32 {
+        if (i == 0) if (c.sheet) |gutter| return @splat(gutter);
+        return padded(c.l, c.all[i].style);
+    }
 
     fn kids(c: *Ctx, i: u32) []const u32 {
         return c.flat[c.start[i]..c.start[i + 1]];
@@ -397,15 +405,17 @@ pub const Ctx = struct {
         const n = &c.all[i];
         const s = n.style;
         if (n.widget == .popup) return .{ s.width orelse 0, s.height orelse 0 };
-        const pad = padded(c.l, s);
+        const pad = c.padOf(i);
         const px = pad[1] + pad[3];
         const py = pad[0] + pad[2];
         const within = c.sc.focus >= i and c.sc.focus < n.end;
-        const sw = if (within) s.focus_width orelse s.width else s.width;
-        const stretch = s.full_width or s.width_percent != null;
+        const sheet = i == 0 and c.sheet != null;
+        const percent = if (sheet) null else s.height_percent;
+        const sw = if (sheet) null else if (within) s.focus_width orelse s.width else s.width;
+        const stretch = sheet or s.full_width or s.width_percent != null;
         const fixed_w = sw != null or stretch;
-        const sh = s.height orelse ((ah * (s.height_percent orelse 100)) / 100);
-        if (fixed_w and (s.height != null or s.height_percent != null)) {
+        const sh = s.height orelse ((ah * (percent orelse 100)) / 100);
+        if (fixed_w and (s.height != null or percent != null)) {
             var w = @max(0, sw orelse ((aw * (s.width_percent orelse 100)) / 100));
             w = @max(s.min_width, @min(w, s.max_width orelse w));
             return .{ w, @max(s.min_height, @min(sh, s.max_height orelse sh)) };
@@ -492,7 +502,7 @@ pub const Ctx = struct {
             else => false,
         };
         const fit_w = vertical and !s.scroll_x and s.width == null and s.width_percent == null;
-        if (flowy and ((s.height == null and s.height_percent == null) or fit_w)) {
+        if (flowy and ((s.height == null and percent == null) or fit_w)) {
             const fl = c.flow(i, @max(0, w - px), @max(0, sh - py));
             h = fl.extent + py;
             if (fit_w) {
@@ -501,7 +511,7 @@ pub const Ctx = struct {
             }
         }
         if (n.widget == .image or s.square) h = w;
-        if (s.height_percent) |p| h = ah * p / 100;
+        if (percent) |p| h = ah * p / 100;
         if (s.height) |v| h = v;
         w = @max(s.min_width, @min(w, s.max_width orelse w));
         h = @max(s.min_height, @min(h, s.max_height orelse h));
@@ -1312,10 +1322,11 @@ pub const Ctx = struct {
             .hidden = hidden,
             .unstuck = pass.unstuck,
             .least = if (controls.pressable(n, least)) least else 0,
+            .sheet = i == 0 and c.sheet != null,
         };
         if (s.motion != null and !c.boxes[i].shown) c.entry(i).motion.sent = .{};
         if (c.kids(i).len == 0 and n.widget != .window_list) return;
-        const pad = padded(c.l, s);
+        const pad = c.padOf(i);
         const px = pad[1] + pad[3];
         const py = pad[0] + pad[2];
         const cw = @max(0, target.w - px);
@@ -1674,6 +1685,7 @@ pub const Layout = struct {
             .free = free,
             .hover = sc.hover,
             .spare = .{},
+            .sheet = if (l.touch.popups == .sheet) task.sheet else null,
         };
         for (0..n) |i| {
             const k = c.flat[start[i]..start[i + 1]];

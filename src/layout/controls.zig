@@ -453,6 +453,7 @@ pub fn draw(
         p.eased(tag +% 2, pace);
         p.shadow(r, rad, sh);
     };
+    if (box.sheet) p.fill(r, @splat(tokens.radius.xl), p.theme.popover);
     const ground = if (box.unstuck) dim(s.background, 0) else s.background;
     const poured = if (wet) !grown and liquid.pane(p, n, r, rad, ground) else false;
     const dressed = grown or poured;
@@ -873,4 +874,49 @@ test "a moving range wakes at its next device pixel and a still or ended range d
     try std.testing.expectEqual(never, ranged(w, 7 + s, 376)[1]);
     w.rate, w.max = .{ s, 30 * s };
     try std.testing.expectEqual(never, ranged(w, 7 + s, 376)[1]);
+}
+
+test "an overlay root on Layout.touch gets the sheet width, gutter, popover and corners" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const l = try layout.Layout.open(std.testing.allocator, undefined);
+    defer l.close();
+    const hud: types.Style = .{ .width = 300, .height_percent = 100, .padding = .{ 5, 5 } };
+    const line: types.Style = .{ .full_width = true, .height = 20 };
+    var all = [_]Node{
+        fixtures.node("hud", .container, &hud),
+        fixtures.node("line", .container, &line),
+    };
+    all[0].end = 2;
+    all[1].parent = 0;
+    all[1].end = 2;
+    var painter: Painter = .{
+        .gpa = std.testing.allocator,
+        .canvas = undefined,
+        .scene = undefined,
+        .arena = .init(std.testing.allocator),
+        .trace = false,
+        .depth = 1,
+    };
+    defer painter.arena.deinit();
+    const area: units.Rect = .{ .w = 390, .h = 800 };
+    for ([_]bool{ false, true }) |phone| {
+        l.touch = if (phone) .{ .popups = .sheet } else .{};
+        const task: layout.Arrange = .{ .scene = 1, .list = &all, .area = area, .now_ns = 0 };
+        var hud_task = task;
+        hud_task.sheet = 24;
+        const boxes = l.arrange(arena.allocator(), hud_task);
+        try std.testing.expectEqual(@as(f32, if (phone) 390 else 300), boxes[0].rect.w);
+        try std.testing.expectEqual(@as(f32, if (phone) 68 else 800), boxes[0].rect.h);
+        try std.testing.expectEqual(@as(f32, if (phone) 24 else 5), boxes[1].rect.x);
+        painter.layers[0].clearRetainingCapacity();
+        draw(&painter, undefined, 1, &all[0], &boxes[0], .{}, null);
+        var fills: usize = 0;
+        for (painter.layers[0].items) |op| if (op == .item and op.item.value == .box) {
+            fills += 1;
+            try std.testing.expectEqual(painter.theme.popover, op.item.value.box.fill.color);
+            try std.testing.expectEqual(tokens.radius.xl, op.item.value.box.radii[0]);
+        };
+        try std.testing.expectEqual(@as(usize, @intFromBool(phone)), fills);
+    }
 }
