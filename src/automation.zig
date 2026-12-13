@@ -345,22 +345,17 @@ test "a wheel action scrolls at the control and leaves the hover with the real p
     const scenes = controlList(&list, &boxes);
     var events: @import("loop").Loop = try .init(std.testing.allocator, .{});
     defer events.deinit();
-    var win: window.Window = undefined;
-    try fixtures.idleWindow(&win, &events);
+    var win = try fixtures.idleWindow(&events);
     var l: layout.Layout = .{ .gpa = std.testing.allocator, .texts = undefined };
     defer {
         l.gpa.free(l.hover.id);
         l.gpa.free(l.host.id);
     }
-    var ix: interact.Interact = .{
-        .gpa = std.testing.allocator,
+    var ix = fixtures.interact(std.testing.allocator, .{
         .win = &win,
-        .painter = undefined,
-        .texts = undefined,
         .layout = &l,
-        .sink = undefined,
         .scenes = &scenes,
-    };
+    });
     defer ix.assign(&ix.hover, 0, null);
     ix.event(arena.allocator(), .{ .motion = .{ .x = 50, .y = 20 } });
     try same("side-item@a", l.hover.id);

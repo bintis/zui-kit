@@ -78,6 +78,45 @@ test "a turned box gets its own frame that turns it clockwise about its centre" 
     try std.testing.expectEqual(boxes[2].frame, boxes[2].own);
 }
 
+test "a turned box lands on the same device pixels at two sub-pixel origins" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const l = try layout.Layout.open(std.testing.allocator, undefined);
+    defer l.close();
+    l.scale = 2;
+    const frame: types.Style = .{ .width = 200, .height = 100 };
+    const art: types.Style = .{
+        .width = 84,
+        .height = 84,
+        .inset = .{ null, null, -10, -18 },
+        .rotation = 14,
+    };
+    const flat: types.Style = .{ .width = 84, .height = 84 };
+    var all = [_]types.Node{
+        fixtures.node("root", .container, &frame),
+        fixtures.node("a", .container, &art),
+        fixtures.node("b", .container, &flat),
+    };
+    all[0].end = 3;
+    all[1].parent = 0;
+    all[1].end = 2;
+    all[2].parent = 0;
+    all[2].end = 3;
+    const r = std.math.degreesToRadians(@as(f32, 14));
+    const want = [6]f32{ @cos(r), @sin(r), -@sin(r), @cos(r), 168, 76 };
+    var flat_x: [2]f32 = undefined;
+    for ([2]f32{ 0.05, 0.2 }, [2]u32{ 1, 2 }, &flat_x) |origin, scene, *x| {
+        const area: units.Rect = .{ .x = origin, .y = origin, .w = 400, .h = 500 };
+        const task: layout.Arrange = .{ .scene = scene, .list = &all, .area = area, .now_ns = 0 };
+        const boxes = l.arrange(arena.allocator(), task);
+        try fixtures.expectRect(.{ .x = 126, .y = 34, .w = 84, .h = 84 }, boxes[1].rect);
+        const got = l.frames(scene)[boxes[1].own].pivot;
+        for (want, got) |w, g| try std.testing.expectApproxEqAbs(w, g, 0.0001);
+        x.* = boxes[2].rect.x;
+    }
+    try std.testing.expectApproxEqAbs(0.15, flat_x[1] - flat_x[0], 0.0001);
+}
+
 test "a custom widget participates in layout measurement and variable-height window list" {
     const Custom = struct {
         fn measure(ctx: ?*const anyopaque, avail: [2]f32) [2]f32 {

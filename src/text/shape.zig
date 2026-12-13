@@ -211,6 +211,7 @@ pub fn shape(
     text: []const u8,
     style: *const Style,
 ) !?Paragraph {
+    fonts.inked = true;
     const chain = fonts.chainStyled(
         style.families,
         style.weight,
@@ -318,27 +319,24 @@ test "shaping after a rest opens no FreeType face and reads at most half of the 
     if (builtin.os.tag != .linux or !builtin.abi.isGnu()) return error.SkipZigTest;
     const linux = std.os.linux;
     const hooks = @import("text.zig");
-    const heap = struct {
-        const Info = extern struct {
-            areas: [4]c_int,
-            mapped: c_int,
-            fast: [2]c_int,
-            used: c_int,
-            free: [2]c_int,
-        };
-        extern "c" fn mallinfo() Info;
-        fn bytes() i64 {
-            const info = mallinfo();
-            return @as(i64, info.mapped) + info.used;
-        }
+    const units = @import("../units.zig");
+    const uffd = struct {
+        const user_mode_only: u32 = 1;
+        const api: u64 = 0xAA;
+        const ioctl_type: u8 = 0xAA;
+        const api_nr: u8 = 0x3F;
+        const register_nr: u8 = 0x00;
+        const wp_unpopulated: u64 = 1 << 13;
+        const wp_async: u64 = 1 << 15;
+        const mode_wp: u64 = 2;
     };
     const watch = struct {
         var fd: i32 = -1;
         var missed = false;
         fn map(first: usize, end: usize) void {
             const size = std.mem.alignForward(usize, end - first, std.heap.pageSize());
-            var range = [4]u64{ first, size, 2, 0 };
-            const request = linux.IOCTL.IOWR(0xAA, 0x00, [4]u64);
+            var range = [4]u64{ first, size, uffd.mode_wp, 0 };
+            const request = linux.IOCTL.IOWR(uffd.ioctl_type, uffd.register_nr, [4]u64);
             const answer = linux.ioctl(fd, request, @intFromPtr(&range));
             if (linux.errno(answer) != .SUCCESS) missed = true;
         }
@@ -364,13 +362,14 @@ test "shaping after a rest opens no FreeType face and reads at most half of the 
             return count;
         }
     };
-    const flags = @as(u32, @bitCast(linux.O{ .CLOEXEC = true })) | 1;
+    const flags = @as(u32, @bitCast(linux.O{ .CLOEXEC = true })) | uffd.user_mode_only;
     const opened = linux.syscall1(.userfaultfd, flags);
     if (linux.errno(opened) != .SUCCESS) return error.SkipZigTest;
     watch.fd = @intCast(opened);
     defer _ = linux.close(watch.fd);
-    var api = [3]u64{ 0xAA, (1 << 15) | (1 << 13), 0 };
-    const hello = linux.ioctl(watch.fd, linux.IOCTL.IOWR(0xAA, 0x3F, [3]u64), @intFromPtr(&api));
+    var api = [3]u64{ uffd.api, uffd.wp_async | uffd.wp_unpopulated, 0 };
+    const greet = linux.IOCTL.IOWR(uffd.ioctl_type, uffd.api_nr, [3]u64);
+    const hello = linux.ioctl(watch.fd, greet, @intFromPtr(&api));
     if (linux.errno(hello) != .SUCCESS) return error.SkipZigTest;
     var f = try Fonts.init(std.testing.allocator);
     defer f.deinit();
@@ -382,7 +381,7 @@ test "shaping after a rest opens no FreeType face and reads at most half of the 
     const style: Style = .{ .language = "zh-CN" };
     const han = "\u{97f3}\u{4e50}\u{4e13}\u{8f91}";
     _ = (try shape(&f, buffer, arena, " ", &style)) orelse return error.SkipZigTest;
-    const before = heap.bytes();
+    const before = units.heapInUse();
     const hook = hooks.on_file_map;
     hooks.on_file_map = &watch.map;
     const shaped = shape(&f, buffer, arena, han, &style);
@@ -399,7 +398,7 @@ test "shaping after a rest opens no FreeType face and reads at most half of the 
     _ = c.FT_Done_Face(reader);
     for (0..2) |_| _ = f.closeIdle();
     try std.testing.expect(held.ft == null);
-    const kept = heap.bytes() - before;
+    const kept = units.heapInUse() - before;
     f.release();
     try std.testing.expectEqual(@as(usize, 0), try watch.resident(held.data));
     const again = (try shape(&f, buffer, arena, han, &style)) orelse return error.SkipZigTest;

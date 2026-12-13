@@ -6,7 +6,7 @@
 
 [![Release](https://img.shields.io/github/v/release/bintis/zui-kit?include_prereleases&style=flat-square)](https://github.com/bintis/zui-kit/releases/latest)
 [![License: MIT](https://img.shields.io/github/license/bintis/zui-kit?style=flat-square)](./LICENSE)
-[![Zig](https://img.shields.io/badge/Zig-0.17.1%2B-f7a41d?style=flat-square)](https://ziglang.org/)
+[![Zig](https://img.shields.io/badge/Zig-0.18.0--dev.1452%2B1261d08ff-f7a41d?style=flat-square)](https://ziglang.org/)
 
 基于 [zui](https://github.com/bintis/zui) 构建的高性能、低内存占用、跨平台可复用 Zig UI 组件与应用宿主工具包。
 
@@ -86,7 +86,7 @@ zig fetch --save https://github.com/bintis/zui-kit/releases/download/v0.1.0/zui-
 本地源码联动开发时，[build.zig.zon](./build.zig.zon) 默认从同级目录 `../zui` 解析 [zui](https://github.com/bintis/zui) 依赖，也可通过环境变量 `ZUI_ROOT` 指定 `zui` 源码目录。
 
 环境要求：
-- Zig `0.17.1+`
+- Zig `0.18.0-dev.1452+1261d08ff`
 - [zui](https://github.com/bintis/zui) 依赖与 Vulkan 头文件（必要时通过 `ZUI_VULKAN_INCLUDE` 指定路径）
 - Linux 构建依赖（经 `pkg-config` 与 `wayland-scanner`）：`wayland-client`、`wayland-protocols`、`wlr-protocols`、`xkbcommon`、`freetype2`、`harfbuzz`、`fontconfig`、`libpng`、`zlib`、`libturbojpeg`（启用 Linux `webview` 时另需 `wpe-webkit-2.0` 与 `wpe-platform-2.0`）
 - 跨平台静态库与 SDK 环境变量（统一 `ZUI_*` 前缀）：`ZUI_ROOT`、`ZUI_VULKAN_INCLUDE`、`ZUI_FREETYPE`、`ZUI_HARFBUZZ`、`ZUI_WINDOWS_FREETYPE`、`ZUI_WINDOWS_HARFBUZZ`、`ZUI_WINDOWS_PICTURES`、`ZUI_WINDOWS_WEBVIEW2`、`ZUI_MACOS_FREETYPE`、`ZUI_MACOS_HARFBUZZ`、`ZUI_MACOS_PICTURES`

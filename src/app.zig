@@ -22,7 +22,8 @@ const log = std.log.scoped(.app);
 
 pub const arena_keep: std.heap.ArenaAllocator.ResetMode = .{ .retain_with_limit = 16 * 1024 };
 const release_ms = 30;
-const idle_release_ms = 50;
+const blank_frame_ms = 4;
+const quiet_ns = 2 * std.time.ns_per_s;
 const never = std.math.maxInt(u64);
 const fault_step = 256;
 pub const frame_keep: std.heap.ArenaAllocator.ResetMode = .{ .retain_with_limit = 256 * 1024 };
@@ -158,7 +159,7 @@ pub const Driver = struct {
         options: Options,
         host: Host,
     ) Error!void {
-        const back = if (builtin.is_test) gpa else std.heap.page_allocator;
+        const back = if (builtin.is_test) gpa else units.pages;
         d.* = .{
             .gpa = gpa,
             .events = events,
@@ -179,6 +180,7 @@ pub const Driver = struct {
             d.overlay_arena.deinit();
         }
         if (options.trace) units.meter.on = true;
+        if (options.trace) units.meter.walled = true;
         if (options.trace) zui.HostHeap.count_vulkan = true;
         if (options.pipeline_cache_dir.len != 0) {
             zui.pipeline_cache.directory = options.pipeline_cache_dir;
@@ -318,7 +320,7 @@ pub const Driver = struct {
         }
         if (display.zoom) |zoom| {
             d.zoom = zoom;
-            if (d.ready and zoom != d.painter.zoom) {
+            if (d.ready and !d.interact.down and zoom != d.painter.zoom) {
                 d.painter.zoom = zoom;
                 d.onEvent(.{ .resize = d.window.size() });
             }
@@ -388,8 +390,9 @@ pub const Driver = struct {
     }
 
     pub fn rest(d: *Driver) void {
-        if (d.interact.input_ns > d.rest_ns) {
+        if (d.interact.input_ns > d.rest_ns or d.interact.down) {
             d.rest_ns = d.interact.input_ns;
+            d.rest_step = 0;
             return d.events.arm(d.rest_timer, features.active.rest_ms);
         }
         const resumed = d.refitting and d.rest_step == 0;
@@ -398,16 +401,21 @@ pub const Driver = struct {
         const faulted = if (d.trace) units.faults(.thread) else 0;
         switch (d.rest_step) {
             1 => {
-                _ = .{ d.event_arena.reset(arena_keep), d.painter.arena.reset(arena_keep) };
-                d.painter.pictureTrim(paint.picture_budget);
+                _ = d.event_arena.reset(arena_keep);
+                _ = d.painter.arena.reset(arena_keep);
+                _ = d.layout.scratch.reset(arena_keep);
+                d.painter.pictureTrim();
                 d.refitting = !d.detached and d.painter.canvas.rest();
             },
             2 => {
                 d.warmGlass();
-                d.painter.fitScene();
+                d.painter.fitScene() catch |err| {
+                    log.warn("the scene lists keep their size: {s}", .{@errorName(err)});
+                };
             },
             3 => {
-                if (d.text.fonts.wanted_n != 0 and !d.hidden) d.requestFrame();
+                const ahead = d.interact.texts.shaped > text_module.Text.shaped_most;
+                if ((d.text.fonts.wanted_n != 0 or ahead) and !d.hidden) d.requestFrame();
                 d.interact.texts.trim(d.hidden);
             },
             else => {
@@ -422,7 +430,7 @@ pub const Driver = struct {
             units.faults(.thread) -| faulted,
         });
         if (resumed or d.rest_step == 4) d.rest_step = 0;
-        if (d.rest_step != 0) return d.events.arm(d.rest_timer, 0);
+        if (d.rest_step != 0) return d.events.arm(d.rest_timer, release_ms);
         d.events.disarm(d.rest_timer);
         if (d.refitting) d.events.arm(d.rest_timer, features.active.rest_ms);
         if (d.trace) d.traceMemory(!resumed);
@@ -447,27 +455,29 @@ pub const Driver = struct {
         d.requestFrame();
     }
 
-    fn lookOf(d: *const Driver, given: tokens.Look) tokens.Look {
-        const ready = if (comptime features.active.glass) d.painter.stage.ready else true;
-        if (given.material == .liquid and ready) return given;
-        var look = given;
-        look.material = .flat;
-        look.motion = .standard;
-        return look;
-    }
-
     noinline fn traceMemory(d: *Driver, rested: bool) void {
         const was = units.meter.enter(.trace);
         defer _ = units.meter.enter(was);
+        var buffer: [4096]u8 = undefined;
+        const w = &std.debug.lockStderr(&buffer).file_writer.interface;
+        d.endTrace(w, d.writeMemory(w, rested));
+    }
+
+    fn writeMemory(d: *Driver, w: *std.Io.Writer, rested: bool) std.Io.Writer.Error!void {
         const faults = units.faults(.process);
         const minflt = faults -| d.faults;
-        var buffer: [4096]u8 = undefined;
-        var w: std.Io.Writer = .fixed(&buffer);
-        const moved = d.painter.writeMemory(&w, rested or minflt >= fault_step) catch true;
-        if (!moved) return;
+        if (!try d.painter.writeMemory(w, rested or minflt >= fault_step)) return;
         d.faults = faults;
-        writeOwners(&w, .read(minflt), d.owners()) catch {};
-        std.debug.print("{s}", .{w.buffered()});
+        try writeOwners(w, .read(minflt), d.owners());
+    }
+
+    fn endTrace(d: *Driver, w: *std.Io.Writer, written: std.Io.Writer.Error!void) void {
+        const done = if (written) w.flush() else |err| err;
+        std.debug.unlockStderr();
+        done catch |err| {
+            d.trace = false;
+            log.warn("the trace stops: {s}", .{@errorName(err)});
+        };
     }
 
     fn owners(d: *Driver) Owners {
@@ -492,7 +502,12 @@ pub const Driver = struct {
         }
         for (&canvas.scenes) |*scene| sum.scene_lists += units.bytesOf(scene);
         var placed = d.layout.scenes.valueIterator();
-        while (placed.next()) |scene| sum.boxes += units.bytesOf(scene);
+        while (placed.next()) |scene| {
+            sum.boxes += units.bytesOf(scene);
+            sum.maps += units.bytesOf(&scene.map) + units.bytesOf(&scene.frames);
+            var kept = scene.map.valueIterator();
+            while (kept.next()) |e| sum.maps += e.heights.heights.len * 4 + e.heights.bit.len * 8;
+        }
         const frames = .{ &d.frame_arena, &d.event_arena, &d.overlay_arena };
         inline for (frames ++ .{ &d.painter.arena, &d.text.scratch }) |arena| {
             sum.arenas += arena.queryCapacity();
@@ -502,12 +517,21 @@ pub const Driver = struct {
         while (!q.lock.tryLock()) std.atomic.spinLoopHint();
         defer q.lock.unlock();
         for (q.done.items) |ask| if (ask.image) |image| {
-            if (image.mapping == null and !image.borrowed) sum.decoded += image.data.len;
+            if (!image.borrowed) sum.decoded += image.data.len;
         };
         return sum;
     }
 
     fn releasePages(d: *Driver) void {
+        const release_cpu = if (d.trace) units.clock(.THREAD_CPUTIME_ID) else 0;
+        const release_flt = if (d.trace) units.faults(.thread) else 0;
+        defer if (d.trace) std.debug.print("release\tat={d}\tus={d}\tminflt={d}\n", .{
+            units.clock(.MONOTONIC),
+            (units.clock(.THREAD_CPUTIME_ID) -| release_cpu) / std.time.ns_per_us,
+            units.faults(.thread) -| release_flt,
+        });
+        if (d.interact.down) return d.armRelease();
+        if (d.rest_step != 0) d.events.arm(d.rest_timer, release_ms);
         d.text.fonts.release();
         if (d.host.rest) |f| f(d.host.context);
     }
@@ -561,6 +585,15 @@ pub const Driver = struct {
     }
 
     pub fn onEvent(d: *Driver, event: window.Event) void {
+        const ev_on = d.trace and event != .frame;
+        const ev_cpu = if (ev_on) units.clock(.THREAD_CPUTIME_ID) else 0;
+        const ev_flt = if (ev_on) units.faults(.thread) else 0;
+        defer if (ev_on) std.debug.print("ev\t{s}\tat={d}\tus={d}\tminflt={d}\n", .{
+            @tagName(event),
+            units.clock(.MONOTONIC),
+            (units.clock(.THREAD_CPUTIME_ID) -| ev_cpu) / std.time.ns_per_us,
+            units.faults(.thread) -| ev_flt,
+        });
         switch (event) {
             .frame => |ns| d.frame(ns),
             .resize => |size| {
@@ -631,12 +664,21 @@ pub const Driver = struct {
                     return d.closeOverlay();
                 }
                 const arena = d.event_arena.allocator();
+                const modal = if (d.overlay) |o| !o.tip and scaled == .key else false;
+                if (modal and onKey(d, scaled.key)) {
+                    d.interact.input_ns = units.clock(.MONOTONIC);
+                    d.window.draw_now = true;
+                    return;
+                }
                 d.interact.event(arena, scaled);
                 if (d.interact.close_asked) return d.host.close(d.host.context, .requested);
                 if (d.interact.key_left) {
                     d.interact.key_left = false;
                     const leaves = comptime @hasDecl(window.Window, "keyLeft");
                     if (leaves) d.window.keyLeft(event.key.code);
+                }
+                if (!d.interact.down and d.zoom != d.painter.zoom) {
+                    _ = d.applyDisplay(.{ .zoom = d.zoom });
                 }
                 const prev_due = d.tip_tracker.due_ms;
                 if (d.tip_tracker.noteInput(&d.overlay, d.interact, scaled, wallMs())) {
@@ -676,6 +718,7 @@ pub const Driver = struct {
         const whole = d.stale or d.interact.stale;
         d.painter.shown.drawn = false;
         if (!d.interact.takeArrival() and !whole) return d.settle(d.interact.show(), begun, ns);
+        if (d.decoder) |q| q.paint +%= 1;
         d.interact.texts.trimLayouts(384);
         if (!whole) return d.settle(d.interact.paint(), begun, ns);
         d.interact.texts.turn +%= 1;
@@ -684,7 +727,8 @@ pub const Driver = struct {
         d.layout.stale = false;
         d.layout.due = false;
         d.layout.busy = false;
-        _ = d.frame_arena.reset(frame_keep);
+        const held = ns -| d.interact.input_ns < quiet_ns;
+        _ = d.frame_arena.reset(if (held) .retain_capacity else frame_keep);
         d.interact.setScenes(&.{});
         if (d.overlay == null) _ = d.overlay_arena.reset(arena_keep);
         const arena = d.frame_arena.allocator();
@@ -692,8 +736,9 @@ pub const Driver = struct {
         const f = d.interact.focus_ref;
         d.layout.mark(&d.layout.focus, if (f) |r| r.scene else 0, if (f) |r| r.id else null);
         d.layout.screen = area;
+        d.layout.scale = d.painter.scale;
         d.layout.grid = style.look.grid;
-        const look = d.lookOf(style.look);
+        const look = lookOf(&d.painter.stage, style.look);
         d.layout.table = look.motion;
         var scenes: std.ArrayList(interact_module.Scene) = .empty;
         d.host.compose(d.host.context, arena, area, ns, &scenes) catch |err| {
@@ -758,40 +803,50 @@ pub const Driver = struct {
             const input_ns = d.interact.input_ns;
             const head = [_]u64{ cpu, gpu, ns, now, counts[0], counts[1], input_ns };
             if (d.decoder) |q| {
-                units.work.served, units.work.served_ns = q.glyphs.counts();
+                const served = q.glyphs.counts();
+                units.work.served = served[0];
+                units.work.served_ns = served[1];
             }
             var buffer: [1024]u8 = undefined;
-            var w: std.Io.Writer = .fixed(&buffer);
-            writeFrame(&w, head, &units.meter.spent, units.takeWork()) catch {};
-            std.debug.print("{s}", .{w.buffered()});
+            const w = &std.debug.lockStderr(&buffer).file_writer.interface;
+            d.endTrace(w, writeFrame(w, head, &units.meter.spent, units.takeWork()));
             units.meter.spent = .initFill(0);
+            std.debug.print("wall\t{any}\n", .{units.meter.wall.values});
+            units.meter.wall = .initFill(0);
         }
         _ = units.meter.enter(.event);
-        d.painter.pictureTrim(paint.picture_budget);
+        d.painter.pictureTrim();
         if (d.trace) d.traceMemory(false);
         const late = d.decode_late;
         if (d.decoder) |q| {
             if (late and d.painter.canvas.atlas.textures.uploads.items.len < q.ready) d.wake.wake();
         }
         if (d.interact.texts.atlas.torn) d.interact.arrival = true;
-        if (d.layout.busy or (d.layout.due and !d.painter.moving())) d.stale = true;
+        const calm = (ns -| d.interact.input_ns) / std.time.ns_per_ms >= features.active.rest_ms;
+        const pending = calm and d.interact.texts.shaped > text_module.Text.shaped_most;
+        if (pending or d.layout.busy or (d.layout.due and !d.painter.moving())) d.stale = true;
         const again = d.stale or d.interact.arrival or d.painter.moving();
         d.due_ns = @min(d.painter.shown.step_ns +| ns, d.painter.due_ns);
         if (d.due_ns != never) d.timed();
         const going = d.painter.moving() or d.due_ns != never;
-        const long = going and ns -| d.interact.input_ns > 2_000_000_000;
-        if (if (long) ns -| d.rest_ns >= 2_000_000_000 else again or late or d.painter.shown.drawn)
+        d.text.fonts.releaseInked(going or again);
+        const long = going and ns -| d.interact.input_ns > quiet_ns;
+        const quiet = ns -| d.rest_ns >= quiet_ns;
+        const restart = if (long) quiet else again or late or d.painter.shown.drawn;
+        if (restart) {
             d.rest_ns = ns;
-        if (d.rest_ns == ns) {
-            d.refitting, d.rest_step = .{ false, 0 };
+            d.refitting = false;
+            d.rest_step = 0;
             d.events.arm(d.rest_timer, features.active.rest_ms);
         }
         if (again or d.retry()) {
             if (d.release_timer) |t| d.events.disarm(t);
-            return d.window.requestFrame(0);
+            const blank = !d.painter.shown.drawn and !d.stale and !d.interact.arrival;
+            return d.window.requestFrame(if (blank) blank_frame_ms else 0);
         }
         if (!drawn) return d.window.requestFrame(1);
-        if (d.release_timer) |t| d.events.arm(t, idle_release_ms);
+        if (d.release_timer) |t|
+            if (going) d.events.disarm(t) else d.events.arm(t, release_ms);
     }
 
     fn openModules(d: *Driver) paint.Error!void {
@@ -842,7 +897,7 @@ pub const Driver = struct {
             }
             return;
         }
-        if (d.overlay != null) d.closeOverlay();
+        if (d.overlay != null and got.input.rows == null) d.closeOverlay();
         switch (node.widget) {
             inline .choice, .menu => |c| for (d.interact.scenes) |sc| if (sc.id == scene) {
                 d.openOptions(scene, sc.list, sc.boxes, node, c.options, c.selected);
@@ -901,12 +956,13 @@ pub const Driver = struct {
             if (ask.image) |image| d.painter.pictureAdopt(ask.url, image) catch {};
         }
         if (count == urls.len) d.wake.wake();
+        if (d.decode_late) d.window.requestFrame(blank_frame_ms);
         if (count == 0) return;
         d.armRelease();
         if (q.data) |data| data.wake();
         d.interact.arrived(urls[0..count]);
         for (urls[0..count]) |url| q.gpa.free(url);
-        d.window.requestFrame(0);
+        if (d.interact.arrival) d.window.requestFrame(0);
     }
 
     fn onPicture(context: *anyopaque, _: u32, url: []const u8) bool {
@@ -939,6 +995,15 @@ pub const Driver = struct {
     }
 };
 
+fn lookOf(stage: *const @FieldType(paint.Painter, "stage"), given: tokens.Look) tokens.Look {
+    const ready = if (comptime features.active.glass) stage.ready else true;
+    if (given.material == .liquid and ready) return given;
+    var look = given;
+    look.material = .flat;
+    look.motion = .standard;
+    return look;
+}
+
 fn writeFrame(
     w: *std.Io.Writer,
     head: [7]u64,
@@ -967,6 +1032,7 @@ const Owners = struct {
     harfbuzz: i64 = 0,
     xkb: i64 = 0,
     vulkan: u64 = 0,
+    maps: u64 = 0,
 };
 
 fn writeOwners(w: *std.Io.Writer, heap: units.Heap, kit: Owners) std.Io.Writer.Error!void {
@@ -1031,7 +1097,7 @@ test "a memory trace line ends with the heap values, the kit owners and the note
     try std.testing.expectEqualStrings("\tminflt=1\tanon=2\tuordblks=3\tfordblks=4" ++
         "\thblkhd=5\tfaces=6\tlayouts=7\tlayout_bytes=8\tscene_lists=9\tboxes=10" ++
         "\tglyph_lists=11\tarenas=12\tdecoded=13\tfreetype=14\tharfbuzz=15\txkb=16" ++
-        "\tvulkan=17\theld=512\tsqlite=64\n", w.buffered());
+        "\tvulkan=17\tmaps=0\theld=512\tsqlite=64\n", w.buffered());
 }
 
 const StubHost = struct {
@@ -1086,20 +1152,17 @@ const StubHost = struct {
 };
 
 test "a liquid look is flat with the standard motions until the glass pipeline is warm" {
-    var painter: paint.Painter = undefined;
-    painter.stage = .{};
-    var d: Driver = undefined;
-    d.painter = &painter;
+    var stage: @FieldType(paint.Painter, "stage") = .{};
     const wet = tokens.look.liquid;
     if (comptime features.active.glass) {
-        const cold = d.lookOf(wet);
+        const cold = lookOf(&stage, wet);
         try std.testing.expectEqual(tokens.Material.flat, cold.material);
         try std.testing.expectEqual(tokens.MotionTable.standard, cold.motion);
         try std.testing.expectEqualDeep(wet.shadows, cold.shadows);
-        painter.stage.ready = true;
+        stage.ready = true;
     }
-    try std.testing.expectEqualDeep(wet, d.lookOf(wet));
-    try std.testing.expectEqualDeep(tokens.look.light, d.lookOf(tokens.look.light));
+    try std.testing.expectEqualDeep(wet, lookOf(&stage, wet));
+    try std.testing.expectEqualDeep(tokens.look.light, lookOf(&stage, tokens.look.light));
 }
 
 test "a press draws at once inside the frame gap, then frames wait; a press closes an overlay" {
@@ -1109,29 +1172,10 @@ test "a press draws at once inside the frame gap, then frames wait; a press clos
     var clock: loop.ManualClock = .{};
     var events: loop.Loop = try .init(std.testing.allocator, .{ .clock = .{ .manual = &clock } });
     defer events.deinit();
-    var win: window.Window = undefined;
-    try fixtures.idleWindow(&win, &events);
-    const Canvas = @typeInfo(@FieldType(paint.Painter, "canvas")).pointer.child;
-    const Target = @typeInfo(@FieldType(Canvas, "target")).pointer.child;
-    var target: Target = .{ .device = undefined, .width = 1, .height = 1, .whole = false };
-    var atlas: @typeInfo(@FieldType(Canvas, "atlas")).pointer.child = .{
-        .gpa = a,
-        .device = undefined,
-        .textures = .{ .gpa = a, .raster = undefined },
-    };
-    var canvas: Canvas = .{
-        .gpa = a,
-        .target = &target,
-        .pipelines = undefined,
-        .size = undefined,
-        .atlas = &atlas,
-        .epoch_ns = units.clock(.MONOTONIC),
-    };
-    for (&canvas.scenes, 0..) |*scene, index| scene.* = .init(a, &atlas.textures, @intCast(index));
-    for (&canvas.stores) |*store| store.buffer.handle = @ptrFromInt(std.heap.page_size_min);
+    var win = try fixtures.idleWindow(&events);
     var painter: paint.Painter = .{
         .gpa = a,
-        .canvas = &canvas,
+        .canvas = try fixtures.canvas(a, .{ .width = 1, .height = 1, .scale = 1 }),
         .scene = undefined,
         .arena = .init(a),
         .scale = 1,
@@ -1139,22 +1183,20 @@ test "a press draws at once inside the frame gap, then frames wait; a press clos
     };
     var texts: text_module.Text = .{
         .gpa = a,
-        .fonts = undefined,
+        .fonts = try .init(a),
         .atlas = .{ .gpa = a, .painter = &painter, .fonts = undefined },
         .scratch = .init(a),
         .buffer = undefined,
         .painter = &painter,
     };
+    defer texts.fonts.deinit();
     var lay: layout_module.Layout = .{ .gpa = a, .texts = undefined };
-    var touch: interact_module.Interact = .{
-        .gpa = a,
+    var touch = fixtures.interact(a, .{
         .win = &win,
         .painter = &painter,
         .texts = &texts,
         .layout = &lay,
-        .sink = undefined,
-        .scenes = &.{},
-    };
+    });
     var stub: StubHost = .{};
     var d: Driver = .{
         .gpa = a,
@@ -1162,6 +1204,7 @@ test "a press draws at once inside the frame gap, then frames wait; a press clos
         .host = stub.host(),
         .window = &win,
         .painter = &painter,
+        .text = &texts,
         .layout = &lay,
         .interact = &touch,
         .frame_arena = .init(a),
@@ -1216,21 +1259,29 @@ test "a press draws at once inside the frame gap, then frames wait; a press clos
     try std.testing.expectEqual(idle_ns - d.pacer.gap_ns, d.pacer.at_ns);
 }
 
-test "a rest after new input waits one rest delay, keeps its step and does no work" {
+test "a rest after new input waits one rest delay, starts at the first step and does no work" {
     var clock: loop.ManualClock = .{};
     var events: loop.Loop = try .init(std.testing.allocator, .{ .clock = .{ .manual = &clock } });
     defer events.deinit();
-    var touch: interact_module.Interact = undefined;
+    var touch = fixtures.interact(std.testing.allocator, .{});
     touch.input_ns = 20;
-    var d: Driver = undefined;
-    d.interact = &touch;
-    d.events = loop.EventLoop.from(&events);
-    d.rest_timer = try d.events.addTimer(.init(&events, loop.Loop.stop));
-    d.rest_ns = 10;
-    d.rest_step = 2;
+    const handle = loop.EventLoop.from(&events);
+    var stub: StubHost = .{};
+    var d: Driver = .{
+        .gpa = std.testing.allocator,
+        .events = handle,
+        .host = stub.host(),
+        .interact = &touch,
+        .frame_arena = .init(std.testing.allocator),
+        .event_arena = .init(std.testing.allocator),
+        .overlay_arena = .init(std.testing.allocator),
+        .rest_timer = try handle.addTimer(.init(&events, loop.Loop.stop)),
+        .rest_ns = 10,
+        .rest_step = 2,
+    };
     d.rest();
     try std.testing.expectEqual(@as(u64, 20), d.rest_ns);
-    try std.testing.expectEqual(@as(u8, 2), d.rest_step);
+    try std.testing.expectEqual(@as(u8, 0), d.rest_step);
     try std.testing.expectEqual(@as(i32, -1), events.waitMs());
     clock.advance(@as(u64, features.active.rest_ms) * std.time.ns_per_ms);
     try std.testing.expectEqual(@as(i32, 0), events.waitMs());
@@ -1242,8 +1293,7 @@ test "a frame that stops before it sets scenes keeps no scene in the arena it re
     const a = arena.allocator();
     var events: loop.Loop = try .init(std.testing.allocator, .{});
     defer events.deinit();
-    var win: window.Window = undefined;
-    try fixtures.idleWindow(&win, &events);
+    var win = try fixtures.idleWindow(&events);
     var painter: paint.Painter = .{
         .gpa = a,
         .canvas = undefined,
@@ -1263,15 +1313,13 @@ test "a frame that stops before it sets scenes keeps no scene in the arena it re
     var lay: layout_module.Layout = .{ .gpa = a, .texts = undefined };
     const list = [_]types.Node{fixtures.button("b")};
     const boxes = [_]interact_module.Box{fixtures.box(0, 0, 40, 20, 0)};
-    var touch: interact_module.Interact = .{
-        .gpa = a,
+    var touch = fixtures.interact(a, .{
         .win = &win,
         .painter = &painter,
         .texts = &texts,
         .layout = &lay,
-        .sink = undefined,
         .scenes = &.{.{ .id = 1, .handler = null, .list = &list, .boxes = &boxes }},
-    };
+    });
     var stub: StubHost = .{};
     var d: Driver = .{
         .gpa = a,
@@ -1296,14 +1344,13 @@ test "a frame that stops before it sets scenes keeps no scene in the arena it re
     try std.testing.expectEqual(@as(usize, 0), touch.tip.text.len);
 }
 
-test "an option press opens a menu at least 168 px wide and asks for a whole frame" {
+test "an option press opens a menu that a row request keeps and another outcome closes" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
     var events: loop.Loop = try .init(std.testing.allocator, .{});
     defer events.deinit();
-    var win: window.Window = undefined;
-    try fixtures.idleWindow(&win, &events);
+    var win = try fixtures.idleWindow(&events);
     var lay: layout_module.Layout = .{ .gpa = a, .texts = undefined };
     var stub: StubHost = .{};
     var d: Driver = .{
@@ -1325,6 +1372,10 @@ test "an option press opens a menu at least 168 px wide and asks for a whole fra
     const shown = d.overlay orelse return error.TestUnexpectedResult;
     try std.testing.expect(!shown.tip and d.stale and win.frame_wanted);
     try std.testing.expect(shown.list[0].style.width.? >= 200);
+    Driver.onOutcome(&d, 1, &list[0], .{ .input = .{ .rows = .{ 0, 10, 0 } } });
+    try std.testing.expect(d.overlay != null);
+    Driver.onOutcome(&d, 1, &list[0], .{});
+    try std.testing.expect(d.overlay == null);
 }
 
 test "a tooltip shows its text after the pointer rests and hides when the pointer leaves" {
@@ -1333,8 +1384,7 @@ test "a tooltip shows its text after the pointer rests and hides when the pointe
     const a = arena.allocator();
     var events: loop.Loop = try .init(std.testing.allocator, .{});
     defer events.deinit();
-    var win: window.Window = undefined;
-    try fixtures.idleWindow(&win, &events);
+    var win = try fixtures.idleWindow(&events);
     var painter: paint.Painter = .{
         .gpa = a,
         .canvas = undefined,
@@ -1347,15 +1397,12 @@ test "a tooltip shows its text after the pointer rests and hides when the pointe
     var list = [_]types.Node{fixtures.button("b")};
     list[0].tip = "Drag to resize";
     const boxes = [_]interact_module.Box{fixtures.box(0, 0, 40, 20, 0)};
-    var touch: interact_module.Interact = .{
-        .gpa = a,
+    var touch = fixtures.interact(a, .{
         .win = &win,
         .painter = &painter,
-        .texts = undefined,
         .layout = &lay,
-        .sink = undefined,
         .scenes = &.{.{ .id = 1, .handler = null, .list = &list, .boxes = &boxes }},
-    };
+    });
     var stub: StubHost = .{};
     var d: Driver = .{
         .gpa = a,
@@ -1396,8 +1443,7 @@ test "timed merges host wake with tooltip timer and purgeDecode drops queued ask
     const a = arena.allocator();
     var events: loop.Loop = try .init(gpa, .{});
     defer events.deinit();
-    var win: window.Window = undefined;
-    try fixtures.idleWindow(&win, &events);
+    var win = try fixtures.idleWindow(&events);
     const wake = try loop.Waker.create(gpa);
     defer wake.release();
     var q: paint.decoder.Queue = .{ .gpa = gpa };
@@ -1407,14 +1453,7 @@ test "timed merges host wake with tooltip timer and purgeDecode drops queued ask
             list.deinit(gpa);
         }
     }
-    var touch: interact_module.Interact = .{
-        .gpa = gpa,
-        .win = &win,
-        .painter = undefined,
-        .texts = undefined,
-        .layout = undefined,
-        .sink = undefined,
-    };
+    var touch = fixtures.interact(gpa, .{ .win = &win });
     defer {
         var it = touch.asked.keyIterator();
         while (it.next()) |k| gpa.free(k.*);
@@ -1470,8 +1509,7 @@ test "hideWindow, showWindow, and applyDisplay update visibility, pacing, and ba
     const a = arena.allocator();
     var events: loop.Loop = try .init(std.testing.allocator, .{});
     defer events.deinit();
-    var win: window.Window = undefined;
-    try fixtures.idleWindow(&win, &events);
+    var win = try fixtures.idleWindow(&events);
     if (@hasField(window.Window, "effects")) win.effects = @ptrFromInt(64);
     var painter: paint.Painter = .{
         .gpa = a,
@@ -1524,8 +1562,7 @@ test "a lifecycle phase reaches the host; insets and keyboard reach the layout i
     const a = arena.allocator();
     var events: loop.Loop = try .init(std.testing.allocator, .{});
     defer events.deinit();
-    var win: window.Window = undefined;
-    try fixtures.idleWindow(&win, &events);
+    var win = try fixtures.idleWindow(&events);
     const Canvas = @typeInfo(@FieldType(paint.Painter, "canvas")).pointer.child;
     const Target = @typeInfo(@FieldType(Canvas, "target")).pointer.child;
     var target: Target = .{ .device = undefined, .width = 1, .height = 1, .whole = false };
@@ -1612,8 +1649,7 @@ test "a lost surface detaches the canvas once; a ready surface attaches it once,
     const a = arena.allocator();
     var events: loop.Loop = try .init(std.testing.allocator, .{});
     defer events.deinit();
-    var win: window.Window = undefined;
-    try fixtures.idleWindow(&win, &events);
+    var win = try fixtures.idleWindow(&events);
     const Canvas = @typeInfo(@FieldType(paint.Painter, "canvas")).pointer.child;
     const Target = @typeInfo(@FieldType(Canvas, "target")).pointer.child;
     const Device = @typeInfo(@FieldType(Target, "device")).pointer.child;

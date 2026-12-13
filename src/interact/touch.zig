@@ -369,7 +369,7 @@ const Rig = struct {
     fn open(r: *Rig) !void {
         const gpa = std.testing.allocator;
         r.events = try .init(gpa, .{});
-        try fixtures.idleWindow(&r.win, &r.events);
+        r.win = try fixtures.idleWindow(&r.events);
         r.l = .{ .gpa = gpa, .texts = undefined };
         try r.l.scenes.put(gpa, 1, .{});
         const map = &r.l.scenes.getPtr(1).?.map;

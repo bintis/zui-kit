@@ -8,7 +8,7 @@ const map_flags: c_int = if (@import("builtin").os.tag == .linux) 0x8002 else 2;
 pub const formats = @import("formats.zig");
 
 const Allocator = std.mem.Allocator;
-const pages = std.heap.page_allocator;
+pub const pages = std.heap.page_allocator;
 
 pub const edge = 512;
 
@@ -16,11 +16,9 @@ pub const Image = struct {
     width: u32,
     height: u32,
     data: []const u8,
-    mapping: ?[]const u8 = null,
     borrowed: bool = false,
 
     pub fn release(image: Image) void {
-        if (image.mapping) |whole| return unmap(whole);
         if (!image.borrowed) pages.free(@constCast(image.data));
     }
 };
@@ -102,6 +100,7 @@ extern fn mmap(
     offset: i64,
 ) ?*anyopaque;
 extern fn munmap(address: *anyopaque, length: usize) c_int;
+extern fn pread(descriptor: c_int, buffer: [*]u8, count: usize, offset: i64) isize;
 const k32 = struct {
     const H = *anyopaque;
     extern "kernel32" fn CreateFileW(
@@ -118,7 +117,10 @@ const k32 = struct {
     extern "kernel32" fn MapViewOfFile(H, u32, u32, u32, usize) callconv(.winapi) ?[*]const u8;
     extern "kernel32" fn UnmapViewOfFile(*const anyopaque) callconv(.winapi) i32;
     extern "kernel32" fn CloseHandle(H) callconv(.winapi) i32;
+    extern "kernel32" fn ReadFile(H, [*]u8, u32, *u32, ?*anyopaque) callconv(.winapi) i32;
 };
+
+const Mapped = union(enum) { read: Image, whole: []const u8 };
 
 fn premultiply(dst: []u8, src: []const u8) void {
     var at: usize = 0;
@@ -309,7 +311,7 @@ pub fn thumbnail(gpa: Allocator, bytes: []const u8, limit: u32) ?[]u8 {
     return gpa.dupe(u8, (out orelse return null)[0..size]) catch null;
 }
 
-fn map(gpa: Allocator, path: []const u8) ?[]const u8 {
+fn map(gpa: Allocator, path: []const u8) ?Mapped {
     if (windows) {
         const name = std.unicode.utf8ToUtf16LeAllocZ(gpa, path) catch return null;
         defer gpa.free(name);
@@ -318,10 +320,11 @@ fn map(gpa: Allocator, path: []const u8) ?[]const u8 {
         defer _ = k32.CloseHandle(file);
         var size: i64 = 0;
         if (k32.GetFileSizeEx(file, &size) == 0 or size < 1) return null;
+        if (readTexture(file, @intCast(size))) |image| return .{ .read = image };
         const mapping = k32.CreateFileMappingW(file, null, 2, 0, 0, null) orelse return null;
         defer _ = k32.CloseHandle(mapping);
         const view = k32.MapViewOfFile(mapping, 4, 0, 0, 0) orelse return null;
-        return view[0..@intCast(size)];
+        return .{ .whole = view[0..@intCast(size)] };
     }
     const name = gpa.dupeSentinel(u8, path, 0) catch return null;
     defer gpa.free(name);
@@ -330,9 +333,40 @@ fn map(gpa: Allocator, path: []const u8) ?[]const u8 {
     defer _ = close(descriptor);
     const size = lseek(descriptor, 0, 2);
     if (size < 1) return null;
+    if (readTexture(descriptor, @intCast(size))) |image| return .{ .read = image };
     const address = mmap(null, @intCast(size), 1, map_flags, descriptor, 0) orelse return null;
     if (@intFromPtr(address) == std.math.maxInt(usize)) return null;
-    return @as([*]const u8, @ptrCast(address))[0..@intCast(size)];
+    return .{ .whole = @as([*]const u8, @ptrCast(address))[0..@intCast(size)] };
+}
+
+fn readTexture(file: anytype, size: usize) ?Image {
+    var head: [128]u8 = undefined;
+    if (size < head.len or !readAt(file, &head, 0)) return null;
+    const box = texture(&head, size) orelse return null;
+    const data = pages.alloc(u8, size - head.len) catch return null;
+    if (readAt(file, data, head.len)) return .{ .width = box[0], .height = box[1], .data = data };
+    pages.free(data);
+    return null;
+}
+
+fn readAt(file: anytype, out: []u8, offset: usize) bool {
+    var done: usize = 0;
+    while (done < out.len) {
+        const rest = out[done..];
+        const got: usize = if (windows) got: {
+            var count: u32 = 0;
+            const want: u32 = @intCast(@min(rest.len, std.math.maxInt(u32)));
+            if (k32.ReadFile(file, rest.ptr, want, &count, null) == 0) return false;
+            break :got count;
+        } else got: {
+            const count = pread(file, rest.ptr, rest.len, @intCast(offset + done));
+            if (count < 0) return false;
+            break :got @intCast(count);
+        };
+        if (got == 0) return false;
+        done += got;
+    }
+    return true;
 }
 
 fn unmap(whole: []const u8) void {
@@ -350,14 +384,12 @@ pub fn fromFileFullRes(gpa: Allocator, path: []const u8) ?Image {
 }
 
 fn fromFileLimit(gpa: Allocator, path: []const u8, limit: u32) ?Image {
-    const whole = map(gpa, path) orelse return null;
-    if (texture(whole, whole.len)) |size| return .{
-        .width = size[0],
-        .height = size[1],
-        .data = whole[128..],
-        .mapping = whole,
+    const whole = switch (map(gpa, path) orelse return null) {
+        .read => |image| return image,
+        .whole => |whole| whole,
     };
     defer unmap(whole);
+    if (texture(whole, whole.len) != null) return null;
     return fromBytesLimit(whole, limit);
 }
 
@@ -411,7 +443,7 @@ test "thumbnail downscales oversized JPEGs and keeps small JPEGs" {
     try std.testing.expectEqualSlices(u8, small, kept);
 }
 
-test "a texture file is mapped without a copy, and a short or damaged one gives no picture" {
+test "a texture file is read into owned pages, and a short or damaged one gives no picture" {
     const gpa = std.testing.allocator;
     const io = std.testing.io;
     var tmp = std.testing.tmpDir(.{});
@@ -426,7 +458,7 @@ test "a texture file is mapped without a copy, and a short or damaged one gives 
     std.mem.writeInt(u32, bytes[16..20], 2, .little);
     try tmp.dir.writeFile(io, .{ .sub_path = "a.2", .data = &bytes });
     const image = fromFile(gpa, path) orelse return error.TestUnexpectedResult;
-    try std.testing.expect(image.mapping != null and image.width == 2 and image.height == 2);
+    try std.testing.expect(!image.borrowed and image.width == 2 and image.height == 2);
     try std.testing.expectEqualSlices(u8, bytes[128..], image.data);
     image.release();
     for ([_]usize{ 4, 19, 20, 128, bytes.len - 1 }) |size| {

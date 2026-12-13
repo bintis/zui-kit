@@ -13,6 +13,7 @@ const presets = @import("presets.zig");
 const liquid = @import("values").liquid;
 
 const Allocator = std.mem.Allocator;
+const log = std.log.scoped(.glass);
 const Painter = paint.Painter;
 const Rect = units.Rect;
 const Color = units.Color;
@@ -72,7 +73,10 @@ fn Table(comptime V: type) type {
         map: std.HashMapUnmanaged(u64, V, units.Hashed, 80) = .empty,
 
         fn take(t: *@This(), gpa: Allocator, key: u64) ?*V {
-            const found = t.map.getOrPut(gpa, key) catch return null;
+            const found = t.map.getOrPut(gpa, key) catch |err| {
+                log.warn("a glass state is not kept: {t}", .{err});
+                return null;
+            };
             if (!found.found_existing) found.value_ptr.* = .{};
             found.value_ptr.seen = true;
             return found.value_ptr;
@@ -148,8 +152,7 @@ pub fn keyOf(scene: u32, id: []const u8) u64 {
 }
 
 fn darkTone(p: *const Painter) bool {
-    const c = p.theme.text;
-    return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2] > 0.5;
+    return presets.luma(p.theme.text) > 0.5;
 }
 
 fn skinOf(p: *const Painter, fill: Color) lens.Skin {
@@ -172,10 +175,10 @@ fn pour(p: *Painter, frame: *const Frame) void {
     }, .{});
 }
 
-pub fn segment(p: *Painter, scene: u32, n: *const Node, box: *const Box) bool {
+pub fn segment(p: *Painter, scene: u32, nodes: []const Node, boxes: []const Box, at: usize) bool {
+    const n = &nodes[at];
+    const box = &boxes[at];
     if (n.parent == types.none) return false;
-    const nodes = @as([*]const Node, @ptrCast(n)) - (n.end - 1);
-    const boxes = @as([*]const Box, @ptrCast(box)) - (n.end - 1);
     const first = n.parent + 1;
     const last = nodes[n.parent].end;
     var pick: ?*const Node = null;
@@ -567,7 +570,7 @@ fn shut(p: *Painter) void {
 fn show(p: *Painter, at: f64, list: []const Node, boxes: []const Box, state: types.State) bool {
     p.layers[0].clearRetainingCapacity();
     p.stage.now = at;
-    for (list, boxes) |*node, *box| controls.draw(p, undefined, 1, node, box, state, null);
+    for (0..list.len) |n| controls.draw(p, undefined, 1, list, boxes, n, state, null);
     return p.stage.turn(p.gpa);
 }
 
@@ -670,9 +673,7 @@ test "a label below the lens goes to the colour of the selected label, and a scr
     row.pick(3);
     _ = show(&p, 1020, &row.list, &row.boxes, .{});
     p.stage.now = 1140;
-    for (row.list[0..2], row.boxes[0..2]) |*node, *box| {
-        controls.draw(&p, undefined, 1, node, box, .{}, null);
-    }
+    for (0..2) |at| controls.draw(&p, undefined, 1, &row.list, &row.boxes, at, .{}, null);
     const top = &p.stage.cover.?;
     try testing.expect(top.after == &row.list[3]);
     try testing.expectEqual(option_style.foreground, inked(&p, top.frame.rect, top.on));
@@ -855,7 +856,7 @@ const Hand = struct {
     fn open(h: *Hand, p: *Painter, scenes: []const interact.Scene) !void {
         h.events = try .init(testing.allocator, .{ .clock = .{ .manual = &h.clock } });
         errdefer h.events.deinit();
-        try fixtures.idleWindow(&h.win, &h.events);
+        h.win = try fixtures.idleWindow(&h.events);
         const gpa = testing.allocator;
         h.i = try interact.Interact.open(gpa, &h.win, p, undefined, &h.plan, .{
             .context = &h.probe,

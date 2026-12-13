@@ -31,7 +31,7 @@ pub const Event = enum(u16) {
 pub const Input = struct {
     text: ?[]const u8 = null,
     paths: []const []const u8 = &.{},
-    rows: ?[2]u64 = null,
+    rows: ?[3]u64 = null,
     drop: ?struct { target: []const u8, after: bool } = null,
 };
 

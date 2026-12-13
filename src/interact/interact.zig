@@ -196,7 +196,7 @@ pub const Interact = struct {
         if (i.rows.count() != before) i.rows.rehash(units.Hashed{});
     }
 
-    fn pendingRows(i: *Interact) ?struct { s: usize, n: u32, rows: [2]u64 } {
+    fn pendingRows(i: *Interact) ?struct { s: usize, n: u32, rows: [3]u64 } {
         for (i.scenes, 0..) |sc, s| {
             const handler = sc.handler orelse continue;
             for (sc.list, 0..) |*node, n| {
@@ -210,25 +210,31 @@ pub const Interact = struct {
                     .{ have[0].start, have[0].len }
                 else
                     .{ 0, 0 };
-                const lo = rows.first -| 16;
-                const hi = @min(wl.total, rows.end +| 16);
+                const old = slot.value_ptr;
+                const was = if (slot.found_existing) old.laid.first else rows.first;
+                const moved = @max(was, rows.first) - @min(was, rows.first);
+                const lead = 16 + @min(moved, (rows.end - rows.first) / 2);
+                const lo = rows.first -| lead;
+                const hi = @min(wl.total, rows.end +| lead);
                 const built = if (node.end > n + 1) sc.list[node.end - 1].row + 1 else 0;
                 const head = if (built != 0) sc.list[n + 1].row else 0;
                 const covered = built != 0 and head <= rows.first and rows.end <= built;
-                const old = slot.value_ptr;
+                const resting = slot.found_existing and moved == 0 and old.rows.top != rows.top;
+                const near = covered and !resting and (moved == 0 or (head <= lo and hi <= built));
                 if (slot.found_existing) {
-                    const same = old.rows.first == rows.first and old.rows.end == rows.end;
-                    if (covered and !std.meta.eql(old.laid, rows)) {
+                    const same = std.meta.eql(old.rows, rows);
+                    const laid = old.laid.first == rows.first and old.laid.end == rows.end;
+                    if (covered and !laid) {
                         handler.mark_dirty(handler.context);
                         i.redraw();
                     }
                     old.seen = i.stamp;
                     old.laid = rows;
-                    if (covered or (same and std.meta.eql(old.got, got))) continue;
+                    if (near or (same and std.meta.eql(old.got, got))) continue;
                 }
                 old.* = .{ .rows = rows, .got = got, .seen = i.stamp, .laid = rows };
-                if (covered) continue;
-                return .{ .s = s, .n = @intCast(n), .rows = .{ lo, hi } };
+                if (near) continue;
+                return .{ .s = s, .n = @intCast(n), .rows = .{ lo, hi, rows.top } };
             }
         }
         return null;
@@ -616,8 +622,7 @@ test "a picture arrival or a changed control state asks for one paint without a 
     var name = "go".*;
     var events: @import("loop").Loop = try .init(std.testing.allocator, .{});
     defer events.deinit();
-    var win: window.Window = undefined;
-    try fixtures.idleWindow(&win, &events);
+    var win = try fixtures.idleWindow(&events);
     var i: Interact = undefined;
     i.win = &win;
     i.stale = false;
@@ -649,8 +654,7 @@ test "a popup that takes the focus inside a focus width box asks for a layout pa
     list[2].widget.popup.keyboard = .{ .query = "query", .items = &.{} };
     var events: @import("loop").Loop = try .init(std.testing.allocator, .{});
     defer events.deinit();
-    var win: window.Window = undefined;
-    try fixtures.idleWindow(&win, &events);
+    var win = try fixtures.idleWindow(&events);
     var l: layout.Layout = .{ .gpa = std.testing.allocator, .texts = undefined };
     defer {
         l.forget(1);
@@ -668,14 +672,7 @@ test "a popup that takes the focus inside a focus width box asks for a layout pa
     };
     const boxes = l.arrange(state.allocator(), task);
     const scenes = [_]Scene{.{ .id = 1, .list = &list, .boxes = boxes }};
-    var i: Interact = .{
-        .gpa = std.testing.allocator,
-        .win = &win,
-        .painter = undefined,
-        .texts = undefined,
-        .layout = &l,
-        .sink = undefined,
-    };
+    var i = fixtures.interact(std.testing.allocator, .{ .win = &win, .layout = &l });
     defer i.assign(&i.focus_ref, 0, null);
     i.assign(&i.focus_ref, 1, "go");
     i.setScenes(&scenes);
@@ -707,15 +704,7 @@ test "a point over a sliding list is tested at the place where the row is drawn"
         .boxes = &boxes,
         .frames = &frames,
     }};
-    const i: Interact = .{
-        .gpa = std.testing.allocator,
-        .win = undefined,
-        .painter = undefined,
-        .texts = undefined,
-        .layout = &l,
-        .sink = undefined,
-        .scenes = &scenes,
-    };
+    const i = fixtures.interact(std.testing.allocator, .{ .layout = &l, .scenes = &scenes });
     try std.testing.expectEqual(@as(u32, 1), i.hit(.{ 50, 50 }).?.n);
     try std.testing.expectEqual(@as(u32, 0), i.hit(.{ 50, 10 }).?.n);
 }
@@ -754,15 +743,7 @@ test "a point over a list that slid back on the GPU hits the row drawn there" {
     l.stale = false;
     try std.testing.expect(l.scrollBy(1, "list", .{ 0, -100 }, null, 0));
     try std.testing.expect(!l.stale);
-    const i: Interact = .{
-        .gpa = std.testing.allocator,
-        .win = undefined,
-        .painter = undefined,
-        .texts = undefined,
-        .layout = &l,
-        .sink = undefined,
-        .scenes = &scenes,
-    };
+    const i = fixtures.interact(std.testing.allocator, .{ .layout = &l, .scenes = &scenes });
     for (0..2) |pass| {
         if (pass == 1) scenes[0].boxes = l.arrange(a, task);
         if (pass == 1) scenes[0].frames = l.frames(1);
@@ -811,24 +792,17 @@ test "a press inside a clipped row of a list that slid on the GPU hits the contr
     l.stale = false;
     try std.testing.expect(l.scrollBy(1, "list", .{ 0, -40 }, null, 0));
     try std.testing.expect(!l.stale);
-    const i: Interact = .{
-        .gpa = std.testing.allocator,
-        .win = undefined,
-        .painter = undefined,
-        .texts = undefined,
-        .layout = &l,
-        .sink = undefined,
-        .scenes = &scenes,
-    };
+    const i = fixtures.interact(std.testing.allocator, .{ .layout = &l, .scenes = &scenes });
     try std.testing.expectEqual(-40, i.rest(scenes[0], scenes[0].boxes[4].frame, .{ 0, 0 }, 0)[1]);
     try std.testing.expectEqual(@as(u32, 4), i.hit(.{ 15, 30 }).?.n);
     try std.testing.expectEqual(@as(u32, 3), i.hit(.{ 60, 30 }).?.n);
     try std.testing.expectEqual(@as(u32, 6), i.hit(.{ 15, 70 }).?.n);
 }
 
-test "a covered list whose layout rows moved asks one more frame so the new rows compose" {
+test "a covered list asks one more frame when its rows move and sends its top row at rest" {
     const Mock = struct {
         dirty: bool = false,
+        rows: ?[3]u64 = null,
         fn isDirty(ctx: *anyopaque) bool {
             const m: *@This() = @ptrCast(@alignCast(ctx));
             return m.dirty;
@@ -841,12 +815,14 @@ test "a covered list whose layout rows moved asks one more frame so the new rows
             return true;
         }
         fn event(
-            _: *anyopaque,
+            ctx: *anyopaque,
             _: Allocator,
             _: *const Node,
             _: types.Event,
-            _: Input,
+            input: Input,
         ) Error!Outcome {
+            const m: *@This() = @ptrCast(@alignCast(ctx));
+            m.rows = input.rows;
             return .{};
         }
         fn setLive(_: *anyopaque, _: LiveUpdate) bool {
@@ -887,12 +863,11 @@ test "a covered list whose layout rows moved asks one more frame so the new rows
         kid.parent = 0;
         kid.end = @intCast(end);
     }
-    list[2].row = 16;
+    list[2].row = 100;
     const boxes: [list.len]Box = @splat(fixtures.box(0, 0, 200, 400, 0));
     var events: @import("loop").Loop = try .init(std.testing.allocator, .{});
     defer events.deinit();
-    var win: window.Window = undefined;
-    try fixtures.idleWindow(&win, &events);
+    var win = try fixtures.idleWindow(&events);
     var l: layout.Layout = .{ .gpa = std.testing.allocator, .texts = undefined };
     defer {
         var it = l.scenes.valueIterator();
@@ -903,14 +878,7 @@ test "a covered list whose layout rows moved asks one more frame so the new rows
     const map = &l.scenes.getPtr(1).?.map;
     try map.put(l.gpa, hash(0, "list"), .{ .rows = .{ .first = 0, .end = 13 } });
     const scenes = [_]Scene{.{ .id = 1, .handler = handler, .list = &list, .boxes = &boxes }};
-    var i: Interact = .{
-        .gpa = std.testing.allocator,
-        .win = &win,
-        .painter = undefined,
-        .texts = undefined,
-        .layout = &l,
-        .sink = undefined,
-    };
+    var i = fixtures.interact(std.testing.allocator, .{ .win = &win, .layout = &l });
     defer i.rows.deinit(i.gpa);
     i.setScenes(&scenes);
     try std.testing.expect(!i.stale);
@@ -921,6 +889,14 @@ test "a covered list whose layout rows moved asks one more frame so the new rows
     i.stale = false;
     i.setScenes(&scenes);
     try std.testing.expect(!i.stale);
+    map.getPtr(hash(0, "list")).?.rows = .{ .first = 20, .end = 33, .top = 25 };
+    i.setScenes(&scenes);
+    try std.testing.expectEqual(null, mock.rows);
+    i.setScenes(&scenes);
+    try std.testing.expectEqual([3]u64{ 4, 49, 25 }, mock.rows.?);
+    mock.rows = null;
+    i.setScenes(&scenes);
+    try std.testing.expectEqual(null, mock.rows);
 }
 
 test {

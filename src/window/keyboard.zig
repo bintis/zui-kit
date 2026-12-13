@@ -221,10 +221,7 @@ pub fn deinit(win: *L.Window) void {
 test "a traced keymap adds the heap of the keymap, its state and the compose table" {
     var events = try loop.Loop.init(std.testing.allocator, .{});
     defer events.deinit();
-    var win: L.Window = undefined;
-    try @import("../fixtures.zig").idleWindow(&win, &events);
-    win.gpa = std.testing.allocator;
-    win.kb = .{};
+    var win = try @import("../fixtures.zig").idleWindow(&events);
     defer deinit(&win);
     const was = units.meter.on;
     defer units.meter.on = was;
