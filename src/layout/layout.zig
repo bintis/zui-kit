@@ -63,6 +63,7 @@ pub const Arrange = struct {
     now_ns: u64,
     placing: bool = true,
     sheet: ?f32 = null,
+    sheet_bottom: f32 = 0,
 };
 pub const Pointed = struct {
     scene: u32 = 0,
@@ -266,9 +267,10 @@ pub const Ctx = struct {
     hover: u32,
     spare: Entry = .{},
     sheet: ?f32 = null,
+    sheet_bottom: f32 = 0,
 
     fn padOf(c: *const Ctx, i: u32) [4]f32 {
-        if (i == 0) if (c.sheet) |gutter| return @splat(gutter);
+        if (i == 0) if (c.sheet) |g| return .{ g, g, g + c.sheet_bottom, g };
         return padded(c.l, c.all[i].style);
     }
 
@@ -1689,6 +1691,7 @@ pub const Layout = struct {
             .hover = sc.hover,
             .spare = .{},
             .sheet = if (l.touch.popups == .sheet) task.sheet else null,
+            .sheet_bottom = task.sheet_bottom,
         };
         for (0..n) |i| {
             const k = c.flat[start[i]..start[i + 1]];
@@ -1697,7 +1700,8 @@ pub const Layout = struct {
             if (ordered) std.sort.insertion(u32, @constCast(k), task.list, orderBefore);
         }
         const root = c.dims(0, task.area.w, task.area.h);
-        const tall = if (c.sheet == null) root[1] else @min(root[1], sheet_share * task.area.h);
+        const cap = sheet_share * (task.area.h - c.sheet_bottom) + c.sheet_bottom;
+        const tall = if (c.sheet == null) root[1] else @min(root[1], cap);
         const y = task.area.y + if (c.sheet == null) 0 else task.area.h - tall;
         const at: [2]f32 = task.list[0].style.position orelse .{ task.area.x, y };
         boxes[0].rect = .{ .x = at[0], .y = at[1], .w = root[0], .h = tall };

@@ -945,5 +945,9 @@ test "an overlay sheet on Layout.touch sits on the space bottom, at most 72 % ta
         try std.testing.expectEqual(@as(f32, 840), box.rect.y + box.rect.h);
         try std.testing.expectEqual(if (phone) @min(tall + 48, 0.72 * 800) else 800, box.rect.h);
         try std.testing.expectEqual(phone and tall > 528, l.scrollBy(2, "hud", .{ 0, 9 }, null, 0));
+        hud_task.sheet_bottom = 50;
+        const low = l.arrange(arena.allocator(), hud_task)[0].rect;
+        try std.testing.expectEqual(@as(f32, 840), low.y + low.h);
+        try std.testing.expectEqual(if (phone) @min(tall + 98, 0.72 * 750 + 50) else 800, low.h);
     }
 }
