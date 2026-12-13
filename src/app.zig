@@ -826,9 +826,11 @@ pub const Driver = struct {
         const pending = calm and d.interact.texts.shaped > text_module.Text.shaped_most;
         if (pending or d.layout.busy or (d.layout.due and !d.painter.moving())) d.stale = true;
         const again = d.stale or d.interact.arrival or d.painter.moving();
-        d.due_ns = @min(d.painter.shown.step_ns +| ns, d.painter.due_ns);
-        if (d.due_ns != never) d.timed();
-        const going = d.painter.moving() or d.due_ns != never;
+        const step_ns = d.painter.shown.step_ns +| ns;
+        const step_ms = loop.ceilMs(step_ns -| units.clock(.MONOTONIC));
+        if (step_ns != never) d.window.requestFrame(step_ms);
+        if (d.painter.due_ns != never) d.timed();
+        const going = d.painter.moving() or @min(step_ns, d.painter.due_ns) != never;
         d.text.fonts.releaseInked(going or again);
         const long = going and ns -| d.interact.input_ns > quiet_ns;
         const quiet = ns -| d.rest_ns >= quiet_ns;
@@ -1165,7 +1167,7 @@ test "a liquid look is flat with the standard motions until the glass pipeline i
     try std.testing.expectEqualDeep(tokens.look.light, lookOf(&stage, tokens.look.light));
 }
 
-test "a press draws at once inside the frame gap, then frames wait; a press closes an overlay" {
+test "a press draws at once in the frame gap, frames wait, a press closes an overlay, a step asks" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -1216,6 +1218,8 @@ test "a press draws at once inside the frame gap, then frames wait; a press clos
     d.pacer.gap_ns = std.time.ns_per_s;
     d.pacer.at_ns = units.clock(.MONOTONIC);
     d.rest_timer = try d.events.addTimer(.init(&events, loop.Loop.stop));
+    d.change_timer = try d.events.addTimer(.init(&d, Driver.timed));
+    defer d.events.removeTimer(d.change_timer);
     d.onEvent(.{ .press = .{ .x = 4, .y = 4, .button = 1 } });
     d.onEvent(.{ .release = .{ .x = 4, .y = 4, .button = 1 } });
     try std.testing.expect(!d.stale and win.draw_now);
@@ -1257,6 +1261,10 @@ test "a press draws at once inside the frame gap, then frames wait; a press clos
     touch.arrival = false;
     d.frame(idle_ns);
     try std.testing.expectEqual(idle_ns - d.pacer.gap_ns, d.pacer.at_ns);
+    win.frame_wanted = false;
+    painter.shown.step_ns = 9 * std.time.ns_per_ms;
+    d.settle(true, idle_ns, units.clock(.MONOTONIC));
+    try std.testing.expect(win.frame_wanted);
 }
 
 test "a rest after new input waits one rest delay, starts at the first step and does no work" {

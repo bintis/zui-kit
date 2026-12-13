@@ -524,7 +524,7 @@ test "FrameGate holds a timer frame to the next display callback at 120 Hz" {
     try std.testing.expect(!g.request(0));
     try std.testing.expect(g.refresh(false, true, false, 13 * p, p) == .draw);
     g.presented(true);
-    try std.testing.expect(!g.request(0));
+    try std.testing.expect(!g.request(9));
     try std.testing.expect(g.refresh(false, true, false, 14 * p, p) == .draw);
     g.presented(true);
     try std.testing.expect(g.refresh(false, true, false, 15 * p, p) == .idle);
