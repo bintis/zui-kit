@@ -652,8 +652,8 @@ pub const Driver = struct {
         var scenes: std.ArrayList(interact_module.Scene) = .empty;
         if (!d.stale and !d.interact.stale and d.interact.scenes.len != 0) {
             const kept = d.interact.scenes;
-            const base = kept.len - @intFromBool(kept[kept.len - 1].id == overlays.scene_id);
-            scenes = .{ .items = @constCast(kept[0..base]), .capacity = kept.len };
+            scenes = .initBuffer(@constCast(kept));
+            scenes.items.len = kept.len - @intFromBool(kept[kept.len - 1].id == overlays.scene_id);
         } else {
             d.interact.texts.turn +%= 1;
             d.stale = false;
