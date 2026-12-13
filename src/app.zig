@@ -713,7 +713,7 @@ pub const Driver = struct {
         if (!d.painter.pending()) return false;
         if (!paint.decoder.enabled) return true;
         var keys: [8][]const u8 = undefined;
-        _ = d.interact.arrived(keys[0..d.painter.lateKeys(&keys)]);
+        d.interact.arrived(keys[0..d.painter.lateKeys(&keys)]);
         return true;
     }
 
@@ -878,15 +878,14 @@ pub const Driver = struct {
             const ask = q.take(&q.done, wref) orelse break;
             ask.to.release();
             urls[count] = ask.url;
-            const shown = d.interact.arrived(urls[count .. count + 1]);
-            if (ask.image) |image|
-                if (shown) d.painter.pictureAdopt(ask.url, image) catch {} else image.release();
+            if (ask.image) |image| d.painter.pictureAdopt(ask.url, image) catch {};
         }
         if (count == urls.len) d.wake.wake();
         if (d.decode_late) d.window.requestFrame(blank_frame_ms);
         if (count == 0) return;
         d.armRelease();
         if (q.data) |data| data.wake();
+        d.interact.arrived(urls[0..count]);
         for (urls[0..count]) |url| q.gpa.free(url);
         if (d.interact.arrival) d.window.requestFrame(0);
     }

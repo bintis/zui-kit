@@ -54,28 +54,20 @@ fn urlsOf(node: *const Node) std.mem.SplitIterator(u8, .scalar) {
 }
 
 pub fn again(i: *root.Interact) void {
-    for (i.scenes) |sc| for (sc.list, sc.boxes) |*node, box| {
-        if (!box.shown or box.hidden) continue;
+    for (i.scenes) |sc| for (sc.list) |*node| {
         var urls = urlsOf(node);
-        while (urls.next()) |url| {
-            if (!(i.asked.get(url) orelse continue)) continue;
-            const got = i.sink.picture(i.sink.context, sc.id, url);
-            if (i.asked.getPtr(url)) |absent| absent.* = !got;
-        }
+        while (urls.next()) |url| i.arrival = i.arrival or (i.asked.get(url) orelse false);
     };
 }
 
-pub fn arrive(i: *root.Interact, urls: []const []const u8) bool {
-    var found = false;
+pub fn arrive(i: *root.Interact, urls: []const []const u8) void {
     for (urls) |wanted| i.forget(wanted);
     for (i.scenes) |sc| for (sc.list) |*node| {
         var shown = urlsOf(node);
         while (shown.next()) |url| for (urls) |wanted| {
-            found = found or std.mem.eql(u8, url, wanted);
+            i.arrival = i.arrival or std.mem.eql(u8, url, wanted);
         };
     };
-    i.arrival = i.arrival or found;
-    return found;
 }
 
 fn missing(i: *root.Interact, scene: u32, node: *const Node) void {
@@ -429,7 +421,7 @@ fn dragLine(i: *root.Interact) void {
     i.painter.restore();
 }
 
-pub const tiers = [_][2]i32{
+const tiers = [_][2]i32{
     .{ std.math.minInt(i32), 1000 },
     .{ 1000, 100000 },
     .{ 100000, std.math.maxInt(i32) },
@@ -600,7 +592,7 @@ test "a small picture shows until the large one arrives, and the change damages 
             try atlas.textures.store(arrived, pixels, false);
             pictures.getPtr(arrived).?.ready = true;
             i.arrival = false;
-            _ = arrive(&i, &.{arrived});
+            arrive(&i, &.{arrived});
             try std.testing.expect(i.arrival);
         }
         target.damaged = 0;
@@ -646,13 +638,13 @@ test "an arrived picture asks for a new paint only when a node shows its url" {
     i.asked = .empty;
     i.arrival = false;
     i.scenes = &.{.{ .id = 1, .handler = null, .list = &list, .boxes = &boxes }};
-    _ = arrive(&i, &.{"/images/none"});
+    arrive(&i, &.{"/images/none"});
     try std.testing.expect(!i.arrival);
-    _ = arrive(&i, &.{"/images/a.256"});
+    arrive(&i, &.{"/images/a.256"});
     try std.testing.expect(i.arrival);
 }
 
-test "a retry asks the sink again for shown urls whose file was absent and asks for no paint" {
+test "a retry asks for a new paint for the urls which were asked while their file was absent" {
     const gone: types.Widget = .{ .image = .{
         .url = "/images/gone.256",
         .alt = "",
@@ -670,25 +662,10 @@ test "a retry asks the sink again for shown urls whose file was absent and asks 
         fixtures.node("b", bad, &fixtures.plain),
     };
     var boxes = [_]layout.Box{ fixtures.box(0, 0, 10, 10, 0), fixtures.box(40, 0, 10, 10, 0) };
-    const Found = struct {
-        fn outcome(_: *anyopaque, _: u32, _: *const Node, _: root.Outcome) void {}
-        fn key(_: *anyopaque, _: @import("../window/window.zig").Key) bool {
-            return false;
-        }
-        fn picture(_: *anyopaque, _: u32, url: []const u8) bool {
-            return std.mem.eql(u8, url, "/images/gone.256");
-        }
-    };
     var i: root.Interact = undefined;
     i.gpa = std.testing.allocator;
     i.arrival = false;
     i.asked = .empty;
-    i.sink = .{
-        .context = undefined,
-        .outcome = Found.outcome,
-        .key = Found.key,
-        .picture = Found.picture,
-    };
     defer {
         var it = i.asked.keyIterator();
         while (it.next()) |k| i.gpa.free(k.*);
@@ -697,13 +674,12 @@ test "a retry asks the sink again for shown urls whose file was absent and asks 
     i.scenes = &.{.{ .id = 1, .handler = null, .list = &list, .boxes = &boxes }};
     try i.asked.put(i.gpa, try i.gpa.dupe(u8, "/images/bad.256"), false);
     i.retry();
-    try std.testing.expect(i.asked.get("/images/bad.256") != null);
-    try i.asked.put(i.gpa, try i.gpa.dupe(u8, "/images/gone.256"), true);
-    i.asked.getPtr("/images/bad.256").?.* = true;
-    i.retry();
     try std.testing.expect(!i.arrival);
-    try std.testing.expect(!i.asked.get("/images/gone.256").?);
-    try std.testing.expect(i.asked.get("/images/bad.256") == null);
+    try i.asked.put(i.gpa, try i.gpa.dupe(u8, "/images/gone.256"), true);
+    i.retry();
+    try std.testing.expect(i.arrival);
+    try std.testing.expect(i.asked.get("/images/gone.256") == null);
+    try std.testing.expect(i.asked.get("/images/bad.256") != null);
 }
 
 test "a flat look gets no added arrival, a liquid look gets one only while a lens moves" {

@@ -630,8 +630,8 @@ pub const Ctx = struct {
         for (k, frames) |kid, *f| {
             const r = c.all[kid].row;
             const outside = r + 2 * g.cols < near.first or r >= near.end + 2 * g.cols;
-            const d = if (wrapped or (outside and !variable)) first else c.dims(kid, cw, ch);
-            if (variable) e.heights.setHeight(r, d[1]);
+            const d = if (wrapped or outside) first else c.dims(kid, cw, ch);
+            if (variable and !outside) e.heights.setHeight(r, d[1]);
             const at = if (variable)
                 e.heights.prefix(r)
             else if (stacked)

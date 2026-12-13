@@ -6,7 +6,6 @@ const units = @import("units.zig");
 const window = @import("window/window.zig");
 const layout = @import("layout/layout.zig");
 const interact = @import("interact/interact.zig");
-const damage = @import("interact/damage.zig");
 const Allocator = std.mem.Allocator;
 
 const rolled: layout.Frame = .{ .tag = 0, .parent = types.none, .node = 0, .scroll = true };
@@ -29,7 +28,6 @@ pub const Control = struct {
     y: f64 = 0,
     w: f64 = 0,
     h: f64 = 0,
-    paint: u64 = 0,
 };
 pub const Hints = struct { clickable_text: bool = false, report_active: bool = false };
 pub const HintFn = *const fn (*const types.Node) Hints;
@@ -63,10 +61,6 @@ pub fn labelOf(list: []const types.Node, at: usize) []const u8 {
     return "";
 }
 
-fn drawnBefore(items: []Control, a: u32, b: u32) bool {
-    return items[a].paint < items[b].paint;
-}
-
 fn formatCap(arena: Allocator, scene_id: u32, id: []const u8) Allocator.Error![]const u8 {
     return std.fmt.allocPrint(arena, "{d}|{s}", .{ scene_id, id });
 }
@@ -80,12 +74,9 @@ pub fn execute(
     if (std.mem.eql(u8, work.kind, "catalog")) {
         var list: std.ArrayList(Control) = .empty;
         const now = units.clock(.MONOTONIC);
-        for (ix.scenes, 0..) |sc, s| for (sc.list, sc.boxes, 0..) |*n, b, at| {
+        for (ix.scenes) |sc| for (sc.list, sc.boxes, 0..) |*n, b, at| {
             const kind = kindOf(n, hints);
             if (kind.len == 0 or !b.shown) continue;
-            var tier: u64 = 0;
-            for (damage.tiers[1..]) |t| tier += @intFromBool(b.layer >= t[0]);
-            const depth: u32 = @bitCast(b.layer ^ std.math.minInt(i32));
             const shift = ix.rest(sc, b.frame, .{ 0, 0 }, now);
             const range = if (n.widget == .range) n.widget.range else null;
             const actions: []const []const u8 = switch (kind[0]) {
@@ -117,13 +108,8 @@ pub fn execute(
                 .minimum = if (range) |r| r.min else null,
                 .maximum = if (range) |r| r.max else null,
                 .value = if (range) |r| r.value else if (kind[0] == 's') share else active,
-                .paint = (tier << 62) | (@as(u64, s) << 32) | depth,
             });
         };
-        const order = try arena.alloc(u32, list.items.len);
-        for (order, 0..) |*o, k| o.* = @intCast(k);
-        std.mem.sort(u32, order, list.items, drawnBefore);
-        for (order, 0..) |k, rank| list.items[k].paint = rank;
         return .{ .catalog = list.items };
     }
     const id = work.capability;
