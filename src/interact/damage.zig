@@ -438,7 +438,12 @@ fn turnStage(i: *root.Interact) void {
     }
 }
 
-const scrim: [4]f32 = .{ 0, 0, 0, 0.35 };
+const scrim: [4]f32 = .{ 0, 0, 0, 0.45 };
+
+fn scrimOf(i: *root.Interact) void {
+    if (i.layout.touch.popups == .sheet and ptr.openPopup(i) != null)
+        i.painter.fill(i.layout.screen, @splat(0), scrim);
+}
 
 pub fn paintAll(i: *root.Interact) bool {
     const was = units.meter.enter(.paint);
@@ -449,8 +454,7 @@ pub fn paintAll(i: *root.Interact) bool {
     const b: usize = a + @intFromBool(dirty[0].w > 0) + @intFromBool(dirty[1].w > 0);
     if (!i.painter.begin(dirty[a..b])) return false;
     for (tiers, 0..) |tier, k| {
-        if (k == 2 and i.layout.touch.popups == .sheet and ptr.openPopup(i) != null)
-            i.painter.fill(i.layout.screen, @splat(0), scrim);
+        if (k == 2) scrimOf(i);
         for (i.scenes) |sc| walk(i, sc, tier[0], tier[1]);
     }
     dragLine(i);
@@ -1494,6 +1498,42 @@ test "a rounded bar cuts its own nodes at its rim, but not its open popup above 
         };
         try std.testing.expect(drawn);
         try std.testing.expectEqual(tier.cut, cut);
+    }
+}
+
+test "an open popup dims the whole screen at the scrim alpha on a phone, not on a desktop" {
+    var list = [_]Node{fixtures.node("pop", fixtures.popup(true), &fixtures.plain)};
+    list[0].end = 1;
+    const boxes = [_]layout.Box{fixtures.box(8, 300, 344, 400, 100000)};
+    var painter: @import("../paint/paint.zig").Painter = .{
+        .gpa = std.testing.allocator,
+        .canvas = undefined,
+        .scene = undefined,
+        .arena = .init(std.testing.allocator),
+        .scale = 1,
+        .trace = false,
+        .depth = 1,
+    };
+    defer painter.arena.deinit();
+    var l: layout.Layout = .{ .gpa = std.testing.allocator, .texts = undefined };
+    l.screen = .{ .w = 360, .h = 780 };
+    const scenes = [_]root.Scene{.{ .id = 1, .list = &list, .boxes = &boxes }};
+    var i = fixtures.interact(std.testing.allocator, .{
+        .painter = &painter,
+        .layout = &l,
+        .scenes = &scenes,
+    });
+    for ([_]bool{ false, true }) |phone| {
+        l.touch = if (phone) .{ .popups = .sheet } else .{};
+        painter.layers[0].clearRetainingCapacity();
+        scrimOf(&i);
+        var fills: usize = 0;
+        for (painter.layers[0].items) |op| if (op == .item and op.item.value == .box) {
+            fills += 1;
+            try std.testing.expectEqual(l.screen, op.item.value.box.rect);
+            try std.testing.expectEqual([4]f32{ 0, 0, 0, 0.45 }, op.item.value.box.fill.color);
+        };
+        try std.testing.expectEqual(@as(usize, @intFromBool(phone)), fills);
     }
 }
 
