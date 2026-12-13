@@ -193,7 +193,7 @@ const State = struct {
     resumed: bool = false,
     focused: bool = false,
     ack: bool = false,
-    refreshed: bool = false,
+    refreshed: ?u64 = null,
     ime: i32 = -1,
 };
 
@@ -531,13 +531,13 @@ pub const Window = struct {
         const due = s.state.refreshed;
         const bound_ms = s.bound_ms;
         const period_ns = s.period_ns;
-        s.state.refreshed = false;
+        s.state.refreshed = null;
         unhold(s);
-        if (!(due or timed)) return;
+        if (due == null and !timed) return;
         const shown = !win.hidden and win.native != null;
         const paced = shown and win.choreographer != null;
         const now = win.events.now();
-        const step = win.frames.refresh(timed, paced, now, period_ns);
+        const step = win.frames.refresh(due == null, paced, due orelse now, period_ns);
         if (step == .idle) return;
         win.draw_now = false;
         if (!shown) return;
@@ -767,8 +767,8 @@ fn adoptProperties() void {
     }
 }
 
-fn onRefresh(_: i64, _: ?*anyopaque) callconv(.c) void {
-    change("refreshed", true);
+fn onRefresh(frame_ns: i64, _: ?*anyopaque) callconv(.c) void {
+    change("refreshed", @as(u64, @intCast(@max(frame_ns, 0))));
 }
 
 fn onRate(period_ns: i64, _: ?*anyopaque) callconv(.c) void {

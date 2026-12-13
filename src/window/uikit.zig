@@ -36,6 +36,7 @@ extern "c" var _dispatch_main_q: u8;
 extern "c" fn dispatch_sync_f(queue: *anyopaque, context: ?*anyopaque, work: Work) void;
 extern "c" fn dispatch_async_f(queue: *anyopaque, context: ?*anyopaque, work: Work) void;
 extern "c" fn pthread_main_np() c_int;
+extern "c" fn CACurrentMediaTime() f64;
 
 const Shared = struct {
     rt: *const objc.Runtime,
@@ -250,7 +251,7 @@ pub const Window = struct {
     ticking: std.atomic.Value(bool) = .init(false),
     bound_ms: u64 = units.FrameGate.bound(0),
     period_ns: u64 = 0,
-    vsync: std.atomic.Value(bool) = .init(false),
+    vsync: std.atomic.Value(u64) = .init(0),
     shown: bool = false,
     background: bool = false,
     pressing: bool = false,
@@ -550,7 +551,7 @@ pub const Window = struct {
             w.deliver(note.event);
             drop(note);
         }
-        if (w.live and w.vsync.swap(false, .acquire)) w.refresh(false);
+        if (w.live and w.vsync.load(.acquire) != 0) w.refresh(w.vsync.swap(0, .acquire));
         w.inside = false;
         if (!w.live) w.close();
     }
@@ -637,12 +638,13 @@ pub const Window = struct {
     }
 
     fn frameReady(w: *Window) void {
-        w.refresh(true);
+        w.refresh(null);
     }
 
-    fn refresh(w: *Window, timed: bool) void {
+    fn refresh(w: *Window, vsync_ns: ?u64) void {
         const now = w.events.now();
-        const step = w.frames.refresh(timed, w.link != null and !w.background, now, w.period_ns);
+        const paced = w.link != null and !w.background;
+        const step = w.frames.refresh(vsync_ns == null, paced, vsync_ns orelse now, w.period_ns);
         if (step == .idle) return w.ticking.store(false, .release);
         w.draw_now = false;
         if (w.background) return;
@@ -698,7 +700,8 @@ fn layout(self: Id, _: Sel) callconv(.c) void {
 fn refreshed(self: Id, _: Sel, link: Id) callconv(.c) void {
     const w = owner(self) orelse return send(void, link, "setPaused:", .{@as(u8, 1)});
     if (!w.ticking.load(.acquire)) return send(void, link, "setPaused:", .{@as(u8, 1)});
-    w.vsync.store(true, .release);
+    const age: f64 = @max(CACurrentMediaTime() - send(f64, link, "timestamp", .{}), 0);
+    w.vsync.store(loop.monotonicNs() -| @as(u64, @intFromFloat(age * std.time.ns_per_s)), .release);
     if (w.wake) |waker| waker.wake();
 }
 
