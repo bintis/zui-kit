@@ -108,6 +108,7 @@ fn down(i: *Interact, arena: Allocator, id: u32, at: [2]f32, now_ns: u64) bool {
     }
     s.mode = .tap;
     ptr.press(i, arena, pointer(at, 1));
+    if (i.down) if (i.hit(at)) |h| ptr.seize(i, h);
     arm(i);
     return false;
 }
