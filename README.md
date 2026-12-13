@@ -6,7 +6,7 @@
 
 [![Release](https://img.shields.io/github/v/release/bintis/zui-kit?include_prereleases&style=flat-square)](https://github.com/bintis/zui-kit/releases/latest)
 [![License: MIT](https://img.shields.io/github/license/bintis/zui-kit?style=flat-square)](./LICENSE)
-[![Zig](https://img.shields.io/badge/Zig-0.17.1%2B-f7a41d?style=flat-square)](https://ziglang.org/)
+[![Zig](https://img.shields.io/badge/Zig-0.18.0--dev.1452%2B1261d08ff-f7a41d?style=flat-square)](https://ziglang.org/)
 
 A fast, low-memory, cross-platform reusable Zig UI component and application toolkit built on top of [zui](https://github.com/bintis/zui).
 
@@ -86,7 +86,7 @@ zig fetch --save https://github.com/bintis/zui-kit/releases/download/v0.1.0/zui-
 For local multi-repo development, [build.zig.zon](./build.zig.zon) resolves [zui](https://github.com/bintis/zui) from the sibling `../zui` directory by default, or you can point `ZUI_ROOT` at your `zui` checkout.
 
 Requirements:
-- Zig `0.17.1+`
+- Zig `0.18.0-dev.1452+1261d08ff`
 - [zui](https://github.com/bintis/zui) and Vulkan headers (set `ZUI_VULKAN_INCLUDE` if not in your system include path)
 - Linux build dependencies (`pkg-config` + `wayland-scanner`): `wayland-client`, `wayland-protocols`, `wlr-protocols`, `xkbcommon`, `freetype2`, `harfbuzz`, `fontconfig`, `libpng`, `zlib`, `libturbojpeg` (plus `wpe-webkit-2.0` and `wpe-platform-2.0` when building `webview` on Linux)
 - Environment variables for cross-compilation / static archives / SDKs (all `ZUI_*`): `ZUI_ROOT`, `ZUI_VULKAN_INCLUDE`, `ZUI_FREETYPE`, `ZUI_HARFBUZZ`, `ZUI_WINDOWS_FREETYPE`, `ZUI_WINDOWS_HARFBUZZ`, `ZUI_WINDOWS_PICTURES`, `ZUI_WINDOWS_WEBVIEW2`, `ZUI_MACOS_FREETYPE`, `ZUI_MACOS_HARFBUZZ`, `ZUI_MACOS_PICTURES`

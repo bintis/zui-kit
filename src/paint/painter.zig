@@ -10,6 +10,7 @@ const glass_mod = @import("../glass/glass.zig");
 const icons = @import("../icons.zig");
 const text_mod = @import("../text/text.zig");
 const window = @import("../window/window.zig");
+const layout = @import("../layout/layout.zig");
 const paint = @import("paint.zig");
 const fixtures = @import("../fixtures.zig");
 const pictures = @import("pictures");
@@ -83,7 +84,6 @@ pub const Painter = struct {
         const size = win.size();
         const canvas = try zui.Canvas.open(gpa, target, extent(size, 1));
         errdefer canvas.close();
-        canvas.atlas.textures.limits = paint.picture_limits;
         const p = try gpa.create(Painter);
         const sc = canvas.scene(0);
         const arena: std.heap.ArenaAllocator = .init(units.pages);
@@ -106,6 +106,10 @@ pub const Painter = struct {
         const area = p.area;
         p.scale = size.scale * p.zoom;
         p.canvas.resize(extent(size, p.zoom));
+        const held = 1 + layout.room_views + 2 * layout.built_slack_views;
+        const pixels = size.pixels();
+        const view: f32 = @floatFromInt(@as(u64, pixels.width) * pixels.height * @sizeOf([4]u8));
+        p.canvas.atlas.textures.limits = .{ paint.small_picture_limit, @intFromFloat(view * held) };
         const whole: @Vector(2, f32) = .{ @floatFromInt(size.width), @floatFromInt(size.height) };
         const room = whole / @as(@Vector(2, f32), @splat(p.zoom));
         p.area = .{ .w = room[0], .h = room[1] };
@@ -720,12 +724,12 @@ pub const Painter = struct {
     pub fn pictureAdopt(p: *Painter, key: []const u8, image: pictures.Image) Allocator.Error!void {
         const was = units.meter.enter(.picture);
         defer _ = units.meter.enter(was);
-        defer image.release();
         return p.canvas.atlas.picture(key, .{
             .format = .rgba8,
             .width = image.width,
             .height = image.height,
             .bytes = image.data,
+            .owner = if (image.borrowed) null else pictures.pages,
         });
     }
 
@@ -814,7 +818,7 @@ pub const Painter = struct {
         const size = .{ (shown[2] - shown[0]) * unit, (shown[3] - shown[1]) * unit, full };
         const origin = .{ shown[0] * unit, shown[1] * unit };
         const values = .{ std.hash.Wyhash.hash(0, key), @intFromBool(ready) } ++ origin;
-        const format = "picture\t{x}\t{d}\t{d:.0},{d:.0},{d:.0},{d:.0}\t{d:.0}\n";
+        const format = "picture\t{x}\t{d}\t{d:.2},{d:.2},{d:.0},{d:.0}\t{d:.0}\n";
         std.debug.print(format, values ++ size);
     }
 
@@ -828,8 +832,9 @@ pub const Painter = struct {
         std.debug.print("\n", .{});
     }
 
-    pub fn pictureTrim(p: *Painter, limit_bytes: u64) void {
-        p.canvas.pictureTrim(limit_bytes);
+    pub fn pictureTrim(p: *Painter) void {
+        const limits = p.canvas.atlas.textures.limits orelse return;
+        p.canvas.pictureTrim(limits[0] + limits[1]);
     }
 
     pub fn writeMemory(p: *Painter, w: *std.Io.Writer, due: bool) std.Io.Writer.Error!bool {

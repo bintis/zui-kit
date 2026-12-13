@@ -28,6 +28,9 @@ pub const Text = struct {
     buffer: *c.hb_buffer_t,
     painter: *paint.Painter,
     turn: u16 = 1,
+    shaped: u16 = 0,
+    ahead: bool = false,
+    pub const shaped_most = 96;
 
     pub fn open(gpa: Allocator, painter: *paint.Painter) text.Error!*Text {
         const t = try gpa.create(Text);
@@ -83,6 +86,7 @@ pub const Text = struct {
     }
 
     pub fn trimLayouts(t: *Text, most: usize) void {
+        t.shaped = 0;
         if (t.atlas.jobs) |q| q.glyphs.sweep(q.gpa, true);
         for (t.atlas.pages.items) |*page| page.used = false;
         t.atlas.torn = false;
@@ -183,6 +187,8 @@ pub const Text = struct {
             null;
         const built = clipped orelse fresh: {
             units.note("shapes");
+            t.shaped +|= @intFromBool(t.ahead or t.shaped < shaped_most);
+            if (t.ahead and t.shaped > shaped_most) return null;
             if (!std.unicode.utf8ValidateSlice(bytes)) return null;
             _ = t.scratch.reset(.{ .retain_with_limit = 64 * 1024 });
             const arena = t.scratch.allocator();
@@ -238,7 +244,8 @@ pub const Text = struct {
         }) else 0;
         var color = style.color;
         color[3] = alpha;
-        t.atlas.draw(l, .{ rect.x + shift, rect.y + top(l, rect.h, style) }, style.size, color);
+        const origin: [2]f32 = .{ rect.x + shift, rect.y + top(l, rect.h, style) };
+        t.atlas.draw(l, origin, style.size, color, t.ahead);
     }
 
     pub fn hit(t: *Text, bytes: []const u8, size: [2]f32, style: *const Style, point: [2]f32) u32 {
@@ -350,6 +357,20 @@ test "a layout shaped while fonts are wanted is marked early" {
     defer t.fonts.wanted_n = 0;
     const got = t.layout("Blue", 500, 4, &style) orelse return error.SkipZigTest;
     try std.testing.expect(got.early);
+}
+
+test "text in sight is shaped past the cap and text ahead of the sight waits" {
+    const t = try Text.open(std.testing.allocator, undefined);
+    defer t.close();
+    const style: Style = .{};
+    t.shaped = Text.shaped_most;
+    _ = t.layout("Seen", 500, 4, &style) orelse return error.SkipZigTest;
+    try std.testing.expectEqual(@as(u16, Text.shaped_most), t.shaped);
+    t.ahead = true;
+    try std.testing.expect(t.layout("Ahead", 500, 4, &style) == null);
+    try std.testing.expect(t.shaped > Text.shaped_most);
+    t.shaped = 0;
+    try std.testing.expect(t.layout("Ahead", 500, 4, &style) != null);
 }
 
 test "layout cache key distinguishes OpenType features and italic" {

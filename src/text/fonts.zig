@@ -115,6 +115,7 @@ pub const Fonts = struct {
     jp: stacks.Families = stacks.jp,
     rested: bool = false,
     inked: bool = false,
+    owed: bool = false,
     framing: bool = false,
     base: ?usize = null,
     wanted: [8]Want = undefined,
@@ -159,17 +160,34 @@ pub const Fonts = struct {
     pub fn release(f: *Fonts) void {
         if (windows) return;
         f.inked = true;
-        f.releaseInked();
+        f.releaseInked(false);
         if (@import("builtin").os.tag == .linux) releaseCaches();
         f.rested = true;
     }
 
-    pub fn releaseInked(f: *Fonts) void {
-        if (windows or !f.inked) return;
+    pub fn releaseInked(f: *Fonts, going: bool) void {
+        if (windows or !(f.inked or (f.owed and !going))) return;
         f.inked = false;
+        f.owed = going;
         for (f.faces.items) |face| {
             const start = @constCast(face.data.ptr);
             if (face.data.len == 0 or @intFromPtr(start) % std.heap.pageSize() != 0) continue;
+            if (going) {
+                const face_hb = c.hb_font_get_face(face.hb);
+                for ([_]*const [4]u8{ "CFF2", "CFF ", "glyf" }) |tag| {
+                    const table = c.hb_face_reference_table(face_hb, packTag(tag.*));
+                    defer c.hb_blob_destroy(table);
+                    var length: c_uint = 0;
+                    const at = @intFromPtr(c.hb_blob_get_data(table, &length) orelse continue);
+                    const first = std.mem.alignForward(usize, at, std.heap.pageSize());
+                    const end = std.mem.alignBackward(usize, at + length, std.heap.pageSize());
+                    const base = @intFromPtr(start);
+                    if (first < base or end > base + face.data.len) continue;
+                    const size = if (end > first) end - first else continue;
+                    std.posix.madvise(@ptrFromInt(first), size, std.posix.MADV.DONTNEED) catch {};
+                }
+                continue;
+            }
             inline for (.{ std.posix.MADV.RANDOM, std.posix.MADV.DONTNEED }) |advice| {
                 std.posix.madvise(@ptrCast(@alignCast(start)), face.data.len, advice) catch |err|
                     std.log.scoped(.fonts).warn("font pages stay resident: {t}", .{err});

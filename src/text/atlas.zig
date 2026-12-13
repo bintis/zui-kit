@@ -288,10 +288,9 @@ pub const Atlas = struct {
         };
     }
 
-    pub fn draw(a: *Atlas, l: *Layout, origin: [2]f32, size: f32, color: Color) void {
+    pub fn draw(a: *Atlas, l: *Layout, origin: [2]f32, size: f32, color: Color, ahead: bool) void {
         const scale = a.painter.scale;
         const build = a.painter.scene.textures.builds[a.painter.scene.index];
-        if (a.jobs != null and build != a.build) a.jobs.?.glyphs.since = a.jobs.?.glyphs.head;
         if (build != a.build) a.spent = 0;
         a.build = build;
         const size26: u32 = @intFromFloat(size * scale * 64 + 0.5);
@@ -300,7 +299,7 @@ pub const Atlas = struct {
         if (l.stamp != stamp or l.slots.len != glyphs.len) {
             if (l.slots.len != glyphs.len) l.slots = a.gpa.alloc(Slot, glyphs.len) catch return;
             var open: usize = 0;
-            const spare = a.spent < glyph_budget_ns;
+            const spare = !ahead or a.spent < glyph_budget_ns;
             for (0..3) |pass| if (pass == 0 or (open != 0 and spare)) for (0..glyphs.len) |step| {
                 if (step == 0) open = 0;
                 const at = if (pass == 1) glyphs.len - 1 - step else step;
@@ -315,7 +314,9 @@ pub const Atlas = struct {
                     const old = entry.value_ptr;
                     const made = if (old.page != -1) old.* else made: {
                         const face = a.fonts.faceAt(g.face) orelse break :blk .{ .page = -2 };
-                        break :made a.rasterize(face, g.id, size26, old.x, pass == 1);
+                        const own = pass == 1 and (!ahead or a.spent < glyph_budget_ns);
+                        if (pass == 2 and !ahead) if (a.jobs) |q| q.glyphs.wait(old.x);
+                        break :made a.rasterize(face, g.id, size26, old.x, own);
                     };
                     if (made.page == -1) break :blk made;
                     a.slots.getPtr(key).?.* = made;

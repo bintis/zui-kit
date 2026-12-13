@@ -190,7 +190,7 @@ pub const Interact = struct {
         if (i.rows.count() != before) i.rows.rehash(units.Hashed{});
     }
 
-    fn pendingRows(i: *Interact) ?struct { s: usize, n: u32, rows: [2]u64 } {
+    fn pendingRows(i: *Interact) ?struct { s: usize, n: u32, rows: [3]u64 } {
         for (i.scenes, 0..) |sc, s| {
             const handler = sc.handler orelse continue;
             for (sc.list, 0..) |*node, n| {
@@ -213,10 +213,12 @@ pub const Interact = struct {
                 const built = if (node.end > n + 1) sc.list[node.end - 1].row + 1 else 0;
                 const head = if (built != 0) sc.list[n + 1].row else 0;
                 const covered = built != 0 and head <= rows.first and rows.end <= built;
-                const near = covered and (moved == 0 or (head <= lo and hi <= built));
+                const resting = slot.found_existing and moved == 0 and old.rows.top != rows.top;
+                const near = covered and !resting and (moved == 0 or (head <= lo and hi <= built));
                 if (slot.found_existing) {
-                    const same = old.rows.first == rows.first and old.rows.end == rows.end;
-                    if (covered and !std.meta.eql(old.laid, rows)) {
+                    const same = std.meta.eql(old.rows, rows);
+                    const laid = old.laid.first == rows.first and old.laid.end == rows.end;
+                    if (covered and !laid) {
                         handler.mark_dirty(handler.context);
                         i.redraw();
                     }
@@ -226,7 +228,7 @@ pub const Interact = struct {
                 }
                 old.* = .{ .rows = rows, .got = got, .seen = i.stamp, .laid = rows };
                 if (near) continue;
-                return .{ .s = s, .n = @intCast(n), .rows = .{ lo, hi } };
+                return .{ .s = s, .n = @intCast(n), .rows = .{ lo, hi, rows.top } };
             }
         }
         return null;
@@ -772,9 +774,10 @@ test "a press inside a clipped row of a list that slid on the GPU hits the contr
     try std.testing.expectEqual(@as(u32, 6), i.hit(.{ 15, 70 }).?.n);
 }
 
-test "a covered list whose layout rows moved asks one more frame so the new rows compose" {
+test "a covered list asks one more frame when its rows move and sends its top row at rest" {
     const Mock = struct {
         dirty: bool = false,
+        rows: ?[3]u64 = null,
         fn isDirty(ctx: *anyopaque) bool {
             const m: *@This() = @ptrCast(@alignCast(ctx));
             return m.dirty;
@@ -787,12 +790,14 @@ test "a covered list whose layout rows moved asks one more frame so the new rows
             return true;
         }
         fn event(
-            _: *anyopaque,
+            ctx: *anyopaque,
             _: Allocator,
             _: *const Node,
             _: types.Event,
-            _: Input,
+            input: Input,
         ) Error!Outcome {
+            const m: *@This() = @ptrCast(@alignCast(ctx));
+            m.rows = input.rows;
             return .{};
         }
         fn setLive(_: *anyopaque, _: LiveUpdate) bool {
@@ -833,7 +838,7 @@ test "a covered list whose layout rows moved asks one more frame so the new rows
         kid.parent = 0;
         kid.end = @intCast(end);
     }
-    list[2].row = 16;
+    list[2].row = 100;
     const boxes: [list.len]Box = @splat(fixtures.box(0, 0, 200, 400, 0));
     var events: @import("loop").Loop = try .init(std.testing.allocator, .{});
     defer events.deinit();
@@ -859,6 +864,14 @@ test "a covered list whose layout rows moved asks one more frame so the new rows
     i.stale = false;
     i.setScenes(&scenes);
     try std.testing.expect(!i.stale);
+    map.getPtr(hash(0, "list")).?.rows = .{ .first = 20, .end = 33, .top = 25 };
+    i.setScenes(&scenes);
+    try std.testing.expectEqual(null, mock.rows);
+    i.setScenes(&scenes);
+    try std.testing.expectEqual([3]u64{ 4, 49, 25 }, mock.rows.?);
+    mock.rows = null;
+    i.setScenes(&scenes);
+    try std.testing.expectEqual(null, mock.rows);
 }
 
 test {
