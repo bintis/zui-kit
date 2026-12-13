@@ -205,6 +205,7 @@ const Shared = struct {
     ack: ?*loop.Waker = null,
     choreographer: ?*Choreographer = null,
     bound_ms: u64 = units.FrameGate.bound(0),
+    period_ns: u64 = 0,
     owned: bool = false,
     running: bool = false,
     notes: handover.Ring(Note, note_limit) = .{},
@@ -405,7 +406,9 @@ pub const Window = struct {
         if (win.frames.request(wait_ms)) win.events.arm(win.timer.?, wait_ms);
     }
 
-    pub fn presented(_: *Window, _: bool) void {}
+    pub fn presented(win: *Window, drawn: bool) void {
+        win.frames.presented(drawn);
+    }
 
     pub fn blurBehind(_: *Window, _: bool) bool {
         return false;
@@ -527,16 +530,20 @@ pub const Window = struct {
         const s = hold();
         const due = s.state.refreshed;
         const bound_ms = s.bound_ms;
+        const period_ns = s.period_ns;
         s.state.refreshed = false;
         unhold(s);
-        if (!(due or timed) or !win.frames.refresh(timed)) return;
-        win.draw_now = false;
+        if (!(due or timed)) return;
         const shown = !win.hidden and win.native != null;
-        win.frames.start(shown and win.choreographer != null);
+        const paced = shown and win.choreographer != null;
+        const now = win.events.now();
+        const step = win.frames.refresh(timed, paced, now, period_ns);
+        if (step == .idle) return;
+        win.draw_now = false;
         if (!shown) return;
         if (win.choreographer) |known| AChoreographer_postFrameCallback64(known, &onRefresh, null);
         if (win.frames.pending) win.events.arm(win.timer.?, win.frames.wait(bound_ms));
-        win.emit(.{ .frame = win.events.now() });
+        if (step == .draw) win.emit(.{ .frame = now });
     }
 
     fn ready(win: *Window, readiness: loop.Readiness) void {
@@ -769,6 +776,7 @@ fn onRate(period_ns: i64, _: ?*anyopaque) callconv(.c) void {
     const period: u64 = @intCast(period_ns);
     const s = hold();
     s.bound_ms = units.FrameGate.bound((std.time.ns_per_s + period / 2) / period);
+    s.period_ns = period;
     unhold(s);
 }
 

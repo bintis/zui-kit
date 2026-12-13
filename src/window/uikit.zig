@@ -249,6 +249,7 @@ pub const Window = struct {
     link: Id = null,
     ticking: std.atomic.Value(bool) = .init(false),
     bound_ms: u64 = units.FrameGate.bound(0),
+    period_ns: u64 = 0,
     vsync: std.atomic.Value(bool) = .init(false),
     shown: bool = false,
     background: bool = false,
@@ -310,7 +311,9 @@ pub const Window = struct {
         errdefer w.release();
         const screen = send(Id, classOf("UIScreen"), "mainScreen", .{});
         const fps = send(isize, screen, "maximumFramesPerSecond", .{});
-        w.bound_ms = units.FrameGate.bound(@intCast(@max(fps, 0)));
+        const rate: u64 = @intCast(@max(fps, 0));
+        w.bound_ms = units.FrameGate.bound(rate);
+        w.period_ns = if (rate > 0) std.time.ns_per_s / rate else 0;
         w.timer = events.addTimer(.init(w, frameReady)) catch return failed("timer");
         w.wake = loop.Waker.create(gpa) catch return failed("waker");
         const cb = loop.SourceCallback.init(w, ready);
@@ -385,7 +388,9 @@ pub const Window = struct {
         if (w.frames.request(wait_ms)) w.events.arm(w.timer.?, wait_ms);
     }
 
-    pub fn presented(_: *Window, _: bool) void {}
+    pub fn presented(w: *Window, drawn: bool) void {
+        w.frames.presented(drawn);
+    }
 
     pub fn setPresentation(_: *Window, _: api.Presentation) void {}
 
@@ -636,9 +641,10 @@ pub const Window = struct {
     }
 
     fn refresh(w: *Window, timed: bool) void {
-        if (!w.frames.refresh(timed)) return w.ticking.store(false, .release);
+        const now = w.events.now();
+        const step = w.frames.refresh(timed, w.link != null and !w.background, now, w.period_ns);
+        if (step == .idle) return w.ticking.store(false, .release);
         w.draw_now = false;
-        w.frames.start(w.link != null and !w.background);
         if (w.background) return;
         if (!w.shown) {
             w.shown = true;
@@ -647,7 +653,7 @@ pub const Window = struct {
         }
         if (w.frames.pending) w.events.arm(w.timer.?, w.frames.wait(w.bound_ms));
         if (w.link != null and !w.ticking.swap(true, .acq_rel)) resumeLink(w.link);
-        w.emit(.{ .frame = w.events.now() });
+        if (step == .draw) w.emit(.{ .frame = now });
     }
 
     fn tap(w: *Window, usage: u32) void {

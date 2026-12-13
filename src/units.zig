@@ -35,6 +35,10 @@ pub const FrameGate = struct {
     wanted: bool = false,
     pending: bool = false,
     silent: u8 = 0,
+    begun_ns: ?u64 = null,
+    shown_ns: ?u64 = null,
+
+    pub const Step = enum { idle, wait, draw };
 
     pub fn request(g: *FrameGate, delay_ms: u64) bool {
         if (g.wanted and delay_ms > 0) return false;
@@ -42,16 +46,23 @@ pub const FrameGate = struct {
         return !g.pending;
     }
 
-    pub fn start(g: *FrameGate, paced: bool) void {
-        g.wanted = false;
-        g.pending = paced;
-    }
-
-    pub fn refresh(g: *FrameGate, timed: bool) bool {
-        if (!g.pending and !timed) return false;
+    pub fn refresh(g: *FrameGate, timed: bool, paced: bool, now_ns: u64, period_ns: u64) Step {
+        if (!g.pending and !timed) return .idle;
+        const free = !g.pending;
         g.silent = if (timed) g.silent +| @intFromBool(g.pending) else 0;
         g.pending = false;
-        return g.wanted;
+        if (!g.wanted) return .idle;
+        const early = if (g.shown_ns) |shown_ns| now_ns -| shown_ns < period_ns else false;
+        const soon = paced and early and (free or !timed);
+        g.pending = paced;
+        g.wanted = soon;
+        if (soon) return .wait;
+        g.begun_ns = if (free) now_ns else null;
+        return .draw;
+    }
+
+    pub fn presented(g: *FrameGate, drawn: bool) void {
+        if (drawn) g.shown_ns = g.begun_ns;
     }
 
     pub fn wait(g: FrameGate, bound_ms: u64) u64 {
@@ -379,7 +390,8 @@ test "FrameGate draws the first frame at once and at most one frame per display 
         const refresh_ns: u64 = std.time.ns_per_s / case[0];
         var g: FrameGate = .{};
         try std.testing.expect(g.request(0));
-        g.start(true);
+        try std.testing.expect(g.refresh(true, true, 0, refresh_ns) == .draw);
+        g.presented(true);
         var frames: u32 = 1;
         var period: u64 = 0;
         var refresh_at = refresh_ns;
@@ -387,24 +399,25 @@ test "FrameGate draws the first frame at once and at most one frame per display 
         while (ns < 250 * ms) : (ns += ms / 4) {
             const display = ns >= refresh_at;
             if (display) refresh_at += refresh_ns;
-            if ((display and g.refresh(false)) or g.request(0)) {
+            const step = if (display) g.refresh(false, true, ns, refresh_ns) else .idle;
+            const asked = step != .draw and g.request(0);
+            if (step == .draw or (asked and g.refresh(true, true, ns, refresh_ns) == .draw)) {
                 try std.testing.expect(ns / refresh_ns > period);
                 period = ns / refresh_ns;
-                g.start(true);
+                g.presented(true);
                 frames += 1;
             }
         }
         try std.testing.expect(frames >= case[1] and frames <= case[2]);
         try std.testing.expect(!g.request(0));
-        try std.testing.expect(g.refresh(false));
-        g.start(true);
-        try std.testing.expect(!g.refresh(false));
+        try std.testing.expect(g.refresh(false, true, ns, refresh_ns) == .draw);
+        try std.testing.expect(g.refresh(false, true, ns, refresh_ns) == .idle);
         try std.testing.expect(g.request(5));
         try std.testing.expect(!g.request(5));
-        g.start(true);
+        try std.testing.expect(g.refresh(true, true, ns, refresh_ns) == .draw);
         g.pending = false;
         try std.testing.expect(g.request(0));
-        g.start(false);
+        try std.testing.expect(g.refresh(true, false, ns, refresh_ns) == .draw);
         try std.testing.expect(g.request(0));
     }
 }
@@ -427,8 +440,8 @@ test "FrameGate keeps frames coming at the bound when the display refresh is sil
             if (display) refresh_at += refresh_ns;
             const timed = due != null and ns >= due.?;
             if (timed) due = null;
-            if ((display or timed) and g.refresh(timed)) {
-                g.start(true);
+            if ((display or timed) and g.refresh(timed, true, ns, refresh_ns) == .draw) {
+                g.presented(true);
                 due = ns + bound_ns;
                 frames += 1;
             }
@@ -446,20 +459,55 @@ test "FrameGate holds asked frames to the display period after two silent time-o
     const ms = std.time.ns_per_ms;
     for ([_][3]u32{ .{ 60, 55, 60 }, .{ 120, 115, 125 } }) |case| {
         const bound_ms = FrameGate.bound(case[0]);
+        const period_ns: u64 = std.time.ns_per_s / case[0];
         var g: FrameGate = .{};
         try std.testing.expect(g.request(0));
         var frames: u32 = 0;
         var ns: u64 = 0;
         while (ns < 1000 * ms) : (ns += g.wait(bound_ms) * ms) {
-            try std.testing.expect(g.refresh(true));
-            g.start(true);
+            try std.testing.expect(g.refresh(true, true, ns, period_ns) == .draw);
+            g.presented(true);
             frames += 1;
             try std.testing.expect(!g.request(0));
         }
         try std.testing.expect(frames >= case[1] and frames <= case[2]);
-        try std.testing.expect(g.refresh(false));
+        try std.testing.expect(g.refresh(false, true, ns, period_ns) == .draw);
         try std.testing.expectEqual(bound_ms, g.wait(bound_ms));
     }
+}
+
+test "FrameGate keeps one display period after a frame for input at 120 Hz" {
+    const ms = std.time.ns_per_ms;
+    const p: u64 = std.time.ns_per_s / 120;
+    var g: FrameGate = .{};
+    const input_ns = 40 * p - ms / 2;
+    try std.testing.expect(g.request(0));
+    try std.testing.expect(g.refresh(true, true, input_ns, p) == .draw);
+    g.presented(true);
+    try std.testing.expect(g.refresh(false, true, 40 * p, p) == .idle);
+    try std.testing.expect(g.request(0));
+    try std.testing.expect(g.refresh(true, true, input_ns + ms, p) == .wait);
+    try std.testing.expect(!g.request(0));
+    try std.testing.expect(g.refresh(false, true, 41 * p, p) == .draw);
+    g.presented(true);
+    var beat: u64 = 42;
+    while (beat < 60) : (beat += 1) {
+        try std.testing.expect(!g.request(0));
+        const jitter_ns = (beat % 2) * 600 * std.time.ns_per_us;
+        try std.testing.expect(g.refresh(false, true, beat * p + jitter_ns, p) == .draw);
+        g.presented(true);
+    }
+    try std.testing.expect(g.refresh(false, true, 60 * p, p) == .idle);
+    try std.testing.expect(g.request(0));
+    try std.testing.expect(g.refresh(true, true, 60 * p + 3 * ms, p) == .draw);
+    g.presented(true);
+    try std.testing.expect(!g.request(0));
+    try std.testing.expect(g.refresh(false, true, 61 * p, p) == .wait);
+    try std.testing.expect(!g.request(0));
+    try std.testing.expect(g.refresh(false, true, 62 * p, p) == .draw);
+    g.presented(true);
+    try std.testing.expect(!g.request(0));
+    try std.testing.expect(g.refresh(false, true, 63 * p, p) == .draw);
 }
 
 test "an arena on pages grows in place and keeps its touched pages after a reset" {
