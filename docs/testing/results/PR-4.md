@@ -10,7 +10,10 @@ PR 4：bintis/zui-kit，分支 lane/fl-lyrics，head 6122a38，相对 origin/mai
 - main 对照：base2-merged-1213-2135（Ryn origin/main f4a89379，zui-kit origin/main 6271237）；mem2-merged-1213-2350 与 gld2-merged-1213-2335（提交号：未给出）。
 - 分支轮次：lyr2-merged-1214-0004（Ryn lane/fl-lyrics bab76c0e 与 origin/main 055c745c 合并，zui-kit 6122a38，5 分片，真实 Pi 库，366 s）。
 - 限制：lyr2 同时包含本 kit 改动与 Ryn 改动 de05013c、d9ab5933、bab76c0e、b177ab53。本 kit 改动单独未测。
-- 定时账本轮 lyr3（Ryn lane/fl-lyrics 含本 kit 改动）：pending。
+- 定时账本轮 lyr3：目录 lyr3-merged-1214-0055（分片 lyr3.1 至 lyr3.5-1214-0048，5 分片）。树：Ryn origin/main 055c745c 与 lane/fl-lyrics bab76c0e 由分支轮脚本合并，zui-kit 6122a38。账本行为 ledger.tsv 最后一行。
+- lyr3 结果：v8_idle_lyrics PASS（2 checks passed，tail: now_playing/bottom 3 行 active_off=0px ink=11%；albums/side 12 行 active_off=0px ink=7%）。
+- lyr3 脚本输出：zig build check rc=0；MERGED lyr3 rc=1 wall=414s fails=11；ROUND lyr3 secs=907 limit=600。907 s 含一次冷缓存构建，且机器上同时运行第二次构建。以上数字按原样记录。本 PR 不改变测试程序。
+- lyr3 FAIL 项（11）：f_open_budget、g_scroll_budget、b_controls_crawl、v9_gold_lines、m_resource_budget、rest_layout、scroll_thumb_place、g_scroll_storm、g_grid_min_4k、g_drag_storm、SUMMARY。
 
 ## 比较
 
