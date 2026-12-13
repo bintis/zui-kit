@@ -76,6 +76,7 @@ test {
     _ = @import("window/android_input.zig");
     _ = @import("window/android_ime.zig");
     _ = @import("text/fonts_xml.zig");
+    _ = @import("text/android_fonts.zig");
     _ = dialog;
     _ = tray;
     _ = paint;

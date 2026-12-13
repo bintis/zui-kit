@@ -4,6 +4,7 @@ const std = @import("std");
 const c = @import("text_c");
 const loop = @import("loop");
 const outlines = @import("outline.zig");
+const android = @import("android_fonts.zig");
 const units = @import("../units.zig");
 
 const Allocator = std.mem.Allocator;
@@ -51,6 +52,7 @@ pub const Ring = struct {
     served_ns: std.atomic.Value(u64) = .init(0),
     since: u32 = 0,
     files: [16]File = @splat(.{}),
+    system: std.atomic.Value(?*android.System) = .init(null),
 
     pub fn post(r: *Ring, gpa: Allocator, font: *c.hb_font_t, id: u32, size: u32) ?u16 {
         const at = r.head % capacity;
@@ -194,6 +196,10 @@ pub const Ring = struct {
 
     pub fn close(r: *Ring, gpa: Allocator) void {
         r.rest(gpa);
+        while (r.bench.cmpxchgWeak(idle, closing, .acquire, .monotonic) != null)
+            std.atomic.spinLoopHint();
+        r.system.store(null, .release);
+        r.bench.store(idle, .release);
         for (&r.states) |*state| while (state.load(.acquire) == dropped) std.atomic.spinLoopHint();
         for (&r.files) |*file| {
             const blob = r.mapped(gpa, file.path orelse continue) orelse continue;
@@ -210,7 +216,8 @@ pub const Ring = struct {
         var cleared = false;
         while (true) {
             const at = r.next() orelse {
-                if (cleared) return r.mapNext();
+                const system = r.system.load(.acquire);
+                if (cleared) return r.mapNext() or (system != null and system.?.holdNext());
                 _ = r.awake.swap(false, .acq_rel);
                 cleared = true;
                 continue;
