@@ -28,6 +28,7 @@ const return_usage = 40;
 const backspace_usage = 42;
 
 const Flag = *const fn () callconv(.c) u8;
+const Clock = *const fn () callconv(.c) f64;
 const Work = *const fn (?*anyopaque) callconv(.c) void;
 const Note = struct { event: api.Event, text: Id = null };
 const note_limit = 256;
@@ -36,7 +37,6 @@ extern "c" var _dispatch_main_q: u8;
 extern "c" fn dispatch_sync_f(queue: *anyopaque, context: ?*anyopaque, work: Work) void;
 extern "c" fn dispatch_async_f(queue: *anyopaque, context: ?*anyopaque, work: Work) void;
 extern "c" fn pthread_main_np() c_int;
-extern "c" fn CACurrentMediaTime() f64;
 
 const Shared = struct {
     rt: *const objc.Runtime,
@@ -44,6 +44,7 @@ const Shared = struct {
     position_offset: usize,
     range_offset: usize,
     reduce_motion: ?Flag,
+    media_time: Clock,
     modes: Id,
     window: ?*Window = null,
     scene: Id = null,
@@ -140,6 +141,7 @@ fn load() error{Unavailable}!*Shared {
     _ = rt.class_addMethod(meta, layer_sel, @ptrCast(&layerClass), "#@:");
     var library = std.DynLib.open(uikit) catch return error.Unavailable;
     var core = std.DynLib.open(objc.foundation) catch return error.Unavailable;
+    var quartz = std.DynLib.open(objc.quartz_core) catch return error.Unavailable;
     const modes = core.lookup(*const Id, "kCFRunLoopCommonModes") orelse return error.Unavailable;
     shared = .{
         .rt = rt,
@@ -147,6 +149,7 @@ fn load() error{Unavailable}!*Shared {
         .position_offset = position_offset,
         .range_offset = range_offset,
         .reduce_motion = library.lookup(Flag, "UIAccessibilityIsReduceMotionEnabled"),
+        .media_time = quartz.lookup(Clock, "CACurrentMediaTime") orelse return error.Unavailable,
         .modes = modes.*,
     };
     return &shared.?;
@@ -700,7 +703,7 @@ fn layout(self: Id, _: Sel) callconv(.c) void {
 fn refreshed(self: Id, _: Sel, link: Id) callconv(.c) void {
     const w = owner(self) orelse return send(void, link, "setPaused:", .{@as(u8, 1)});
     if (!w.ticking.load(.acquire)) return send(void, link, "setPaused:", .{@as(u8, 1)});
-    const age: f64 = @max(CACurrentMediaTime() - send(f64, link, "timestamp", .{}), 0);
+    const age: f64 = @max(w.shared.media_time() - send(f64, link, "timestamp", .{}), 0);
     w.vsync.store(loop.monotonicNs() -| @as(u64, @intFromFloat(age * std.time.ns_per_s)), .release);
     if (w.wake) |waker| waker.wake();
 }

@@ -34,13 +34,14 @@ const Super = extern struct { receiver: Id, class: Id };
 
 const graphics = "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics";
 pub const foundation = "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation";
+pub const quartz_core = "/System/Library/Frameworks/QuartzCore.framework/QuartzCore";
 
 const interface = if (builtin.os.tag == .ios) "UIKit" else "AppKit";
 
 const libraries = [_][:0]const u8{
     "/usr/lib/libobjc.A.dylib",
     "/System/Library/Frameworks/" ++ interface ++ ".framework/" ++ interface,
-    "/System/Library/Frameworks/QuartzCore.framework/QuartzCore",
+    quartz_core,
 };
 
 var runtime: ?Runtime = null;
