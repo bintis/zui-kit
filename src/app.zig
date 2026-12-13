@@ -802,6 +802,7 @@ pub const Driver = struct {
             const now = units.clock(.MONOTONIC);
             const input_ns = d.interact.input_ns;
             const head = [_]u64{ cpu, gpu, ns, now, counts[0], counts[1], input_ns };
+            const vsync = if (@hasField(window.Window, "frames")) d.window.frames.vsync_ns else 0;
             if (d.decoder) |q| {
                 const served = q.glyphs.counts();
                 units.work.served = served[0];
@@ -809,7 +810,7 @@ pub const Driver = struct {
             }
             var buffer: [1024]u8 = undefined;
             const w = &std.debug.lockStderr(&buffer).file_writer.interface;
-            d.endTrace(w, writeFrame(w, head, &units.meter.spent, units.takeWork()));
+            d.endTrace(w, writeFrame(w, head, &units.meter.spent, units.takeWork(), vsync));
             units.meter.spent = .initFill(0);
             std.debug.print("wall\t{any}\n", .{units.meter.wall.values});
             units.meter.wall = .initFill(0);
@@ -1011,6 +1012,7 @@ fn writeFrame(
     head: [7]u64,
     spent: *const units.Meter.Spent,
     work: units.Work,
+    vsync_ns: ?u64,
 ) !void {
     try w.writeAll("frame");
     for (head) |value| try w.print("\t{d}", .{value});
@@ -1018,7 +1020,7 @@ fn writeFrame(
         try w.print("\t{t}_us={d}", .{ phase, spent.get(phase) / std.time.ns_per_us });
     }
     try units.writeFields(w, work);
-    try w.writeByte('\n');
+    try w.print("\tvsync_ns={d}\n", .{vsync_ns orelse 0});
 }
 
 const Owners = struct {
@@ -1056,19 +1058,19 @@ test "a frame trace line keeps its seven leading fields, then names each phase i
     var buffer: [1024]u8 = undefined;
     var w: std.Io.Writer = .fixed(&buffer);
     const work: units.Work = .{ .shapes = 106, .new_glyphs = 200, .face_opens = 2, .minflt = 1810 };
-    try writeFrame(&w, .{ 734_000, 49_000, 11, 12, 1004, 2, 10 }, &spent, work);
+    try writeFrame(&w, .{ 734_000, 49_000, 11, 12, 1004, 2, 10 }, &spent, work, 733_000);
     try std.testing.expectEqualStrings("frame\t734000\t49000\t11\t12\t1004\t2\t10" ++
         "\tevent_us=1\tcompose_us=2\tlayout_us=3\tshape_us=4\tglyph_us=5" ++
         "\tpaint_us=6\tpicture_us=7\tsubmit_us=8\ttrace_us=9" ++
         "\tshapes=106\tnew_glyphs=200\tface_opens=2\tnew_chains=0\tserved=0\tserved_ns=0" ++
         "\ttaken=0\town=0\town_ns=0\tmiss_new=0\tmiss_limit=0\tchain_key=0" ++
-        "\tminflt=1810\n", w.buffered());
+        "\tminflt=1810\tvsync_ns=733000\n", w.buffered());
     const most = std.math.maxInt(u64);
     spent = .initFill(most);
     w = .fixed(&buffer);
     var full: units.Work = .{};
     inline for (@typeInfo(units.Work).@"struct".field_names) |name| @field(full, name) = most;
-    try writeFrame(&w, @splat(most), &spent, full);
+    try writeFrame(&w, @splat(most), &spent, full, most);
     try std.testing.expect(std.mem.endsWith(u8, w.buffered(), "\n"));
 }
 
