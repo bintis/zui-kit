@@ -196,6 +196,7 @@ pub const Ring = struct {
 
     pub fn close(r: *Ring, gpa: Allocator) void {
         r.rest(gpa);
+        while (r.spare.load(.seq_cst)) : (std.atomic.spinLoopHint()) r.tidy(gpa);
         while (r.bench.cmpxchgWeak(idle, closing, .acquire, .monotonic) != null)
             std.atomic.spinLoopHint();
         r.system.store(null, .release);
@@ -445,15 +446,21 @@ test "a close at shutdown cancels the jobs, waits for the running job and frees 
     defer gpa.destroy(r);
     r.* = .{};
     for (ids) |id| _ = r.post(gpa, font, id, size26);
-    const helper = try std.Thread.spawn(.{}, serveAll, .{r});
-    const started = for (0..1_000_000) |_| {
-        if (r.bench.load(.acquire) == serving) break true;
-        std.atomic.spinLoopHint();
-    } else false;
-    r.close(gpa);
+    r.bench.store(serving, .seq_cst);
+    r.states[0].store(running, .release);
+    r.states[1].store(running, .release);
+    r.run(gpa, 1);
+    try testing.expect(r.library != null and r.outline.points.capacity != 0);
+    const closer = try std.Thread.spawn(.{}, Ring.close, .{ r, gpa });
+    while (!r.spare.load(.seq_cst)) std.atomic.spinLoopHint();
+    const held = r.states[0].load(.acquire);
+    r.states[0].store(free, .release);
+    r.bench.store(closing, .seq_cst);
+    r.tidy(gpa);
+    r.bench.store(idle, .seq_cst);
+    closer.join();
+    try testing.expectEqual(dropped, held);
     for (&r.states) |*state| try testing.expectEqual(free, state.load(.acquire));
-    helper.join();
-    try testing.expect(started);
     try testing.expect(r.library == null);
     try testing.expectEqual(@as(usize, 0), r.outline.points.capacity);
 }
