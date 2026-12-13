@@ -5,7 +5,7 @@
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
-    zui.url = "path:../zui";
+    zui = { url = "git+file:///home/bintis/Code/zui?ref=refs/tags/v0.1.4"; flake = false; };
   };
 
   outputs = { self, nixpkgs, zui }:
