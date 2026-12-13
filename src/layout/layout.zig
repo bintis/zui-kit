@@ -941,7 +941,7 @@ pub const Ctx = struct {
         };
         var span: ?[2]f32 = null;
         const size = if (a == 0) cw else ch;
-        if (s.scroll_follow) |f| {
+        if (s.scroll_follow) |f| if (size > 0) {
             const at = c.locateIn(i, fl, f.target);
             span = if (at) |fr| (if (a == 0) .{ fr.x, fr.w } else .{ fr.y, fr.h }) else kept;
             if (at != null) span.?[0] += space[0][a];
@@ -955,7 +955,7 @@ pub const Ctx = struct {
                 if (h != 0) e.follow = h;
                 goal = sp[0] - (size - sp[1]) * f.@"align";
             };
-        }
+        };
         e.view = .{ cw, ch };
         current(e, now);
         for (0..2) |ax| e.scroll[ax] = std.math.clamp(e.scroll[ax], 0, limit[ax]);
