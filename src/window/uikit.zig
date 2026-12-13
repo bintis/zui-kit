@@ -34,6 +34,7 @@ const note_limit = 256;
 
 extern "c" var _dispatch_main_q: u8;
 extern "c" fn dispatch_sync_f(queue: *anyopaque, context: ?*anyopaque, work: Work) void;
+extern "c" fn dispatch_async_f(queue: *anyopaque, context: ?*anyopaque, work: Work) void;
 extern "c" fn pthread_main_np() c_int;
 
 const Shared = struct {
@@ -54,6 +55,7 @@ var start: ?Start = null;
 
 const view_methods = .{
     .{ "layoutSubviews", &layout, "v@:" },
+    .{ "zuiRefresh:", &refreshed, "v@:@" },
     .{ "safeAreaInsetsDidChange", &insetsChanged, "v@:" },
     .{ "traitCollectionDidChange:", &traitsChanged, "v@:@" },
     .{ "touchesBegan:withEvent:", &touchesBegan, "v@:@@" },
@@ -238,8 +240,10 @@ pub const Window = struct {
     view: Id,
     layer: Id,
     timer: ?loop.Timer = null,
-    frame_wanted: bool = false,
-    draw_now: bool = false,
+    frames: units.FrameGate = .{},
+    link: Id = null,
+    ticking: bool = false,
+    vsync: std.atomic.Value(bool) = .init(false),
     shown: bool = false,
     background: bool = false,
     pressing: bool = false,
@@ -302,6 +306,13 @@ pub const Window = struct {
         w.wake = loop.Waker.create(gpa) catch return failed("waker");
         const cb = loop.SourceCallback.init(w, ready);
         events.watch(&w.watcher, w.wake.?.fd, .read, cb) catch return failed("watch");
+        const tick = s.rt.sel_registerName("zuiRefresh:");
+        const link_class = classOf("CADisplayLink");
+        w.link = send(Id, link_class, "displayLinkWithTarget:selector:", .{ view, tick });
+        send(void, w.link, "setPaused:", .{@as(u8, 1)});
+        const run_loop = send(Id, classOf("NSRunLoop"), "mainRunLoop", .{});
+        const modes = string("kCFRunLoopCommonModes");
+        send(void, w.link, "addToRunLoop:forMode:", .{ run_loop, modes });
         send(void, view, "setMultipleTouchEnabled:", .{@as(u8, 1)});
         send(void, w.layer, "setOpaque:", .{@as(u8, 0)});
         send(void, controller, "setView:", .{view});
@@ -321,6 +332,7 @@ pub const Window = struct {
         while (w.notes.pop()) |note| drop(note);
         if (w.marked != null) send(void, w.marked, "release", .{});
         if (w.clip != null) send(void, w.clip, "release", .{});
+        if (w.link != null) send(void, w.link, "invalidate", .{});
         objc.slot(Window, w.view, w.shared.view_offset).* = null;
         if (w.shared.window) |active| {
             if (active == w) w.shared.window = null;
@@ -358,12 +370,12 @@ pub const Window = struct {
 
     pub fn requestFrame(w: *Window, delay_ms: u64) void {
         if (w.background) return;
-        if (w.frame_wanted and delay_ms > 0 and !w.draw_now) return;
-        w.frame_wanted = true;
-        w.events.arm(w.timer.?, if (w.draw_now) 0 else delay_ms);
+        if (w.frames.request(delay_ms)) w.events.arm(w.timer.?, delay_ms);
     }
 
-    pub fn presented(_: *Window, _: bool) void {}
+    pub fn presented(w: *Window, committed: bool) void {
+        if (!committed) w.frames.pending = false;
+    }
 
     pub fn setPresentation(_: *Window, _: api.Presentation) void {}
 
@@ -523,6 +535,7 @@ pub const Window = struct {
             w.deliver(note.event);
             drop(note);
         }
+        if (w.live and w.vsync.swap(false, .acquire)) w.refresh();
         w.inside = false;
         if (!w.live) w.close();
     }
@@ -544,7 +557,10 @@ pub const Window = struct {
                 w.current_appearance = next;
             },
             .lifecycle => |phase| switch (phase) {
-                .background => w.background = true,
+                .background => {
+                    w.background = true;
+                    w.frames = .{};
+                },
                 .foreground => {
                     if (!w.background) return;
                     w.background = false;
@@ -606,15 +622,25 @@ pub const Window = struct {
     }
 
     fn frameReady(w: *Window) void {
-        w.frame_wanted = false;
-        w.draw_now = false;
+        w.frames.start(w.link != null and !w.background);
         if (w.background) return;
         if (!w.shown) {
             w.shown = true;
             w.emit(.{ .resize = w.readSize() });
             w.emit(.{ .insets = w.safeInsets() });
         }
+        if (w.link != null and !w.ticking) {
+            w.ticking = true;
+            pauseLink(w.link, 0);
+        }
         w.emit(.{ .frame = w.events.now() });
+    }
+
+    fn refresh(w: *Window) void {
+        if (w.frames.refresh()) return w.frameReady();
+        if (!w.ticking) return;
+        w.ticking = false;
+        pauseLink(w.link, 1);
     }
 
     fn tap(w: *Window, usage: u32) void {
@@ -654,6 +680,22 @@ fn layout(self: Id, _: Sel) callconv(.c) void {
     objc.sendSuper(void, self, "UIView", "layoutSubviews", .{});
     const w = owner(self) orelse return;
     w.emit(.{ .resize = w.readSize() });
+}
+
+fn refreshed(self: Id, _: Sel, link: Id) callconv(.c) void {
+    const w = owner(self) orelse return send(void, link, "setPaused:", .{@as(u8, 1)});
+    w.vsync.store(true, .release);
+    if (w.wake) |waker| waker.wake();
+}
+
+fn pauseLink(link: Id, comptime paused: u8) void {
+    const Pause = struct {
+        fn run(held: ?*anyopaque) callconv(.c) void {
+            send(void, held, "setPaused:", .{paused});
+            send(void, held, "release", .{});
+        }
+    };
+    dispatch_async_f(&_dispatch_main_q, send(Id, link, "retain", .{}), Pause.run);
 }
 
 fn insetsChanged(self: Id, _: Sel) callconv(.c) void {

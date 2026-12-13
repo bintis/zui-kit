@@ -31,6 +31,27 @@ pub const FramePacer = struct {
         return null;
     }
 };
+pub const FrameGate = struct {
+    wanted: bool = false,
+    pending: bool = false,
+
+    pub fn request(g: *FrameGate, delay_ms: u64) bool {
+        if (g.wanted and delay_ms > 0) return false;
+        g.wanted = true;
+        return !g.pending;
+    }
+
+    pub fn start(g: *FrameGate, paced: bool) void {
+        g.wanted = false;
+        g.pending = paced;
+    }
+
+    pub fn refresh(g: *FrameGate) bool {
+        if (!g.pending) return false;
+        g.pending = false;
+        return g.wanted;
+    }
+};
 const k32 = struct {
     extern "kernel32" fn GetCurrentThread() callconv(.winapi) ?*anyopaque;
     extern "kernel32" fn GetThreadTimes(?*anyopaque, *u64, *u64, *u64, *u64) callconv(.winapi) i32;
@@ -302,4 +323,39 @@ test "FramePacer paces frames, locks phase on late ticks, and yields to urgent i
     try std.testing.expectEqual(@as(?u64, p.gap_ns - period), p.due(tick + period, 0));
     try std.testing.expectEqual(tick, p.at_ns);
     try std.testing.expectEqual(@as(?u64, null), p.due(tick + 2 * period, 0));
+}
+
+test "FrameGate draws the first frame at once and at most one frame per display refresh" {
+    const ms = std.time.ns_per_ms;
+    const refresh_ns: u64 = std.time.ns_per_s / 60;
+    var g: FrameGate = .{};
+    try std.testing.expect(g.request(0));
+    g.start(true);
+    var frames: u32 = 1;
+    var refresh_at = refresh_ns;
+    var ns: u64 = 0;
+    while (ns < 250 * ms) : (ns += ms / 4) {
+        if (ns >= refresh_at) {
+            refresh_at += refresh_ns;
+            if (g.refresh()) {
+                g.start(true);
+                frames += 1;
+            }
+        }
+        if (g.request(0)) {
+            g.start(true);
+            frames += 1;
+        }
+    }
+    try std.testing.expect(frames >= 15 and frames <= 17);
+    try std.testing.expect(g.refresh());
+    g.start(true);
+    try std.testing.expect(!g.refresh());
+    try std.testing.expect(g.request(5));
+    try std.testing.expect(!g.request(5));
+    g.start(true);
+    g.pending = false;
+    try std.testing.expect(g.request(0));
+    g.start(false);
+    try std.testing.expect(g.request(0));
 }

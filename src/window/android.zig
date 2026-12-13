@@ -7,6 +7,7 @@ const api = @import("window.zig");
 const input = @import("android_input.zig");
 const ime = @import("android_ime.zig");
 const handover = @import("handover.zig");
+const units = @import("../units.zig");
 
 const linux = std.os.linux;
 
@@ -14,6 +15,8 @@ pub const NativeWindow = opaque {};
 const InputQueue = opaque {};
 const InputEvent = opaque {};
 const Looper = opaque {};
+const Choreographer = opaque {};
+const Refresh = *const fn (i64, ?*anyopaque) callconv(.c) void;
 const Configuration = opaque {};
 const SensorManager = opaque {};
 const Sensor = opaque {};
@@ -81,6 +84,12 @@ extern fn ANativeWindow_release(window: *NativeWindow) void;
 extern fn ANativeActivity_finish(activity: *Activity) void;
 extern fn __android_log_write(priority: c_int, tag: [*:0]const u8, message: [*:0]const u8) c_int;
 extern fn ALooper_forThread() ?*Looper;
+extern fn AChoreographer_getInstance() ?*Choreographer;
+extern fn AChoreographer_postFrameCallback64(
+    choreographer: *Choreographer,
+    callback: Refresh,
+    data: ?*anyopaque,
+) void;
 extern fn AInputQueue_attachLooper(
     queue: *InputQueue,
     looper: ?*Looper,
@@ -177,6 +186,7 @@ const State = struct {
     resumed: bool = false,
     focused: bool = false,
     ack: bool = false,
+    refreshed: bool = false,
     ime: i32 = -1,
 };
 
@@ -186,6 +196,7 @@ const Shared = struct {
     state: State = .{},
     wake: ?*loop.Waker = null,
     ack: ?*loop.Waker = null,
+    choreographer: ?*Choreographer = null,
     owned: bool = false,
     running: bool = false,
     notes: handover.Ring(Note, note_limit) = .{},
@@ -272,7 +283,8 @@ pub const Window = struct {
     phase: api.Lifecycle = .background,
     placement: input.Placement = .{},
     hidden: bool = false,
-    frame_wanted: bool = false,
+    frames: units.FrameGate = .{},
+    choreographer: ?*Choreographer = null,
     draw_now: bool = false,
     text_input: ?api.TextInput = null,
     cursor_shape: api.CursorShape = .default,
@@ -295,6 +307,7 @@ pub const Window = struct {
         _ = options;
         const s = hold();
         const known = s.wake;
+        const choreographer = s.choreographer;
         const free = s.activity != null and known != null and !s.owned;
         if (free) s.owned = true;
         unhold(s);
@@ -307,7 +320,13 @@ pub const Window = struct {
         const win = try gpa.create(Window);
         errdefer gpa.destroy(win);
         const waker = known.?;
-        win.* = .{ .gpa = gpa, .events = events, .sink = sink, .wake = waker };
+        win.* = .{
+            .gpa = gpa,
+            .events = events,
+            .sink = sink,
+            .wake = waker,
+            .choreographer = choreographer,
+        };
         win.timer = events.addTimer(.init(win, frameReady)) catch return error.Unavailable;
         errdefer events.removeTimer(win.timer.?);
         const cb = loop.SourceCallback.init(win, ready);
@@ -345,7 +364,7 @@ pub const Window = struct {
 
     pub fn hide(win: *Window) void {
         win.hidden = true;
-        win.frame_wanted = false;
+        win.frames = .{};
         win.draw_now = false;
     }
 
@@ -374,12 +393,13 @@ pub const Window = struct {
 
     pub fn requestFrame(win: *Window, delay_ms: u64) void {
         if (win.hidden or win.native == null) return;
-        if (win.frame_wanted and delay_ms > 0 and !win.draw_now) return;
-        win.frame_wanted = true;
-        win.events.arm(win.timer.?, if (win.draw_now) 0 else delay_ms);
+        const wait_ms = if (win.draw_now) 0 else delay_ms;
+        if (win.frames.request(wait_ms)) win.events.arm(win.timer.?, wait_ms);
     }
 
-    pub fn presented(_: *Window, _: bool) void {}
+    pub fn presented(win: *Window, committed: bool) void {
+        if (!committed) win.frames.pending = false;
+    }
 
     pub fn blurBehind(_: *Window, _: bool) bool {
         return false;
@@ -494,10 +514,20 @@ pub const Window = struct {
     }
 
     fn frameReady(win: *Window) void {
-        win.frame_wanted = false;
         win.draw_now = false;
-        if (win.hidden or win.native == null) return;
+        const shown = !win.hidden and win.native != null;
+        win.frames.start(shown and win.choreographer != null);
+        if (!shown) return;
+        if (win.choreographer) |known| AChoreographer_postFrameCallback64(known, &onRefresh, null);
         win.emit(.{ .frame = win.events.now() });
+    }
+
+    fn refresh(win: *Window) void {
+        const s = hold();
+        const due = s.state.refreshed;
+        s.state.refreshed = false;
+        unhold(s);
+        if (due and win.frames.refresh()) win.frameReady();
     }
 
     fn ready(win: *Window, readiness: loop.Readiness) void {
@@ -508,6 +538,7 @@ pub const Window = struct {
             const note = pop() orelse break;
             win.deliver(note);
         }
+        if (win.live) win.refresh();
         if (win.live) win.flush();
         win.inside = false;
         if (!win.live) win.close();
@@ -563,6 +594,7 @@ pub const Window = struct {
         const renewed = now.serial != win.serial and now.window != null;
         if (now.serial != win.serial) {
             win.serial = now.serial;
+            win.frames = .{};
             if (win.native) |old| {
                 win.native = null;
                 win.enter(.background);
@@ -702,6 +734,10 @@ fn readConfig(activity: *Activity) void {
     const waker = s.wake;
     unhold(s);
     signal(waker);
+}
+
+fn onRefresh(_: i64, _: ?*anyopaque) callconv(.c) void {
+    change("refreshed", true);
 }
 
 fn onResume(_: *Activity) callconv(.c) void {
@@ -1215,10 +1251,12 @@ fn onCreate(activity: *Activity, _: ?*anyopaque, _: usize) callconv(.c) void {
         const queue = ASensorManager_createEventQueue(sensors, looper, 2, &onHinge, null);
         hinge = .{ .queue = queue orelse break :watch, .sensor = sensor };
     }
+    const choreographer = AChoreographer_getInstance();
     const s = hold();
     s.activity = activity;
     if (s.wake == null) s.wake = loop.Waker.create(std.heap.c_allocator) catch null;
     if (s.ack == null) s.ack = loop.Waker.create(std.heap.c_allocator) catch null;
+    s.choreographer = choreographer;
     const spawn = !s.running and s.wake != null and s.ack != null;
     if (spawn) s.running = true;
     unhold(s);
