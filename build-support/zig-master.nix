@@ -1,5 +1,5 @@
 # Copyright (c) 2026 Bintis@Xiryn
-# SPDX-License-Identifier: CC-BY-NC-ND-4.0
+# SPDX-License-Identifier: MIT
 { pkgs, src }:
 (pkgs.zig_0_17.override { llvmPackages = pkgs.llvmPackages_23; }).overrideAttrs (o: {
   pname = "zig";
