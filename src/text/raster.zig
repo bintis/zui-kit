@@ -127,7 +127,7 @@ pub const Ring = struct {
             if (std.mem.eql(u8, held, path)) return;
         }
         const file = open orelse return;
-        file.path = gpa.dupeZ(u8, path) catch return;
+        file.path = gpa.dupeSentinel(u8, path, 0) catch return;
         file.state.store(posted, .release);
     }
 
