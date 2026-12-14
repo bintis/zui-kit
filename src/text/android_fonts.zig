@@ -3,6 +3,7 @@
 const std = @import("std");
 const c = @import("text_c");
 const fonts = @import("fonts.zig");
+const loop = @import("loop");
 const xml = @import("fonts_xml.zig");
 
 const Allocator = std.mem.Allocator;
@@ -33,6 +34,8 @@ pub const System = struct {
     pool: []?Held = &.{},
     pooled: std.atomic.Value(u32) = .init(0),
     taken: std.atomic.Value(u32) = .init(0),
+    wanted: std.atomic.Value(u32) = .init(0),
+    data: ?loop.WakerRef = null,
     seen: std.AutoHashMapUnmanaged(struct { [8]u8, u32 }, ?u32) = .empty,
 
     pub fn init() error{Unavailable}!System {
@@ -117,7 +120,11 @@ pub const System = struct {
                 while (true) {
                     const at = s.pooled.load(.acquire);
                     if (at > family) break;
-                    if (!s.holdNext()) io.futexWaitUncancelable(u32, &s.pooled.raw, at);
+                    const asked = s.wanted.fetchMax(family + 1, .acq_rel) <= family;
+                    if (s.data) |data| {
+                        if (asked) data.wake();
+                    } else if (s.holdNext()) continue;
+                    io.futexWaitUncancelable(u32, &s.pooled.raw, at);
                 }
                 const held = s.pool[family] orelse continue;
                 if (covers(held.face, scalar)) break family;
@@ -128,7 +135,7 @@ pub const System = struct {
 
     pub fn holdNext(s: *System) bool {
         const at = s.pooled.load(.acquire);
-        if (at >= s.pool.len) return false;
+        if (at >= s.pool.len or at >= s.wanted.load(.acquire)) return false;
         if (s.taken.cmpxchgStrong(at, at + 1, .acquire, .monotonic) != null) return false;
         defer std.Io.Threaded.global_single_threaded.io().futexWake(u32, &s.pooled.raw, 1);
         defer s.pooled.store(at + 1, .release);
@@ -242,11 +249,23 @@ test "the data thread opens the fallback fonts and the render thread opens no fi
     defer r.close(gpa);
     r.system.store(&s, .release);
     while (r.serve(gpa, null, r)) {}
-    try std.testing.expectEqual(@as(u32, 2), s.pooled.load(.acquire));
-    font_dir = "/proc/self/no-fonts/";
+    try std.testing.expectEqual(@as(u32, 0), s.pooled.load(.acquire));
+    const waker = try loop.Waker.create(gpa);
+    defer waker.release();
+    s.data = loop.WakerRef.from(waker);
+    var stop: std.atomic.Value(bool) = .init(false);
+    const Data = struct {
+        fn run(ring: *@import("raster.zig").Ring, end: *std.atomic.Value(bool)) void {
+            while (!end.load(.acquire)) _ = ring.serve(std.testing.allocator, null, ring);
+        }
+    };
+    const data = try std.Thread.spawn(.{}, Data.run, .{ r, &stop });
+    defer data.join();
+    defer stop.store(true, .release);
     const held = s.covering(.{}, 'A') orelse return error.TestUnexpectedResult;
     try std.testing.expect(std.mem.endsWith(u8, held.path, name));
     try std.testing.expect(s.covering(.{}, 0x10fffd) == null);
+    try std.testing.expectEqual(@as(u32, 2), s.pooled.load(.acquire));
     try std.testing.expect(s.covering(.{}, 'A') != null);
     try std.testing.expectEqual(@as(u32, 2), s.seen.count());
 }

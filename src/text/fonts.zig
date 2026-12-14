@@ -549,8 +549,10 @@ pub const Fonts = struct {
         };
         const primary = if (found) |made| made.entries.items else &[_]Entry{};
         if (f.ring) |r| if (primary.len > 0) r.map(f.gpa, primary[0].path);
-        if (lookup == @import("android_fonts.zig"))
-            if (f.ring) |r| r.system.store(&f.system, .release);
+        if (lookup == @import("android_fonts.zig")) if (f.ring) |r| {
+            f.system.data = r.data;
+            r.system.store(&f.system, .release);
+        };
         return f.chains.items.len - 1;
     }
 
