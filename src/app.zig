@@ -862,6 +862,7 @@ pub const Driver = struct {
         if (d.decoder) |q| if (q.events != null and q.data != null) {
             d.text.atlas.jobs = q;
             d.text.fonts.ring = &q.glyphs;
+            q.glyphs.data = q.data;
         };
         d.layout = try layout_module.Layout.open(d.gpa, d.text);
         errdefer d.layout.close();

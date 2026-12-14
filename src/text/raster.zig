@@ -53,6 +53,7 @@ pub const Ring = struct {
     since: u32 = 0,
     files: [16]File = @splat(.{}),
     system: std.atomic.Value(?*android.System) = .init(null),
+    data: ?loop.WakerRef = null,
 
     pub fn post(r: *Ring, gpa: Allocator, font: *c.hb_font_t, id: u32, size: u32) ?u16 {
         const at = r.head % capacity;
