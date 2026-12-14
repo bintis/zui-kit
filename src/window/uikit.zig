@@ -32,6 +32,7 @@ const Clock = *const fn () callconv(.c) f64;
 const Work = *const fn (?*anyopaque) callconv(.c) void;
 const Note = struct { event: api.Event, text: Id = null };
 const note_limit = 256;
+const began: isize = 0;
 
 extern "c" var _dispatch_main_q: u8;
 extern "c" fn dispatch_sync_f(queue: *anyopaque, context: ?*anyopaque, work: Work) void;
@@ -737,7 +738,7 @@ fn traitsChanged(self: Id, _: Sel, previous: Id) callconv(.c) void {
 }
 
 fn touches(self: Id, set: Id, phase: api.TouchPhase) void {
-    const w = owner(self) orelse return;
+    const w = owner(self) orelse return log.warn("touch dropped: the view has no window", .{});
     w.in_ns.store(loop.monotonicNs(), .release);
     const all = send(Id, set, "allObjects", .{});
     const count = send(usize, all, "count", .{});
@@ -749,7 +750,10 @@ fn touches(self: Id, set: Id, phase: api.TouchPhase) void {
             .move => w.contacts.find(key),
             .up, .cancel => w.contacts.end(key),
         };
-        const id = found orelse continue;
+        const id = found orelse {
+            if (phase == .down) log.warn("touch dropped: no free contact slot", .{});
+            continue;
+        };
         const point = send(Point, touch, "locationInView:", .{self});
         w.emit(.{ .touch = .{
             .id = id,
@@ -760,7 +764,20 @@ fn touches(self: Id, set: Id, phase: api.TouchPhase) void {
     }
 }
 
-fn touchesBegan(self: Id, _: Sel, set: Id, _: Id) callconv(.c) void {
+fn sweep(w: *Window, now: Id) void {
+    var live: [32]usize = @splat(0);
+    for (live[0..@min(send(usize, now, "count", .{}), live.len)], 0..) |*key, index| {
+        const touch = send(Id, now, "objectAtIndex:", .{index}) orelse continue;
+        if (send(isize, touch, "phase", .{}) != began) key.* = @intFromPtr(touch);
+    }
+    while (w.contacts.sweep(&live)) |id| {
+        log.warn("touch {d} ended without an end event", .{id});
+        w.emit(.{ .touch = .{ .id = id, .phase = .cancel, .x = 0, .y = 0 } });
+    }
+}
+
+fn touchesBegan(self: Id, _: Sel, set: Id, event: Id) callconv(.c) void {
+    if (owner(self)) |w| sweep(w, send(Id, send(Id, event, "allTouches", .{}), "allObjects", .{}));
     touches(self, set, .down);
 }
 

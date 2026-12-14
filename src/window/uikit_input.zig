@@ -28,6 +28,15 @@ pub const Contacts = struct {
         return c.ids[slot];
     }
 
+    pub fn sweep(c: *Contacts, live: []const usize) ?u32 {
+        for (&c.keys, c.ids) |*key, id| {
+            if (key.* == 0 or std.mem.indexOfScalar(usize, live, key.*) != null) continue;
+            key.* = 0;
+            return id;
+        }
+        return null;
+    }
+
     pub fn end(c: *Contacts, key: usize) ?u32 {
         const slot = std.mem.indexOfScalar(usize, &c.keys, key) orelse return null;
         c.keys[slot] = 0;
@@ -141,6 +150,17 @@ test "a full contact table refuses the next contact" {
     var contacts: Contacts = .{};
     for (1..Contacts.capacity + 1) |key| _ = contacts.begin(key).?;
     try std.testing.expectEqual(@as(?u32, null), contacts.begin(0x9999));
+}
+
+test "a sweep ends the touches that left the event and a new touch gets a slot" {
+    var contacts: Contacts = .{};
+    for (1..Contacts.capacity + 1) |key| _ = contacts.begin(key).?;
+    const kept = contacts.find(3).?;
+    var swept: usize = 0;
+    while (contacts.sweep(&.{ 3, 0x9999 })) |_| swept += 1;
+    try std.testing.expectEqual(Contacts.capacity - 1, swept);
+    try std.testing.expectEqual(kept, contacts.find(3).?);
+    try std.testing.expect(contacts.begin(0x9999) != null);
 }
 
 test "edge insets go to top, right, bottom, left" {
