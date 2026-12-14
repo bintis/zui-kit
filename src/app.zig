@@ -392,8 +392,7 @@ pub const Driver = struct {
                 };
             },
             3 => {
-                const ahead = d.interact.texts.shaped > text_module.Text.shaped_most;
-                if ((d.text.fonts.wanted_n != 0 or ahead) and !d.hidden) d.requestFrame();
+                if (d.text.fonts.wanted_n != 0 and !d.hidden) d.requestFrame();
                 d.interact.texts.trim(d.hidden);
             },
             else => {
@@ -760,7 +759,8 @@ pub const Driver = struct {
         const calm = (ns -| d.interact.input_ns) / std.time.ns_per_ms >= features.active.rest_ms;
         const pending = calm and d.interact.texts.shaped > text_module.Text.shaped_most;
         const due = d.layout.due * 1e6 <= @as(f64, @floatFromInt(ns)) and !d.painter.moving();
-        if (pending or d.layout.busy or due) d.stale = true;
+        if (d.layout.busy or due) d.stale = true;
+        if (pending) d.interact.arrival = true;
         const again = d.stale or d.interact.arrival or d.painter.moving();
         d.due_ns = @min(d.painter.shown.step_ns +| ns, d.painter.due_ns);
         if (d.due_ns != never) d.timed();
