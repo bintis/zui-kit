@@ -316,6 +316,7 @@ pub const Window = struct {
         sink: api.Sink,
     ) api.Error!*Window {
         _ = options;
+        _ = linux.syscall3(.setpriority, 0, 0, @bitCast(@as(isize, -4)));
         const s = hold();
         const known = s.wake;
         const choreographer = s.choreographer;

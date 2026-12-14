@@ -287,6 +287,7 @@ pub const Window = struct {
         options: api.Options,
         sink: api.Sink,
     ) api.Error!*Window {
+        _ = std.c.pthread_set_qos_class_self_np(.USER_INTERACTIVE, 0);
         if (pthread_main_np() == 0) return onMain(open, .{ gpa, events, options, sink });
         const s = load() catch return failed("load");
         const pool = s.rt.objc_autoreleasePoolPush();
