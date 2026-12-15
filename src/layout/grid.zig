@@ -10,8 +10,18 @@ const Rect = units.Rect;
 pub const Track = types.GridTrack;
 pub const Spec = types.GridSpec;
 
-pub const Item = struct { col_span: u16 = 1, row_span: u16 = 1, intrinsic: [2]f32 = .{ 0, 0 } };
-pub const Place = struct { col: usize, row: usize, col_span: usize, row_span: usize };
+pub const Item = struct {
+    col_span: u16 = 1,
+    row_span: u16 = 1,
+    intrinsic: [2]f32 = .{ 0, 0 },
+};
+
+pub const Place = struct {
+    col: usize,
+    row: usize,
+    col_span: usize,
+    row_span: usize,
+};
 
 pub const Layout = struct {
     places: []Place = &.{},
@@ -34,66 +44,57 @@ pub const Result = struct {
 };
 
 const Axis = enum { col, row };
-const TrackResult = struct { sizes: []f32 = &.{}, pos: []f32 = &.{}, total: f32 = 0 };
+
+const TrackResult = struct {
+    sizes: []f32 = &.{},
+    pos: []f32 = &.{},
+    total: f32 = 0,
+};
 
 fn trackAt(tracks: []const Track, idx: usize, fallback: Track) Track {
     return if (idx < tracks.len) tracks[idx] else fallback;
 }
 
-fn fitsAt(occ: []const bool, cols: usize, row: usize, col: usize, rs: usize, cs: usize) bool {
+fn minmaxBounds(mm: [2]f32) [2]f32 {
+    const lo = @max(0, mm[0]);
+    const hi = @max(lo, mm[1]);
+    return .{ lo, hi };
+}
+
+fn fitsAt(
+    occupied: []const bool,
+    cols: usize,
+    row: usize,
+    col: usize,
+    rs: usize,
+    cs: usize,
+) bool {
     if (col + cs > cols) return false;
     for (row..row + rs) |r| {
         const base = r * cols;
-        if (base + col + cs > occ.len) continue;
-        for (col..col + cs) |c| if (occ[base + c]) return false;
+        if (base + col + cs > occupied.len) continue;
+        for (col..col + cs) |c| {
+            if (occupied[base + c]) return false;
+        }
     }
     return true;
 }
 
-fn markOccupied(arena: Allocator, occ: *std.ArrayList(bool), cols: usize, pl: Place) !void {
-    const needed = (pl.row + pl.row_span) * cols;
-    if (needed > occ.items.len) try occ.appendNTimes(arena, false, needed - occ.items.len);
-    for (pl.row..pl.row + pl.row_span) |r| {
-        @memset(occ.items[r * cols + pl.col .. r * cols + pl.col + pl.col_span], true);
-    }
-}
-
-fn distribute(
-    tracks: []const Track,
-    fb: Track,
-    sizes: []f32,
-    start: usize,
-    len: usize,
-    amount: f32,
-    bounded: bool,
-    minmax_only: bool,
-) void {
+fn distribute(sizes: []f32, limits: []const f32, amount: f32) void {
     var rem = amount;
     var iter: usize = 0;
-    while (rem > 0.001 and iter < len) : (iter += 1) {
+    while (rem > 0.001 and iter < sizes.len) : (iter += 1) {
         var growable: usize = 0;
-        for (start..start + len) |t| {
-            const hi: f32 = switch (trackAt(tracks, t, fb)) {
-                .minmax => |mm| @max(@max(0, mm[0]), mm[1]),
-                .auto => if (minmax_only) 0 else std.math.inf(f32),
-                .fr => if (!minmax_only and !bounded) std.math.inf(f32) else 0,
-                .fixed => 0,
-            };
-            if (sizes[t] < hi - 0.001) growable += 1;
+        for (sizes, limits) |sz, hi| {
+            if (sz < hi - 0.001) growable += 1;
         }
         if (growable == 0) break;
         const share = rem / @as(f32, @floatFromInt(growable));
         var added: f32 = 0;
-        for (start..start + len) |t| {
-            const hi: f32 = switch (trackAt(tracks, t, fb)) {
-                .minmax => |mm| @max(@max(0, mm[0]), mm[1]),
-                .auto => if (minmax_only) 0 else std.math.inf(f32),
-                .fr => if (!minmax_only and !bounded) std.math.inf(f32) else 0,
-                .fixed => 0,
-            };
-            if (sizes[t] < hi - 0.001) {
-                const add = @min(share, hi - sizes[t]);
-                sizes[t] += add;
+        for (sizes, limits, 0..) |sz, hi, i| {
+            if (sz < hi - 0.001) {
+                const add = @min(share, hi - sz);
+                sizes[i] += add;
                 added += add;
             }
         }
@@ -102,11 +103,11 @@ fn distribute(
     }
 }
 
-fn resolve(
+fn resolveTracks(
     arena: Allocator,
     tracks: []const Track,
     count: usize,
-    fb: Track,
+    fallback: Track,
     avail: f32,
     gap: f32,
     places: []const Place,
@@ -117,95 +118,88 @@ fn resolve(
     const sizes = try arena.alloc(f32, count);
     const pos = try arena.alloc(f32, count);
     const bounded = avail > 0 and std.math.isFinite(avail);
-    const first = trackAt(tracks, 0, fb);
-    const uniform_ok = switch (first) {
-        .fixed => true,
-        .fr => bounded,
-        else => false,
-    } and blk: {
-        for (tracks[0..@min(tracks.len, count)]) |trk| {
-            if (!std.meta.eql(trk, first)) break :blk false;
-        }
-        break :blk count <= tracks.len or std.meta.eql(fb, first);
-    };
-    if (uniform_ok) {
-        const gaps = gap * @as(f32, @floatFromInt(count - 1));
+    const first = trackAt(tracks, 0, fallback);
+    var uniform = (first == .fixed or (first == .fr and bounded)) and
+        (count <= tracks.len or std.meta.eql(fallback, first));
+    for (tracks[0..@min(tracks.len, count)]) |trk| {
+        if (!uniform) break;
+        if (!std.meta.eql(trk, first)) uniform = false;
+    }
+    if (uniform) {
+        const gaps = gap * @as(f32, @floatFromInt(count -| 1));
         const sz: f32 = switch (first) {
             .fixed => |v| @max(0, v),
             .fr => |f| if (f > 0) @max(0, avail - gaps) / @as(f32, @floatFromInt(count)) else 0,
-            else => unreachable,
+            .auto, .minmax => 0,
         };
-        const step = sz + gap;
+        @memset(sizes, sz);
+    } else {
+        const limits = try arena.alloc(f32, count);
+        var need_intr = false;
         for (0..count) |t| {
-            sizes[t] = sz;
-            pos[t] = @as(f32, @floatFromInt(t)) * step;
-        }
-        const total = @max(0, @as(f32, @floatFromInt(count)) * step - gap);
-        return .{ .sizes = sizes, .pos = pos, .total = total };
-    }
-    var need_intr = false;
-    for (0..count) |t| {
-        const trk = trackAt(tracks, t, fb);
-        sizes[t] = switch (trk) {
-            .fixed => |v| @max(0, v),
-            .minmax => |mm| @max(0, mm[0]),
-            .auto, .fr => 0,
-        };
-        if (trk == .auto or trk == .minmax or (trk == .fr and !bounded)) need_intr = true;
-    }
-    if (need_intr) {
-        var has_multi = false;
-        for (places, 0..) |pl, idx| {
-            const start = if (axis == .col) pl.col else pl.row;
-            const span = if (axis == .col) pl.col_span else pl.row_span;
-            if (span > 1) {
-                has_multi = true;
-                continue;
-            }
-            if (span == 0 or start >= count) continue;
-            const intr = @max(0, intrinsics[idx]);
-            switch (trackAt(tracks, start, fb)) {
-                .auto => sizes[start] = @max(sizes[start], intr),
-                .minmax => |mm| {
-                    sizes[start] = @max(sizes[start], @min(intr, @max(@max(0, mm[0]), mm[1])));
-                },
-                .fr => if (!bounded) {
-                    sizes[start] = @max(sizes[start], intr);
-                },
-                .fixed => {},
-            }
-        }
-        if (has_multi) for (places, 0..) |pl, idx| {
-            const start = if (axis == .col) pl.col else pl.row;
-            const span = if (axis == .col) pl.col_span else pl.row_span;
-            if (span <= 1 or start + span > count) continue;
-            var cur: f32 = gap * @as(f32, @floatFromInt(span - 1));
-            for (start..start + span) |t| cur += sizes[t];
-            const intr = @max(0, intrinsics[idx]);
-            if (intr > cur) distribute(tracks, fb, sizes, start, span, intr - cur, bounded, false);
-        };
-    }
-    if (bounded) {
-        var used: f32 = gap * @as(f32, @floatFromInt(count - 1));
-        var total_fr: f32 = 0;
-        for (0..count) |t| {
-            used += sizes[t];
-            switch (trackAt(tracks, t, fb)) {
-                .fr => |f| total_fr += @max(0, f),
-                else => {},
-            }
-        }
-        const rem = @max(0, avail - used);
-        if (rem > 0 and total_fr > 0) {
-            const unit = rem / total_fr;
-            for (0..count) |t| switch (trackAt(tracks, t, fb)) {
-                .fr => |f| if (f > 0) {
-                    sizes[t] += f * unit;
-                },
-                else => {},
+            const bounds: [2]f32 = switch (trackAt(tracks, t, fallback)) {
+                .fixed => |v| .{ @max(0, v), 0 },
+                .minmax => |mm| minmaxBounds(mm),
+                .auto => .{ 0, std.math.inf(f32) },
+                .fr => .{ 0, if (bounded) 0 else std.math.inf(f32) },
             };
-        } else if (rem > 0) {
-            distribute(tracks, fb, sizes, 0, count, rem, true, true);
+            sizes[t] = bounds[0];
+            limits[t] = bounds[1];
+            if (bounds[1] > 0) need_intr = true;
+        }
+        const n = @min(places.len, intrinsics.len);
+        if (need_intr and n > 0) {
+            var has_multi = false;
+            for (places[0..n], intrinsics[0..n]) |pl, raw| {
+                const start = if (axis == .col) pl.col else pl.row;
+                const span = if (axis == .col) pl.col_span else pl.row_span;
+                if (span > 1) {
+                    has_multi = true;
+                    continue;
+                }
+                if (span == 0 or start >= count) continue;
+                sizes[start] = @max(sizes[start], @min(@max(0, raw), limits[start]));
+            }
+            if (has_multi) {
+                for (places[0..n], intrinsics[0..n]) |pl, raw| {
+                    const start = if (axis == .col) pl.col else pl.row;
+                    const span = if (axis == .col) pl.col_span else pl.row_span;
+                    if (span <= 1 or start + span > count) continue;
+                    const end = start + span;
+                    const cur = spanExtent(sizes, start, span, gap);
+                    if (raw > cur) {
+                        distribute(sizes[start..end], limits[start..end], raw - cur);
+                    }
+                }
+            }
+        }
+        if (bounded) {
+            var used: f32 = gap * @as(f32, @floatFromInt(count -| 1));
+            var total_fr: f32 = 0;
+            for (0..count) |t| {
+                used += sizes[t];
+                switch (trackAt(tracks, t, fallback)) {
+                    .fr => |f| total_fr += @max(0, f),
+                    else => {},
+                }
+            }
+            const rem = @max(0, avail - used);
+            if (rem > 0 and total_fr > 0) {
+                const unit = rem / total_fr;
+                for (0..count) |t| {
+                    switch (trackAt(tracks, t, fallback)) {
+                        .fr => |f| if (f > 0) {
+                            sizes[t] += f * unit;
+                        },
+                        else => {},
+                    }
+                }
+            } else if (rem > 0) {
+                for (0..count) |t| {
+                    if (trackAt(tracks, t, fallback) == .auto) limits[t] = 0;
+                }
+                distribute(sizes, limits, rem);
+            }
         }
     }
     var cursor: f32 = 0;
@@ -220,7 +214,8 @@ fn spanExtent(sizes: []const f32, start: usize, span: usize, gap: f32) f32 {
     if (span == 0 or start >= sizes.len) return 0;
     if (span == 1) return sizes[start];
     const end = @min(sizes.len, start + span);
-    var sum: f32 = gap * @as(f32, @floatFromInt((end - start) -| 1));
+    const n = end - start;
+    var sum: f32 = gap * @as(f32, @floatFromInt(n -| 1));
     for (start..end) |t| sum += sizes[t];
     return sum;
 }
@@ -233,51 +228,61 @@ pub fn placeAndColumns(
 ) Allocator.Error!Layout {
     if (items.len == 0 and spec.columns.len == 0 and spec.rows.len == 0) return .{};
     const cols: usize = @max(@as(usize, 1), spec.columns.len);
-    const gap = @max(0, spec.col_gap);
+    const col_gap = @max(0, spec.col_gap);
     const places = try arena.alloc(Place, items.len);
-    const bounded = avail_w > 0 and std.math.isFinite(avail_w);
-    const need_w = spec.columns.len == 0 or for (spec.columns) |trk| {
-        if (trk == .auto or trk == .minmax or (trk == .fr and !bounded)) break true;
-    } else false;
-    const widths: []f32 = if (need_w) try arena.alloc(f32, items.len) else &.{};
-    const unit = for (items) |item| {
-        if ((item.col_span > 1 and cols > 1) or item.row_span > 1) break false;
-    } else true;
+    const widths = try arena.alloc(f32, items.len);
+    var occupied: std.ArrayList(bool) = .empty;
+    var cur_row: usize = 0;
+    var cur_col: usize = 0;
     var used_rows: usize = 0;
-    if (unit) {
-        var r: usize = 0;
-        var c: usize = 0;
-        for (items, places, 0..) |item, *pl, idx| {
-            pl.* = .{ .col = c, .row = r, .col_span = 1, .row_span = 1 };
-            if (need_w) widths[idx] = item.intrinsic[0];
-            c += 1;
-            if (c == cols) c, r = .{ 0, r + 1 };
+    for (items, 0..) |item, idx| {
+        const cs: usize = @min(@max(@as(usize, 1), item.col_span), cols);
+        const rs: usize = @max(@as(usize, 1), item.row_span);
+        var r = cur_row;
+        var c = cur_col;
+        if (c + cs > cols) {
+            c = 0;
+            r += 1;
         }
-        used_rows = if (items.len == 0) 0 else (items.len - 1) / cols + 1;
-    } else {
-        var occupied: std.ArrayList(bool) = .empty;
-        var cur_row: usize = 0;
-        var cur_col: usize = 0;
-        for (items, 0..) |item, idx| {
-            const cs: usize = @min(@max(@as(usize, 1), item.col_span), cols);
-            const rs: usize = @max(@as(usize, 1), item.row_span);
-            var r = cur_row;
-            var c = cur_col;
-            while (!fitsAt(occupied.items, cols, r, c, rs, cs)) {
-                c += 1;
-                if (c + cs > cols) c, r = .{ 0, r + 1 };
+        while (occupied.items.len > 0 and !fitsAt(occupied.items, cols, r, c, rs, cs)) {
+            c += 1;
+            if (c + cs > cols) {
+                c = 0;
+                r += 1;
             }
-            const pl: Place = .{ .col = c, .row = r, .col_span = cs, .row_span = rs };
-            try markOccupied(arena, &occupied, cols, pl);
-            places[idx] = pl;
-            if (need_w) widths[idx] = item.intrinsic[0];
-            used_rows = @max(used_rows, r + rs);
-            cur_col = if (c + cs >= cols) 0 else c + cs;
-            cur_row = if (c + cs >= cols) r + 1 else r;
+        }
+        if (rs > 1) {
+            const needed = (r + rs) * cols;
+            if (needed > occupied.items.len) {
+                try occupied.appendNTimes(arena, false, needed - occupied.items.len);
+            }
+            for (r..r + rs) |row| {
+                const base = row * cols;
+                @memset(occupied.items[base + c .. base + c + cs], true);
+            }
+        }
+        places[idx] = .{ .col = c, .row = r, .col_span = cs, .row_span = rs };
+        widths[idx] = item.intrinsic[0];
+        used_rows = @max(used_rows, r + rs);
+        cur_col = c + cs;
+        cur_row = r;
+        if (cur_col >= cols) {
+            cur_col = 0;
+            cur_row += 1;
         }
     }
     const rows = @max(spec.rows.len, used_rows);
-    const tr = try resolve(arena, spec.columns, cols, .auto, avail_w, gap, places, .col, widths);
+    const tr = try resolveTracks(
+        arena,
+        spec.columns,
+        cols,
+        .auto,
+        avail_w,
+        col_gap,
+        places,
+        .col,
+        widths,
+    );
     return .{
         .places = places,
         .col_widths = tr.sizes,
@@ -300,18 +305,30 @@ pub fn finishRows(
     heights: []const f32,
     avail_h: f32,
 ) Allocator.Error![]Rect {
-    const cg = @max(0, spec.col_gap);
-    const rg = @max(0, spec.row_gap);
-    const fb: Track = if (spec.auto_row > 0) .{ .fixed = spec.auto_row } else .auto;
-    const tr = try resolve(arena, spec.rows, g.rows, fb, avail_h, rg, g.places, .row, heights);
-    g.row_heights, g.row_y, g.height = .{ tr.sizes, tr.pos, tr.total };
+    const col_gap = @max(0, spec.col_gap);
+    const row_gap = @max(0, spec.row_gap);
+    const fallback: Track = if (spec.auto_row > 0) .{ .fixed = spec.auto_row } else .auto;
+    const tr = try resolveTracks(
+        arena,
+        spec.rows,
+        g.rows,
+        fallback,
+        avail_h,
+        row_gap,
+        g.places,
+        .row,
+        heights,
+    );
+    g.row_heights = tr.sizes;
+    g.row_y = tr.pos;
+    g.height = tr.total;
     const frames = try arena.alloc(Rect, g.places.len);
     for (g.places, frames) |pl, *f| {
         f.* = .{
             .x = if (pl.col < g.col_x.len) g.col_x[pl.col] else 0,
             .y = if (pl.row < g.row_y.len) g.row_y[pl.row] else 0,
-            .w = spanExtent(g.col_widths, pl.col, pl.col_span, cg),
-            .h = spanExtent(g.row_heights, pl.row, pl.row_span, rg),
+            .w = spanExtent(g.col_widths, pl.col, pl.col_span, col_gap),
+            .h = spanExtent(g.row_heights, pl.row, pl.row_span, row_gap),
         };
     }
     return frames;
@@ -325,11 +342,8 @@ pub fn solve(
     avail_h: f32,
 ) Allocator.Error!Result {
     var g = try placeAndColumns(arena, spec, items, avail_w);
-    const heights: []const f32 = if (spec.rows.len == 0 and spec.auto_row > 0) &.{} else blk: {
-        const hs = try arena.alloc(f32, items.len);
-        for (items, hs) |item, *h| h.* = item.intrinsic[1];
-        break :blk hs;
-    };
+    const heights = try arena.alloc(f32, items.len);
+    for (items, heights) |item, *h| h.* = item.intrinsic[1];
     const frames = try finishRows(arena, &g, spec, heights, avail_h);
     return .{
         .frames = frames,
@@ -443,8 +457,7 @@ test "grid auto rows expand for multi-row spanned items" {
 test "grid fast-paths uniform 1x1 grids across 8-col and 16-col relayouts" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    var items: [40]Item = undefined;
-    for (&items) |*it| it.* = .{};
+    const items: [40]Item = @splat(.{});
     inline for (.{ 8, 16 }) |n_cols| {
         const cols: [n_cols]Track = @splat(.{ .fr = 1 });
         const spec: Spec = .{ .columns = &cols, .col_gap = 12, .row_gap = 16, .auto_row = 120 };
@@ -495,4 +508,30 @@ test "grid handles uniform fixed columns and unbounded fr tracks" {
     try expectRect(.{ .x = 70, .y = 0, .w = 75, .h = 20 }, ures.frames[1]);
     try expectRect(.{ .x = 0, .y = 26, .w = 60, .h = 40 }, ures.frames[2]);
     try expectRect(.{ .x = 70, .y = 26, .w = 75, .h = 40 }, ures.frames[3]);
+}
+
+test "grid handles empty zero-row grids and empty intrinsic slices safely" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const cols = [_]Track{ .{ .fr = 1 }, .{ .fr = 1 } };
+    const fixed_auto: Spec = .{ .columns = &cols, .col_gap = 10, .row_gap = 8, .auto_row = 50 };
+    const r1 = try solve(arena.allocator(), &fixed_auto, &.{}, 410, 0);
+    try std.testing.expectEqual(@as(usize, 2), r1.cols);
+    try std.testing.expectEqual(@as(usize, 0), r1.rows);
+    try std.testing.expectEqual(@as(usize, 0), r1.frames.len);
+    try std.testing.expectApproxEqAbs(@as(f32, 410), r1.width, 0.001);
+    try std.testing.expectApproxEqAbs(@as(f32, 0), r1.height, 0.001);
+    const bounded_auto: Spec = .{ .columns = &cols, .col_gap = 10, .row_gap = 8, .auto_row = 0 };
+    const r2 = try solve(arena.allocator(), &bounded_auto, &.{}, 410, 300);
+    try std.testing.expectEqual(@as(usize, 0), r2.rows);
+    try std.testing.expectApproxEqAbs(@as(f32, 0), r2.height, 0.001);
+    const empty: Spec = .{ .auto_row = 50 };
+    const r3 = try solve(arena.allocator(), &empty, &.{}, 410, 300);
+    try std.testing.expectEqual(@as(usize, 0), r3.cols);
+    try std.testing.expectEqual(@as(usize, 0), r3.rows);
+    const items = [_]Item{ .{ .row_span = 2 }, .{}, .{} };
+    var g = try placeAndColumns(arena.allocator(), &bounded_auto, &items, 410);
+    const frames = try finishRows(arena.allocator(), &g, &bounded_auto, &.{}, 0);
+    try std.testing.expectEqual(@as(usize, 3), frames.len);
+    try std.testing.expectApproxEqAbs(@as(f32, 8), g.height, 0.001);
 }
