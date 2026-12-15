@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: MIT
 const std = @import("std");
 const types = @import("../types.zig");
+const log = std.log.scoped(.layout);
+const list = @This();
 
 pub const Geometry = struct {
     cols: u64 = 1,
@@ -15,6 +17,7 @@ pub const HeightCache = struct {
     count: usize = 0,
     default_pitch: f32 = 0,
     gap: f32 = 0,
+    custom: bool = false,
     heights: []f32 = &.{},
     bit: []f64 = &.{},
 
@@ -34,10 +37,10 @@ pub const HeightCache = struct {
         const n: usize = @intCast(@min(total, 1_000_000));
         if (n == self.count and pitch == self.default_pitch and gap == self.gap) return;
         if (n > self.heights.len) {
-            const nh = gpa.alloc(f32, n) catch return;
-            const nb = gpa.alloc(f64, n + 1) catch {
+            const nh = gpa.alloc(f32, n) catch |err| return log.warn("height cache: {t}", .{err});
+            const nb = gpa.alloc(f64, n + 1) catch |err| {
                 gpa.free(nh);
-                return;
+                return log.warn("height cache: {t}", .{err});
             };
             if (self.heights.len != 0) gpa.free(self.heights);
             if (self.bit.len != 0) gpa.free(self.bit);
@@ -47,16 +50,21 @@ pub const HeightCache = struct {
         self.count = n;
         self.default_pitch = pitch;
         self.gap = gap;
-        @memset(self.heights[0..n], 0);
-        @memset(self.bit[0 .. n + 1], 0);
+        self.custom = false;
     }
 
     pub fn setHeight(self: *HeightCache, index: u64, h: f32) void {
         if (index >= self.count) return;
         const i: usize = @intCast(index);
         const wanted = @max(0, h) + self.gap;
-        const prev: f64 = if (self.heights[i] > 0) self.heights[i] else self.default_pitch;
+        const stored = if (self.custom) self.heights[i] else 0;
+        const prev: f64 = if (stored > 0) stored else self.default_pitch;
         if (@abs(wanted - prev) < 0.01) return;
+        if (!self.custom) {
+            @memset(self.heights[0..self.count], 0);
+            @memset(self.bit[0 .. self.count + 1], 0);
+            self.custom = true;
+        }
         self.heights[i] = wanted;
         const delta: f64 = @as(f64, wanted) - prev;
         var k: usize = i + 1;
@@ -66,8 +74,10 @@ pub const HeightCache = struct {
     pub fn prefix(self: *const HeightCache, index: u64) f32 {
         const n: usize = @intCast(@min(index, self.count));
         var sum: f64 = @as(f64, @floatFromInt(n)) * self.default_pitch;
-        var k: usize = n;
-        while (k > 0) : (k -= k & (~k +% 1)) sum += self.bit[k];
+        if (self.custom) {
+            var k: usize = n;
+            while (k > 0) : (k -= k & (~k +% 1)) sum += self.bit[k];
+        }
         return @floatCast(@max(0, sum));
     }
 
@@ -77,14 +87,25 @@ pub const HeightCache = struct {
     }
 
     pub fn indexAt(self: *const HeightCache, offset: f32) u64 {
-        if (self.count == 0 or offset <= 0) return 0;
-        var lo: usize = 0;
-        var hi: usize = self.count;
-        while (lo < hi) {
-            const mid = lo + (hi - lo) / 2;
-            if (self.prefix(mid + 1) <= offset) lo = mid + 1 else hi = mid;
+        if (self.count == 0 or !(offset > 0)) return 0;
+        if (!self.custom) {
+            if (!(self.default_pitch > 0)) return self.count;
+            const g: Geometry = .{ .cols = 1, .pitch = self.default_pitch, .total = self.count };
+            return list.visible(g, offset, offset)[0];
         }
-        return lo;
+        var pos: usize = 0;
+        var acc: f64 = 0;
+        var step = std.math.floorPowerOfTwo(usize, self.count);
+        while (step > 0) : (step >>= 1) {
+            const next = pos + step;
+            if (next > self.count) continue;
+            const cand = acc + @as(f64, @floatFromInt(step)) * self.default_pitch + self.bit[next];
+            if (@as(f32, @floatCast(@max(0, cand))) <= offset) {
+                pos = next;
+                acc = cand;
+            }
+        }
+        return pos;
     }
 
     pub fn visible(self: *const HeightCache, from: f32, to: f32) [2]u64 {
@@ -109,15 +130,17 @@ pub fn geometry(wl: *const types.WindowList, fit: Fit) Geometry {
     var cell = fit.cross;
     if (fit.wrap and fit.cross > 0) {
         const room = fit.room + fit.gap[0];
-        const fits: u64 = @intFromFloat(@max(0, @floor(room / (fit.cross + fit.gap[0]))));
+        const step = fit.cross + fit.gap[0];
+        const fits: u64 = if (step > 0) @intFromFloat(@max(0, @floor(room / step))) else 0;
         cols = if (wl.per_row > 0) wl.per_row else @max(1, fits);
-        const spaces: f32 = @floatFromInt(cols - 1);
-        const share = (fit.room - fit.gap[0] * spaces) / @as(f32, @floatFromInt(cols));
-        if (fit.grow or wl.per_row > 0) cell = share;
+        if (fit.grow or wl.per_row > 0) {
+            const spaces: f32 = @floatFromInt(cols - 1);
+            cell = (fit.room - fit.gap[0] * spaces) / @as(f32, @floatFromInt(cols));
+        }
     }
     const total = if (wl.rows > 0) @min(wl.total, @as(u64, wl.rows) * cols) else wl.total;
     const pitch = (if (fit.main > 0) fit.main else wl.estimate) + fit.gap[1];
-    const lines: f32 = @floatFromInt((total + cols - 1) / cols);
+    const lines: f32 = @floatFromInt(if (total == 0) 0 else (total - 1) / cols + 1);
     const extent = if (lines == 0) 0 else lines * pitch - fit.gap[1];
     return .{ .cols = cols, .pitch = pitch, .total = total, .extent = extent, .cell = cell };
 }
@@ -127,10 +150,11 @@ pub fn start(g: Geometry, index: u64) f32 {
 }
 
 pub fn visible(g: Geometry, from: f32, to: f32) [2]u64 {
-    if (g.pitch <= 0) return .{ 0, 0 };
-    const first: u64 = @intFromFloat(@floor(@max(0, from) / g.pitch));
-    const last: u64 = @intFromFloat(@ceil(@max(0, to) / g.pitch));
-    return .{ @min(first * g.cols, g.total), @min(last * g.cols, g.total) };
+    if (!(g.pitch > 0) or g.total == 0 or g.cols == 0) return .{ 0, 0 };
+    const max_r: f32 = @floatFromInt((g.total - 1) / g.cols + 1);
+    const first: u64 = @intFromFloat(@min(@floor(@max(0, from) / g.pitch), max_r));
+    const last: u64 = @intFromFloat(@min(@ceil(@max(0, to) / g.pitch), max_r));
+    return .{ @min(first *| g.cols, g.total), @min(last *| g.cols, g.total) };
 }
 
 test "the first layout of a grid gives per_row columns that fill the width" {
@@ -298,4 +322,31 @@ test "HeightCache tracks variable heights, prefix sums, and visible windows in O
     const vis = hc.visible(100, 450);
     try std.testing.expectEqual([2]u64{ 2, 6 }, vis);
     try std.testing.expectApproxEqAbs(@as(f32, 1000 * 44 + 80 + 160 - 4), hc.totalExtent(), 0.1);
+}
+
+test "HeightCache fast-paths uniform rows and lifts shrunken rows cleanly" {
+    var hc: HeightCache = .{};
+    defer hc.deinit(std.testing.allocator);
+    hc.reset(std.testing.allocator, 10_000, 44, 4);
+    hc.setHeight(0, 40);
+    hc.setHeight(500, 40);
+    try std.testing.expect(!hc.custom);
+    try std.testing.expectEqual(@as(u64, 0), hc.indexAt(0));
+    try std.testing.expectEqual(@as(u64, 2), hc.indexAt(88));
+    try std.testing.expectEqual(@as(u64, 1), hc.indexAt(87.5));
+    try std.testing.expectEqual([2]u64{ 2, 3 }, hc.visible(88, 88));
+    try std.testing.expectEqual(@as(u64, 10_000), hc.indexAt(1e9));
+    try std.testing.expectApproxEqAbs(@as(f32, 10_000 * 44 - 4), hc.totalExtent(), 0.1);
+    hc.setHeight(0, 16);
+    try std.testing.expect(hc.custom);
+    try std.testing.expectEqual(@as(usize, 10_000), hc.heights.len);
+    try std.testing.expectApproxEqAbs(@as(f32, 20), hc.prefix(1), 0.01);
+    try std.testing.expectEqual(@as(u64, 0), hc.indexAt(15));
+    try std.testing.expectEqual(@as(u64, 1), hc.indexAt(20));
+    try std.testing.expectEqual(@as(u64, 2), hc.indexAt(64));
+    hc.reset(std.testing.allocator, 500, 30, 2);
+    try std.testing.expect(!hc.custom);
+    try std.testing.expectApproxEqAbs(@as(f32, 300), hc.prefix(10), 0.01);
+    try std.testing.expectEqual(@as(u64, 10), hc.indexAt(300));
+    try std.testing.expectApproxEqAbs(@as(f32, 500 * 30 - 2), hc.totalExtent(), 0.1);
 }
