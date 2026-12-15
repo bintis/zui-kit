@@ -17,14 +17,14 @@ const overlay_paint: types.Paint = .{ .z_index = 1000 };
 const tip_offset = [2]f32{ 12, 20 };
 const float_shadow = tokens.shadow.dark.float;
 pub const surface: glass.Options = .{ .preset = .surface };
-const menu_paint: types.Paint = .{ .z_index = 1000, .shadow = float_shadow, .glass = &surface };
+const float_paint: types.Paint = .{ .z_index = 1000, .shadow = float_shadow };
 const row_paint: types.Paint = .{ .hide_label = true };
 const pick_type: types.Paint = .{ .font_weight = 500 };
 const check_paint: types.Paint = .{
     .symbol = icons.symbol(.check, 1, false),
     .hide_label = true,
 };
-const lens_paint: types.Paint = .{ .z_index = 1000, .shadow = float_shadow };
+const col_style: types.Style = .{ .grow = 1, .gap = 2 };
 const lens_type: types.Paint = .{
     .font_weight = 700,
     .font_families = tokens.font.mono,
@@ -85,40 +85,35 @@ fn boxed(arena: Allocator, style: types.Style) !*const types.Style {
     return own;
 }
 
+const OptionStyles = struct {
+    overlay: types.Style,
+    row: [2][2]types.Style = .{ @splat(.{}), @splat(.{}) },
+    head: [2][2]types.Style = .{ @splat(.{}), @splat(.{}) },
+    sub: types.Style,
+    check: types.Style,
+};
+
 fn appendOption(
     arena: Allocator,
     out: *std.ArrayList(types.Node),
-    theme: *const tokens.Theme,
-    anchor: *const types.Node,
+    styles: *const OptionStyles,
+    scale: f32,
     option: types.ChoiceOption,
     picked: bool,
     wet: bool,
 ) !void {
-    const scale = anchor.text_scale;
-    const full = option.label;
-    const nl = std.mem.indexOfScalar(u8, full, '\n');
-    const head = if (nl) |k| full[0..k] else full;
-    const sub = if (nl) |k| full[k + 1 ..] else "";
+    const nl = std.mem.indexOfScalar(u8, option.label, '\n');
+    const head = if (nl) |k| option.label[0..k] else option.label;
+    const sub = if (nl) |k| option.label[k + 1 ..] else "";
     const btn_at: u32 = @intCast(out.items.len);
-    const ink = if (picked) theme.text else theme.text_secondary;
-    const low: f32 = if (wet) 36 else 34;
+    const t: usize = @intFromBool(sub.len > 0);
+    const p: usize = @intFromBool(picked);
     try out.append(arena, .{
         .id = option.id,
         .parent = 0,
         .end = btn_at + 1,
         .widget = if (wet) .{ .item = head } else .{ .button = head },
-        .style = try boxed(arena, .{
-            .row = true,
-            .center = true,
-            .full_width = true,
-            .min_height = (if (sub.len > 0) 46 else low) * scale,
-            .padding = .{ 10, 6 },
-            .gap = 12,
-            .radius = tokens.radius.md,
-            .background = if (picked) theme.accent_subtle else @splat(0),
-            .foreground = ink,
-            .paint = &row_paint,
-        }),
+        .style = &styles.row[t][p],
         .label = head,
         .enabled = option.enabled,
         .selected = picked,
@@ -132,58 +127,36 @@ fn appendOption(
             .parent = btn_at,
             .end = col_at + 3,
             .widget = .container,
-            .style = try boxed(arena, .{ .grow = 1, .gap = 2 }),
+            .style = &col_style,
             .text_scale = scale,
         });
         break :blk col_at;
     } else btn_at;
-    const head_at: u32 = @intCast(out.items.len);
     try out.append(arena, .{
         .id = "opt-head",
         .parent = text_parent,
-        .end = head_at + 1,
+        .end = @intCast(out.items.len + 1),
         .widget = .{ .text = head },
-        .style = try boxed(arena, .{
-            .full_width = sub.len > 0,
-            .grow = if (sub.len > 0) 0 else 1,
-            .font_size = if (sub.len > 0) 13 else 12,
-            .foreground = ink,
-            .paint = if (picked) &pick_type else null,
-        }),
+        .style = &styles.head[t][p],
         .label = head,
         .text_scale = scale,
     });
-    if (sub.len > 0) {
-        const sub_at: u32 = @intCast(out.items.len);
-        try out.append(arena, .{
-            .id = "opt-sub",
-            .parent = text_parent,
-            .end = sub_at + 1,
-            .widget = .{ .text = sub },
-            .style = try boxed(arena, .{
-                .full_width = true,
-                .font_size = 11,
-                .foreground = theme.dim,
-            }),
-            .label = sub,
-            .text_scale = scale,
-        });
-    }
-    if (picked) {
-        const chk_at: u32 = @intCast(out.items.len);
-        try out.append(arena, .{
-            .id = "opt-check",
-            .parent = btn_at,
-            .end = chk_at + 1,
-            .widget = .container,
-            .style = try boxed(arena, .{
-                .width = 14,
-                .height = 14,
-                .foreground = theme.accent,
-                .paint = &check_paint,
-            }),
-        });
-    }
+    if (sub.len > 0) try out.append(arena, .{
+        .id = "opt-sub",
+        .parent = text_parent,
+        .end = @intCast(out.items.len + 1),
+        .widget = .{ .text = sub },
+        .style = &styles.sub,
+        .label = sub,
+        .text_scale = scale,
+    });
+    if (picked) try out.append(arena, .{
+        .id = "opt-check",
+        .parent = btn_at,
+        .end = @intCast(out.items.len + 1),
+        .widget = .container,
+        .style = &styles.check,
+    });
     out.items[btn_at].end = @intCast(out.items.len);
 }
 
@@ -200,9 +173,11 @@ pub fn options(
 ) !Overlay {
     const scale = anchor.text_scale;
     var est_h: f32 = 10;
+    var cap: usize = 2;
     for (list) |opt| {
         const two = std.mem.indexOfScalar(u8, opt.label, '\n') != null;
         est_h += (if (two) @as(f32, 48) else 36) * scale;
+        cap += if (two) 4 else 2;
     }
     const w = @max(rect.w, 200);
     const pop_h = @min(est_h, 280);
@@ -213,22 +188,9 @@ pub fn options(
     else
         @max(0, rect.x + @min(0, rect.w - w));
     const wet = table == .liquid;
-    var grow: ?*types.Motion = null;
-    if (wet) {
-        grow = try arena.create(types.Motion);
-        grow.?.* = .{
-            .enter = layout.opens(table, .{ rect.w / w, rect.h / @max(1, pop_h) }),
-            .exit = .{ .transition = tokens.pace(table, .close) },
-        };
-    }
-    const across = layout.stem(.{ rect.x, rect.w }, .{ pos_x, w });
-    var out: std.ArrayList(types.Node) = .empty;
-    try out.append(arena, .{
-        .id = "overlay",
-        .parent = types.none,
-        .end = 1,
-        .widget = .container,
-        .style = try boxed(arena, .{
+    const styles = try arena.create(OptionStyles);
+    styles.* = .{
+        .overlay = .{
             .position = .{ pos_x, pos_y },
             .width = w,
             .padding = .{ 5, 5 },
@@ -237,19 +199,51 @@ pub fn options(
             .border = 1,
             .background = theme.popover,
             .border_color = theme.border_strong,
-            .paint = &menu_paint,
-            .motion = grow,
-            .origin = if (wet) .{ across, if (flip) 1 else 0 } else null,
+            .paint = &float_paint,
             .scroll_y = true,
             .max_height = 280,
-        }),
+        },
+        .sub = .{ .full_width = true, .font_size = 11, .foreground = theme.dim },
+        .check = .{ .width = 14, .height = 14, .foreground = theme.accent, .paint = &check_paint },
+    };
+    const low: f32 = if (wet) 36 else 34;
+    for ([_]bool{ false, true }, 0..) |two, t| for ([_]bool{ false, true }, 0..) |picked, p| {
+        const ink = if (picked) theme.text else theme.text_secondary;
+        styles.row[t][p] = .{
+            .row = true,
+            .center = true,
+            .full_width = true,
+            .min_height = (if (two) 46 else low) * scale,
+            .padding = .{ 10, 6 },
+            .gap = 12,
+            .radius = tokens.radius.md,
+            .background = if (picked) theme.accent_subtle else @splat(0),
+            .foreground = ink,
+            .paint = &row_paint,
+        };
+        styles.head[t][p] = .{
+            .full_width = two,
+            .grow = if (two) 0 else 1,
+            .font_size = if (two) 13 else 12,
+            .foreground = ink,
+            .paint = if (picked) &pick_type else null,
+        };
+    };
+    var out: std.ArrayList(types.Node) = .empty;
+    try out.ensureTotalCapacity(arena, cap);
+    try out.append(arena, .{
+        .id = "overlay",
+        .parent = types.none,
+        .end = 1,
+        .widget = .container,
+        .style = &styles.overlay,
         .active = true,
     });
     var initial: usize = 0;
     for (list, 0..) |option, opt_idx| {
         const picked = if (selected) |id| std.mem.eql(u8, id, option.id) else false;
         if (picked) initial = opt_idx;
-        try appendOption(arena, &out, theme, anchor, option, picked, wet);
+        try appendOption(arena, &out, styles, scale, option, picked, wet);
     }
     out.items[0].end = @intCast(out.items.len);
     const aid = try arena.dupe(u8, anchor.id);
@@ -314,7 +308,7 @@ pub fn tooltip(
             .border = 1,
             .background = theme.popover,
             .border_color = if (lens) theme.accent_line else theme.border,
-            .paint = if (lens) &lens_paint else &overlay_paint,
+            .paint = if (lens) &float_paint else &overlay_paint,
             .motion = if (tip == .fading) &fade else null,
         }),
     };
@@ -549,12 +543,13 @@ test "an option overlay is one container with left-aligned option rows, check ma
     try std.testing.expectEqualStrings("menu", made.anchor_id);
 }
 
-test "an option menu in the liquid table grows from its control and fades on the close spring" {
+test "an option menu in the liquid table opens on an opaque surface without enter motion" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const choices = [_]types.ChoiceOption{
         .{ .id = "a", .label = "A" },
         .{ .id = "b", .label = "B" },
+        .{ .id = "c", .label = "C" },
     };
     const anchor = fixtures.node("menu", .container, &fixtures.plain);
     const rect: Rect = .{ .x = 10, .y = 20, .w = 150, .h = 32 };
@@ -563,13 +558,11 @@ test "an option menu in the liquid table grows from its control and fades on the
     const a = arena.allocator();
     const made = try options(a, theme, .liquid, &anchor, 5, rect, screen, &choices, "a");
     const style = made.list[0].style;
-    const held = style.motion orelse return error.TestUnexpectedResult;
-    try std.testing.expectEqual(tokens.pace(.liquid, .open), held.enter.?.transition);
-    try std.testing.expectEqual(tokens.pace(.liquid, .close), held.exit.?.transition);
-    try std.testing.expectEqual([2]f32{ 0.75, 0.5 }, held.enter.?.scale);
-    try std.testing.expectEqual([2]f32{ 0, 0 }, style.origin.?);
-    try std.testing.expectEqual(.surface, style.paint.?.glass.?.preset);
+    try std.testing.expect(style.motion == null and style.origin == null);
+    try std.testing.expect(style.paint.?.glass == null and style.paint.?.shadow != null);
     try std.testing.expect(made.list[1].widget == .item);
+    try std.testing.expectEqual(@as(f32, 36), made.list[1].style.min_height);
+    try std.testing.expectEqual(made.list[4].style, made.list[6].style);
 }
 
 const Opened = struct { sent: usize, again: usize, busy: bool, joined: bool };
