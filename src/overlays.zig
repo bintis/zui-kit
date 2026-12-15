@@ -3,7 +3,6 @@
 const std = @import("std");
 const types = @import("types.zig");
 const tokens = @import("tokens.zig");
-const icons = @import("icons.zig");
 const layout = @import("layout/layout.zig");
 const units = @import("units.zig");
 const window = @import("window/window.zig");
@@ -17,10 +16,7 @@ const overlay_paint: types.Paint = .{ .z_index = 1000 };
 const tip_offset = [2]f32{ 12, 20 };
 pub const surface: glass.Options = .{ .preset = .surface };
 const float_paint: types.Paint = .{ .z_index = 1000, .shadow = tokens.shadow.dark.float };
-const menu_paint: types.Paint = .{ .z_index = 1000, .shadow = tokens.shadow.dark.action };
 const row_paint: types.Paint = .{ .hide_label = true };
-const pick_type: types.Paint = .{ .font_weight = 500 };
-const check_paint: types.Paint = .{ .symbol = icons.symbol(.check, 1, false), .hide_label = true };
 const col_style: types.Style = .{ .grow = 1, .gap = 2 };
 const pick_pad: [4]f32 = .{ 6, 36, 6, 10 };
 const lens_type: types.Paint = .{
@@ -99,7 +95,7 @@ fn appendOption(
     out: *std.ArrayList(types.Node),
     flat: *const FlatStyles,
     extra: ?*const TwoStyles,
-    scale: f32,
+    anchor: *const types.Node,
     option: types.ChoiceOption,
     picked: bool,
 ) void {
@@ -119,7 +115,8 @@ fn appendOption(
         .enabled = option.enabled,
         .selected = picked,
         .active = true,
-        .text_scale = scale,
+        .language = anchor.language,
+        .text_scale = anchor.text_scale,
     });
     if (two) |s| {
         const col_at: u32 = @intCast(out.items.len);
@@ -128,7 +125,7 @@ fn appendOption(
             .parent = btn_at,
             .end = col_at + 3,
             .style = &col_style,
-            .text_scale = scale,
+            .text_scale = anchor.text_scale,
         });
         for ([_]struct { []const u8, []const u8, *const types.Style }{
             .{ "opt-head", head, &s.head[p] },
@@ -140,7 +137,8 @@ fn appendOption(
             .widget = .{ .text = part[1] },
             .style = part[2],
             .label = part[1],
-            .text_scale = scale,
+            .language = anchor.language,
+            .text_scale = anchor.text_scale,
         });
     }
     if (picked) out.appendAssumeCapacity(.{
@@ -165,7 +163,9 @@ pub fn options(
 ) !Overlay {
     const scale = anchor.text_scale;
     const low: f32 = if (table == .liquid) 36 else 34;
-    const row_h = @max(low * scale, 12 * scale * tokens.font.line_height + 12);
+    const lh = scale * tokens.font.line_height;
+    const row_h = @max(low * scale, 12 * lh + 12);
+    const two_h = @max(46 * scale, 24 * lh + 14);
     var est_h: f32 = 10;
     var cap: usize = 1;
     var has_two = false;
@@ -173,7 +173,7 @@ pub fn options(
         const nl = std.mem.indexOfScalar(u8, opt.label, '\n');
         const two = if (nl) |k| k + 1 < opt.label.len else false;
         has_two = has_two or two;
-        est_h += if (two) @max(46 * scale, 24 * scale * tokens.font.line_height + 14) else row_h;
+        est_h += if (two) two_h else row_h;
         cap += if (two) 4 else 1;
         if (selected) |id| cap += @intFromBool(std.mem.eql(u8, id, opt.id));
     }
@@ -186,46 +186,43 @@ pub fn options(
         @max(8, @min(rect.x, screen.w - w - 8))
     else
         @max(0, rect.x + @min(0, rect.w - w));
-    var check: types.Style = .{ .width = 14, .height = 14, .paint = &check_paint };
-    check.foreground = theme.accent;
+    const dot: types.Style = .{ .width = 6, .height = 6, .radius = 3, .background = theme.accent };
     const flat = try arena.create(FlatStyles);
     flat.* = .{
         .overlay = .{
             .position = .{ pos_x, pos_y },
             .width = w,
-            .height = if (has_two) null else pop_h,
+            .height = pop_h,
             .padding = .{ 5, 5 },
             .gap = 2,
             .radius = tokens.radius.lg,
             .border = 1,
             .background = theme.popover,
             .border_color = theme.border_strong,
-            .paint = &menu_paint,
+            .paint = &overlay_paint,
             .scroll_y = est_h > 280,
             .max_height = 280,
         },
-        .check = check,
+        .check = dot,
     };
-    flat.check.inset = .{ null, @max(0, (row_h - 14) / 2 - 6), -26, null };
+    flat.check.inset = .{ null, @max(0, (row_h - 6) / 2 - 6), -22, null };
     const extra: ?*TwoStyles = if (has_two) try arena.create(TwoStyles) else null;
     if (extra) |s| s.* = .{
-        .sub = .{ .full_width = true, .font_size = 11, .foreground = theme.dim },
-        .check = check,
+        .sub = .{ .full_width = true, .height = 11 * lh, .font_size = 11, .foreground = theme.dim },
+        .check = dot,
     };
     const kinds: []const bool = if (has_two) &.{ false, true } else &.{false};
     for ([_]bool{ false, true }, 0..) |picked, p| {
         const ink = if (picked) theme.text else theme.text_secondary;
-        const pt: ?*const types.Paint = if (picked) &pick_type else null;
-        if (extra) |s| {
-            s.head[p] = .{ .full_width = true, .font_size = 13, .foreground = ink, .paint = pt };
-        }
+        if (extra) |s| s.head[p] =
+            .{ .full_width = true, .height = 13 * lh, .font_size = 13, .foreground = ink };
         for (kinds) |two| {
             const dst = if (two) &extra.?.row[p] else &flat.row[p];
             dst.* = .{
                 .row = two,
                 .center = two,
                 .full_width = true,
-                .height = if (two) null else row_h,
+                .height = if (two) two_h else row_h,
                 .min_height = (if (two) 46 else low) * scale,
                 .padding = .{ 10, 6 },
                 .padding_edges = if (!two and picked) pick_pad else null,
@@ -234,7 +231,7 @@ pub fn options(
                 .font_size = 12,
                 .background = if (picked) theme.accent_subtle else @splat(0),
                 .foreground = ink,
-                .paint = if (two) &row_paint else pt,
+                .paint = if (two) &row_paint else null,
             };
         }
     }
@@ -245,7 +242,7 @@ pub fn options(
     for (list, 0..) |option, opt_idx| {
         const picked = if (selected) |id| std.mem.eql(u8, id, option.id) else false;
         if (picked) initial = opt_idx;
-        appendOption(&out, flat, extra, scale, option, picked);
+        appendOption(&out, flat, extra, anchor, option, picked);
     }
     out.items[0].end = @intCast(out.items.len);
     const aid = try arena.dupe(u8, anchor.id);
@@ -397,26 +394,24 @@ pub fn handleKey(overlay: *?Overlay, ix: *interact.Interact, k: window.Key) KeyO
     if (!k.down) return .ignored;
     const o = if (overlay.*) |*ov| if (!ov.tip) ov else return .ignored else return .ignored;
     if (k.sym == 0xff1b) return .close;
-    if (k.sym != 0xff52 and k.sym != 0xff54 and k.sym != 0xff0d and k.sym != 0xff8d) {
-        return .ignored;
-    }
-    var rows: [128]usize = undefined;
+    const step = k.sym == 0xff52 or k.sym == 0xff54;
+    if (!step and k.sym != 0xff0d and k.sym != 0xff8d) return .ignored;
     var n: usize = 0;
-    for (o.list, 0..) |*item, idx| {
-        if (item.parent == 0 and item.enabled and n < rows.len) {
-            rows[n] = idx;
-            n += 1;
-        }
-    }
+    for (o.list) |*item| n += @intFromBool(item.parent == 0 and item.enabled);
     if (n == 0) return .consumed;
-    if (k.sym == 0xff52 or k.sym == 0xff54) {
-        o.focus = if (k.sym == 0xff52) (o.focus + n - 1) % n else (o.focus + 1) % n;
-        ix.keyed = true;
-        ix.focus(scene_id, o.list[rows[o.focus]].id);
-        return .consumed;
-    }
-    const pick = rows[@min(o.focus, n - 1)];
-    return .{ .pick = &o.list[pick] };
+    if (step) o.focus = if (k.sym == 0xff52) (o.focus + n - 1) % n else (o.focus + 1) % n;
+    const want = if (step) o.focus else @min(o.focus, n - 1);
+    var seen: usize = 0;
+    for (o.list) |*item| if (item.parent == 0 and item.enabled) {
+        if (seen == want) {
+            if (!step) return .{ .pick = item };
+            ix.keyed = true;
+            ix.focus(scene_id, item.id);
+            return .consumed;
+        }
+        seen += 1;
+    };
+    return .consumed;
 }
 
 pub const TipTracker = struct {
@@ -542,8 +537,13 @@ test "an option overlay is one container with left-aligned option rows, check ma
     try std.testing.expectEqualStrings("One", made.list[1].label);
     try std.testing.expectEqual(@as(usize, 7), made.list.len);
     try std.testing.expectEqualStrings("opt-sub", made.list[4].id);
+    try std.testing.expect(made.list[0].style.height != null);
+    try std.testing.expect(made.list[1].style.height != null);
+    try std.testing.expect(made.list[3].style.height != null);
+    try std.testing.expect(made.list[4].style.height != null);
     try std.testing.expectEqualStrings("two", made.list[5].id);
     try std.testing.expectEqualStrings("opt-check", made.list[6].id);
+    try std.testing.expect(made.list[6].style.paint == null);
     try std.testing.expectEqual(@as(usize, 6), flipped.list.len);
     try std.testing.expectEqual(@as(usize, 1), made.focus);
     try std.testing.expectEqual(@as(u32, 5), made.anchor_scene);
@@ -558,7 +558,8 @@ test "an option menu in the liquid table opens on an opaque surface without ente
         .{ .id = "b", .label = "B" },
         .{ .id = "c", .label = "C" },
     };
-    const anchor = fixtures.node("menu", .container, &fixtures.plain);
+    var anchor = fixtures.node("menu", .container, &fixtures.plain);
+    anchor.language = "en";
     const rect: Rect = .{ .x = 10, .y = 20, .w = 150, .h = 32 };
     const screen: Rect = .{ .w = 800, .h = 600 };
     const theme = &tokens.dark_theme;
@@ -566,14 +567,17 @@ test "an option menu in the liquid table opens on an opaque surface without ente
     const made = try options(a, theme, .liquid, &anchor, 5, rect, screen, &choices, "a");
     const style = made.list[0].style;
     try std.testing.expect(style.motion == null and style.origin == null);
-    try std.testing.expect(style.paint.?.glass == null and style.paint.?.shadow != null);
+    try std.testing.expect(style.paint.?.glass == null and style.paint.?.shadow == null);
     try std.testing.expectEqual(@as(usize, 5), made.list.len);
     try std.testing.expect(made.list[1].widget == .item);
+    try std.testing.expectEqualStrings("en", made.list[1].language);
     try std.testing.expectEqual(@as(f32, 36), made.list[1].style.min_height);
     try std.testing.expectEqual(@as(f32, 36), made.list[1].style.height.?);
     try std.testing.expectEqual(@as(f32, 122), style.height.?);
     try std.testing.expect(!style.scroll_y);
-    try std.testing.expect(!made.list[1].style.paint.?.hide_label);
+    try std.testing.expect(made.list[1].style.paint == null);
+    try std.testing.expect(made.list[2].style.paint == null);
+    try std.testing.expectEqual(theme.accent, made.list[2].style.background);
     try std.testing.expectEqual(made.list[3].style, made.list[4].style);
     try std.testing.expect(made.list[3].style.paint == null);
     const many: [9]types.ChoiceOption = @splat(.{ .id = "x", .label = "X" });
@@ -780,7 +784,7 @@ test "handleKey navigates enabled menu rows, picks on enter, and closes on escap
         lay.gpa.free(lay.hover.id);
         lay.gpa.free(lay.host.id);
     }
-    const scenes = [_]interact.Scene{
+    var scenes = [_]interact.Scene{
         .{ .id = scene_id, .list = overlay.?.list, .boxes = &.{} },
     };
     var ix = fixtures.interact(std.testing.allocator, .{
@@ -803,6 +807,26 @@ test "handleKey navigates enabled menu rows, picks on enter, and closes on escap
     try std.testing.expect(handleKey(&overlay, &ix, up_k) == .consumed);
     try std.testing.expectEqualStrings("a", ix.focused().?);
     try std.testing.expect(handleKey(&overlay, &ix, esc_k) == .close);
+    var many: [140]types.ChoiceOption = undefined;
+    for (&many, 0..) |*slot, idx| {
+        const id = try std.fmt.allocPrint(arena.allocator(), "item-{d}", .{idx});
+        slot.* = .{ .id = id, .label = id };
+    }
+    var big: ?Overlay = try options(
+        arena.allocator(),
+        &tokens.dark_theme,
+        .standard,
+        &anchor,
+        1,
+        .{ .x = 0, .y = 0, .w = 100, .h = 24 },
+        .{ .x = 0, .y = 0, .w = 400, .h = 400 },
+        &many,
+        "item-0",
+    );
+    scenes[0].list = big.?.list;
+    try std.testing.expect(handleKey(&big, &ix, up_k) == .consumed);
+    try std.testing.expectEqualStrings("item-139", ix.focused().?);
+    try std.testing.expectEqualStrings("item-139", handleKey(&big, &ix, enter_k).pick.id);
 }
 
 test "TipTracker schedules tooltip on hover, opens on poll, and closes on leave" {
