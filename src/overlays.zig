@@ -15,16 +15,13 @@ const Rect = units.Rect;
 pub const scene_id: u32 = 0xffff0000;
 const overlay_paint: types.Paint = .{ .z_index = 1000 };
 const tip_offset = [2]f32{ 12, 20 };
-const float_shadow = tokens.shadow.dark.float;
 pub const surface: glass.Options = .{ .preset = .surface };
-const float_paint: types.Paint = .{ .z_index = 1000, .shadow = float_shadow };
+const float_paint: types.Paint = .{ .z_index = 1000, .shadow = tokens.shadow.dark.float };
 const row_paint: types.Paint = .{ .hide_label = true };
 const pick_type: types.Paint = .{ .font_weight = 500 };
-const check_paint: types.Paint = .{
-    .symbol = icons.symbol(.check, 1, false),
-    .hide_label = true,
-};
+const check_paint: types.Paint = .{ .symbol = icons.symbol(.check, 1, false), .hide_label = true };
 const col_style: types.Style = .{ .grow = 1, .gap = 2 };
+const pick_pad: [4]f32 = .{ 6, 36, 6, 10 };
 const lens_type: types.Paint = .{
     .font_weight = 700,
     .font_families = tokens.font.mono,
@@ -88,9 +85,9 @@ fn boxed(arena: Allocator, style: types.Style) !*const types.Style {
 const OptionStyles = struct {
     overlay: types.Style,
     row: [2][2]types.Style = .{ @splat(.{}), @splat(.{}) },
-    head: [2][2]types.Style = .{ @splat(.{}), @splat(.{}) },
+    head: [2]types.Style = @splat(.{}),
     sub: types.Style,
-    check: types.Style,
+    check: [2]types.Style,
 };
 
 fn appendOption(
@@ -100,7 +97,6 @@ fn appendOption(
     scale: f32,
     option: types.ChoiceOption,
     picked: bool,
-    wet: bool,
 ) !void {
     const nl = std.mem.indexOfScalar(u8, option.label, '\n');
     const head = if (nl) |k| option.label[0..k] else option.label;
@@ -112,7 +108,7 @@ fn appendOption(
         .id = option.id,
         .parent = 0,
         .end = btn_at + 1,
-        .widget = if (wet) .{ .item = head } else .{ .button = head },
+        .widget = .{ .item = head },
         .style = &styles.row[t][p],
         .label = head,
         .enabled = option.enabled,
@@ -120,7 +116,7 @@ fn appendOption(
         .active = true,
         .text_scale = scale,
     });
-    const text_parent = if (sub.len > 0) blk: {
+    if (sub.len > 0) {
         const col_at: u32 = @intCast(out.items.len);
         try out.append(arena, .{
             .id = "opt-col",
@@ -130,32 +126,31 @@ fn appendOption(
             .style = &col_style,
             .text_scale = scale,
         });
-        break :blk col_at;
-    } else btn_at;
-    try out.append(arena, .{
-        .id = "opt-head",
-        .parent = text_parent,
-        .end = @intCast(out.items.len + 1),
-        .widget = .{ .text = head },
-        .style = &styles.head[t][p],
-        .label = head,
-        .text_scale = scale,
-    });
-    if (sub.len > 0) try out.append(arena, .{
-        .id = "opt-sub",
-        .parent = text_parent,
-        .end = @intCast(out.items.len + 1),
-        .widget = .{ .text = sub },
-        .style = &styles.sub,
-        .label = sub,
-        .text_scale = scale,
-    });
+        try out.append(arena, .{
+            .id = "opt-head",
+            .parent = col_at,
+            .end = col_at + 2,
+            .widget = .{ .text = head },
+            .style = &styles.head[p],
+            .label = head,
+            .text_scale = scale,
+        });
+        try out.append(arena, .{
+            .id = "opt-sub",
+            .parent = col_at,
+            .end = col_at + 3,
+            .widget = .{ .text = sub },
+            .style = &styles.sub,
+            .label = sub,
+            .text_scale = scale,
+        });
+    }
     if (picked) try out.append(arena, .{
         .id = "opt-check",
         .parent = btn_at,
         .end = @intCast(out.items.len + 1),
         .widget = .container,
-        .style = &styles.check,
+        .style = &styles.check[t],
     });
     out.items[btn_at].end = @intCast(out.items.len);
 }
@@ -177,7 +172,7 @@ pub fn options(
     for (list) |opt| {
         const two = std.mem.indexOfScalar(u8, opt.label, '\n') != null;
         est_h += (if (two) @as(f32, 48) else 36) * scale;
-        cap += if (two) 4 else 2;
+        cap += if (two) 4 else 1;
     }
     const w = @max(rect.w, 200);
     const pop_h = @min(est_h, 280);
@@ -187,7 +182,16 @@ pub fn options(
         @max(8, @min(rect.x, screen.w - w - 8))
     else
         @max(0, rect.x + @min(0, rect.w - w));
-    const wet = table == .liquid;
+    const low: f32 = if (table == .liquid) 36 else 34;
+    const row_h = @max(low * scale, 12 * scale * tokens.font.line_height + 12);
+    const check: types.Style = .{
+        .width = 14,
+        .height = 14,
+        .foreground = theme.accent,
+        .paint = &check_paint,
+    };
+    var flat_check = check;
+    flat_check.inset = .{ null, @max(0, (row_h - 14) / 2 - 6), -26, null };
     const styles = try arena.create(OptionStyles);
     styles.* = .{
         .overlay = .{
@@ -204,31 +208,27 @@ pub fn options(
             .max_height = 280,
         },
         .sub = .{ .full_width = true, .font_size = 11, .foreground = theme.dim },
-        .check = .{ .width = 14, .height = 14, .foreground = theme.accent, .paint = &check_paint },
+        .check = .{ flat_check, check },
     };
-    const low: f32 = if (wet) 36 else 34;
-    for ([_]bool{ false, true }, 0..) |two, t| for ([_]bool{ false, true }, 0..) |picked, p| {
+    for ([_]bool{ false, true }, 0..) |picked, p| {
         const ink = if (picked) theme.text else theme.text_secondary;
-        styles.row[t][p] = .{
-            .row = true,
-            .center = true,
+        const pt: ?*const types.Paint = if (picked) &pick_type else null;
+        styles.head[p] = .{ .full_width = true, .font_size = 13, .foreground = ink, .paint = pt };
+        for ([_]bool{ false, true }, 0..) |two, t| styles.row[t][p] = .{
+            .row = two,
+            .center = two,
             .full_width = true,
             .min_height = (if (two) 46 else low) * scale,
             .padding = .{ 10, 6 },
-            .gap = 12,
+            .padding_edges = if (!two and picked) pick_pad else null,
+            .gap = if (two) 12 else 0,
             .radius = tokens.radius.md,
+            .font_size = 12,
             .background = if (picked) theme.accent_subtle else @splat(0),
             .foreground = ink,
-            .paint = &row_paint,
+            .paint = if (two) &row_paint else pt,
         };
-        styles.head[t][p] = .{
-            .full_width = two,
-            .grow = if (two) 0 else 1,
-            .font_size = if (two) 13 else 12,
-            .foreground = ink,
-            .paint = if (picked) &pick_type else null,
-        };
-    };
+    }
     var out: std.ArrayList(types.Node) = .empty;
     try out.ensureTotalCapacity(arena, cap);
     try out.append(arena, .{
@@ -243,14 +243,13 @@ pub fn options(
     for (list, 0..) |option, opt_idx| {
         const picked = if (selected) |id| std.mem.eql(u8, id, option.id) else false;
         if (picked) initial = opt_idx;
-        try appendOption(arena, &out, styles, scale, option, picked, wet);
+        try appendOption(arena, &out, styles, scale, option, picked);
     }
     out.items[0].end = @intCast(out.items.len);
-    const aid = try arena.dupe(u8, anchor.id);
     return .{
         .list = out.items,
         .anchor_scene = scene,
-        .anchor_id = aid,
+        .anchor_id = try arena.dupe(u8, anchor.id),
         .focus = initial,
     };
 }
@@ -538,6 +537,11 @@ test "an option overlay is one container with left-aligned option rows, check ma
     try std.testing.expectEqual(@as(f32, 592), flipped.list[0].style.position.?[0]);
     try std.testing.expectEqualStrings("one", made.list[1].id);
     try std.testing.expectEqualStrings("One", made.list[1].label);
+    try std.testing.expectEqual(@as(usize, 7), made.list.len);
+    try std.testing.expectEqualStrings("opt-sub", made.list[4].id);
+    try std.testing.expectEqualStrings("two", made.list[5].id);
+    try std.testing.expectEqualStrings("opt-check", made.list[6].id);
+    try std.testing.expectEqual(@as(usize, 6), flipped.list.len);
     try std.testing.expectEqual(@as(usize, 1), made.focus);
     try std.testing.expectEqual(@as(u32, 5), made.anchor_scene);
     try std.testing.expectEqualStrings("menu", made.anchor_id);
@@ -560,9 +564,12 @@ test "an option menu in the liquid table opens on an opaque surface without ente
     const style = made.list[0].style;
     try std.testing.expect(style.motion == null and style.origin == null);
     try std.testing.expect(style.paint.?.glass == null and style.paint.?.shadow != null);
+    try std.testing.expectEqual(@as(usize, 5), made.list.len);
     try std.testing.expect(made.list[1].widget == .item);
     try std.testing.expectEqual(@as(f32, 36), made.list[1].style.min_height);
-    try std.testing.expectEqual(made.list[4].style, made.list[6].style);
+    try std.testing.expect(!made.list[1].style.paint.?.hide_label);
+    try std.testing.expectEqual(made.list[3].style, made.list[4].style);
+    try std.testing.expect(made.list[3].style.paint == null);
 }
 
 const Opened = struct { sent: usize, again: usize, busy: bool, joined: bool };
