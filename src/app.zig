@@ -655,53 +655,55 @@ pub const Driver = struct {
                 d.stale = true;
                 d.requestFrame();
             },
-            else => if (d.ready) {
-                _ = d.event_arena.reset(arena_keep);
-                d.armRelease();
-                const scaled = overlays.scaleEvent(event, d.painter.zoom);
-                if (overlays.outsidePress(d.overlay, d.interact, scaled)) {
-                    d.window.draw_now = true;
-                    return d.closeOverlay();
-                }
-                const arena = d.event_arena.allocator();
-                const modal = if (d.overlay) |o| !o.tip and scaled == .key else false;
-                if (modal and onKey(d, scaled.key)) {
-                    d.interact.input_ns = units.clock(.MONOTONIC);
-                    d.window.draw_now = true;
-                    return;
-                }
-                d.interact.event(arena, scaled);
-                if (d.interact.close_asked) return d.host.close(d.host.context, .requested);
-                if (d.interact.key_left) {
-                    d.interact.key_left = false;
-                    const leaves = comptime @hasDecl(window.Window, "keyLeft");
-                    if (leaves) d.window.keyLeft(event.key.code);
-                }
-                if (!d.interact.down and d.zoom != d.painter.zoom) {
-                    _ = d.applyDisplay(.{ .zoom = d.zoom });
-                }
-                const prev_due = d.tip_tracker.due_ms;
-                if (d.tip_tracker.noteInput(&d.overlay, d.interact, scaled, wallMs())) {
-                    d.stale = true;
-                    d.requestFrame();
-                }
-                if (d.tip_tracker.due_ms != prev_due) d.timed();
-                const theme = d.hostTheme();
-                if (overlays.stepLens(
-                    &d.tips,
-                    &d.overlay,
-                    &d.tip_tracker,
-                    d.interact,
-                    arena,
-                    if (theme) |*th| th else null,
-                    scaled,
-                    wallMs(),
-                )) {
-                    d.stale = true;
-                    d.requestFrame();
-                    d.timed();
-                }
-            },
+            else => if (d.ready) d.onInput(event),
+        }
+    }
+
+    fn onInput(d: *Driver, event: window.Event) void {
+        _ = d.event_arena.reset(arena_keep);
+        d.armRelease();
+        const scaled = overlays.scaleEvent(event, d.painter.zoom);
+        if (overlays.outsidePress(d.overlay, d.interact, scaled)) {
+            d.window.draw_now = true;
+            return d.closeOverlay();
+        }
+        const arena = d.event_arena.allocator();
+        const modal = if (d.overlay) |o| !o.tip and scaled == .key else false;
+        if (modal and onKey(d, scaled.key)) {
+            d.interact.input_ns = units.clock(.MONOTONIC);
+            d.window.draw_now = true;
+            return;
+        }
+        d.interact.event(arena, scaled);
+        if (d.interact.close_asked) return d.host.close(d.host.context, .requested);
+        if (d.interact.key_left) {
+            d.interact.key_left = false;
+            const leaves = comptime @hasDecl(window.Window, "keyLeft");
+            if (leaves) d.window.keyLeft(event.key.code);
+        }
+        if (!d.interact.down and d.zoom != d.painter.zoom) {
+            _ = d.applyDisplay(.{ .zoom = d.zoom });
+        }
+        const prev_due = d.tip_tracker.due_ms;
+        if (d.tip_tracker.noteInput(&d.overlay, d.interact, scaled, wallMs())) {
+            d.stale = true;
+            d.requestFrame();
+        }
+        if (d.tip_tracker.due_ms != prev_due) d.timed();
+        const theme = d.hostTheme();
+        if (overlays.stepLens(
+            &d.tips,
+            &d.overlay,
+            &d.tip_tracker,
+            d.interact,
+            arena,
+            if (theme) |*th| th else null,
+            scaled,
+            wallMs(),
+        )) {
+            d.stale = true;
+            d.requestFrame();
+            d.timed();
         }
     }
 
