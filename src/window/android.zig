@@ -208,6 +208,8 @@ const Shared = struct {
     period_ns: u64 = 0,
     cb_ns: std.atomic.Value(u64) = .init(0),
     in_ns: std.atomic.Value(u64) = .init(0),
+    cpu: units.ThreadCpu = .{},
+    cb_cpu: std.atomic.Value(u64) = .init(0),
     owned: bool = false,
     running: bool = false,
     notes: handover.Ring(Note, note_limit) = .{},
@@ -317,6 +319,7 @@ pub const Window = struct {
     ) api.Error!*Window {
         _ = options;
         _ = linux.syscall3(.setpriority, 0, 0, @bitCast(@as(isize, -4)));
+        shared.cpu.adopt();
         const s = hold();
         const known = s.wake;
         const choreographer = s.choreographer;
@@ -526,6 +529,7 @@ pub const Window = struct {
     }
 
     fn frameReady(win: *Window) void {
+        win.frames.go_cpu_ns = units.clock(.THREAD_CPUTIME_ID);
         win.refresh(true);
     }
 
@@ -544,6 +548,7 @@ pub const Window = struct {
         if (step == .idle) return;
         win.frames.cb_ns = shared.cb_ns.load(.acquire);
         win.frames.in_ns = shared.in_ns.load(.acquire);
+        win.frames.cb_cpu_ns = shared.cb_cpu.load(.acquire);
         win.draw_now = false;
         if (!shown) return;
         if (win.choreographer) |known| AChoreographer_postFrameCallback64(known, &onRefresh, null);
@@ -552,6 +557,7 @@ pub const Window = struct {
     }
 
     fn ready(win: *Window, readiness: loop.Readiness) void {
+        win.frames.go_cpu_ns = units.clock(.THREAD_CPUTIME_ID);
         if (readiness.readable) _ = win.wake.drain();
         win.inside = true;
         win.sync();
@@ -774,6 +780,7 @@ fn adoptProperties() void {
 
 fn onRefresh(frame_ns: i64, _: ?*anyopaque) callconv(.c) void {
     shared.cb_ns.store(loop.monotonicNs(), .release);
+    shared.cb_cpu.store(shared.cpu.read(), .release);
     change("refreshed", @as(u64, @intCast(@max(frame_ns, 0))));
 }
 

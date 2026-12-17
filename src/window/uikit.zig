@@ -258,6 +258,8 @@ pub const Window = struct {
     vsync: std.atomic.Value(u64) = .init(0),
     cb_ns: std.atomic.Value(u64) = .init(0),
     in_ns: std.atomic.Value(u64) = .init(0),
+    cpu: units.ThreadCpu = .{},
+    cb_cpu: std.atomic.Value(u64) = .init(0),
     shown: bool = false,
     background: bool = false,
     pressing: bool = false,
@@ -287,8 +289,11 @@ pub const Window = struct {
         options: api.Options,
         sink: api.Sink,
     ) api.Error!*Window {
-        _ = std.c.pthread_set_qos_class_self_np(.USER_INTERACTIVE, 0);
-        if (pthread_main_np() == 0) return onMain(open, .{ gpa, events, options, sink });
+        if (pthread_main_np() == 0) {
+            const made = try onMain(open, .{ gpa, events, options, sink });
+            made.cpu.adopt();
+            return made;
+        }
         const s = load() catch return failed("load");
         const pool = s.rt.objc_autoreleasePoolPush();
         defer s.rt.objc_autoreleasePoolPop(pool);
@@ -547,6 +552,7 @@ pub const Window = struct {
     }
 
     fn ready(w: *Window, readiness: loop.Readiness) void {
+        w.frames.go_cpu_ns = units.clock(.THREAD_CPUTIME_ID);
         if (readiness.readable) _ = w.wake.?.drain();
         const rt = w.shared.rt;
         const pool = rt.objc_autoreleasePoolPush();
@@ -645,6 +651,7 @@ pub const Window = struct {
     }
 
     fn frameReady(w: *Window) void {
+        w.frames.go_cpu_ns = units.clock(.THREAD_CPUTIME_ID);
         w.refresh(null);
     }
 
@@ -656,6 +663,7 @@ pub const Window = struct {
         if (step == .idle) return w.ticking.store(false, .release);
         w.frames.cb_ns = w.cb_ns.load(.acquire);
         w.frames.in_ns = w.in_ns.load(.acquire);
+        w.frames.cb_cpu_ns = w.cb_cpu.load(.acquire);
         w.draw_now = false;
         if (w.background) return;
         if (!w.shown) {
@@ -711,6 +719,7 @@ fn refreshed(self: Id, _: Sel, link: Id) callconv(.c) void {
     const w = owner(self) orelse return send(void, link, "setPaused:", .{@as(u8, 1)});
     if (!w.ticking.load(.acquire)) return send(void, link, "setPaused:", .{@as(u8, 1)});
     w.cb_ns.store(loop.monotonicNs(), .release);
+    w.cb_cpu.store(w.cpu.read(), .release);
     const age: f64 = @max(w.shared.media_time() - send(f64, link, "timestamp", .{}), 0);
     w.vsync.store(loop.monotonicNs() -| @as(u64, @intFromFloat(age * std.time.ns_per_s)), .release);
     if (w.wake) |waker| waker.wake();

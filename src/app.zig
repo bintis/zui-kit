@@ -1023,8 +1023,9 @@ fn writeFrame(
         try w.print("\t{t}_us={d}", .{ phase, spent.get(phase) / std.time.ns_per_us });
     }
     try units.writeFields(w, work);
-    const marks = .{ gate.vsync_ns orelse 0, gate.cb_ns, gate.in_ns };
-    try w.print("\tvsync_ns={d}\tcb_ns={d}\tin_ns={d}\n", marks);
+    const marks = .{ gate.vsync_ns orelse 0, gate.cb_ns, gate.in_ns, @intFromBool(gate.timed) };
+    try w.print("\tvsync_ns={d}\tcb_ns={d}\tin_ns={d}\ttimed={d}", marks);
+    try w.print("\tcb_cpu_ns={d}\tgo_cpu_ns={d}\n", .{ gate.cb_cpu_ns, gate.go_cpu_ns });
 }
 
 const Owners = struct {
@@ -1062,20 +1063,35 @@ test "a frame trace line keeps its seven leading fields, names each phase, then 
     var buffer: [1024]u8 = undefined;
     var w: std.Io.Writer = .fixed(&buffer);
     const work: units.Work = .{ .shapes = 106, .new_glyphs = 200, .face_opens = 2, .minflt = 1810 };
-    const times: units.FrameGate = .{ .vsync_ns = 733_000, .cb_ns = 733_400, .in_ns = 731_000 };
+    const times: units.FrameGate = .{
+        .vsync_ns = 733_000,
+        .cb_ns = 733_400,
+        .in_ns = 731_000,
+        .timed = true,
+        .cb_cpu_ns = 52_000,
+        .go_cpu_ns = 52_300,
+    };
     try writeFrame(&w, .{ 734_000, 49_000, 11, 12, 1004, 2, 10 }, &spent, work, times);
     try std.testing.expectEqualStrings("frame\t734000\t49000\t11\t12\t1004\t2\t10" ++
         "\tevent_us=1\tcompose_us=2\tlayout_us=3\tshape_us=4\tglyph_us=5" ++
         "\tpaint_us=6\tpicture_us=7\tsubmit_us=8\ttrace_us=9" ++
         "\tshapes=106\tnew_glyphs=200\tface_opens=2\tnew_chains=0\tserved=0\tserved_ns=0" ++
         "\ttaken=0\town=0\town_ns=0\tmiss_new=0\tmiss_limit=0\tchain_key=0" ++
-        "\tminflt=1810\tvsync_ns=733000\tcb_ns=733400\tin_ns=731000\n", w.buffered());
+        "\tminflt=1810\tvsync_ns=733000\tcb_ns=733400\tin_ns=731000\ttimed=1" ++
+        "\tcb_cpu_ns=52000\tgo_cpu_ns=52300\n", w.buffered());
     const most = std.math.maxInt(u64);
     spent = .initFill(most);
     w = .fixed(&buffer);
     var full: units.Work = .{};
     inline for (@typeInfo(units.Work).@"struct".field_names) |name| @field(full, name) = most;
-    const top: units.FrameGate = .{ .vsync_ns = most, .cb_ns = most, .in_ns = most };
+    const top: units.FrameGate = .{
+        .vsync_ns = most,
+        .cb_ns = most,
+        .in_ns = most,
+        .timed = true,
+        .cb_cpu_ns = most,
+        .go_cpu_ns = most,
+    };
     try writeFrame(&w, @splat(most), &spent, full, top);
     try std.testing.expect(std.mem.endsWith(u8, w.buffered(), "\n"));
 }

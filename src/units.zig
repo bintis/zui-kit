@@ -38,6 +38,9 @@ pub const FrameGate = struct {
     vsync_ns: ?u64 = null,
     cb_ns: u64 = 0,
     in_ns: u64 = 0,
+    timed: bool = false,
+    cb_cpu_ns: u64 = 0,
+    go_cpu_ns: u64 = 0,
     begun_ns: u64 = 0,
     shown_ns: u64 = 0,
 
@@ -63,6 +66,7 @@ pub const FrameGate = struct {
         g.wanted = soon;
         if (soon) return .wait;
         g.begun_ns = slot;
+        g.timed = timed;
         return .draw;
     }
 
@@ -79,6 +83,41 @@ pub const FrameGate = struct {
         return (2 * std.time.ms_per_s + rate - 1) / rate;
     }
 };
+pub const ThreadCpu = struct {
+    id: std.atomic.Value(u32) = .init(0),
+
+    pub fn adopt(t: *ThreadCpu) void {
+        const id: u32 = switch (builtin.os.tag) {
+            .linux => (~@as(u32, @bitCast(linux.gettid())) << 3) | 6,
+            .ios, .macos => pthread_mach_thread_np(std.c.pthread_self()),
+            else => 0,
+        };
+        t.id.store(id, .release);
+    }
+
+    pub fn read(t: *const ThreadCpu) u64 {
+        const id = t.id.load(.acquire);
+        if (id == 0) return 0;
+        if (builtin.os.tag == .linux) {
+            var stamp: linux.timespec = undefined;
+            const which: isize = @as(i32, @bitCast(id));
+            const rc = linux.syscall2(.clock_gettime, @bitCast(which), @intFromPtr(&stamp));
+            if (linux.errno(rc) != .SUCCESS) return 0;
+            const nsec: u64 = @intCast(stamp.nsec);
+            return @as(u64, @intCast(stamp.sec)) * std.time.ns_per_s + nsec;
+        }
+        if (builtin.os.tag != .ios and builtin.os.tag != .macos) return 0;
+        var info: std.c.thread_basic_info = undefined;
+        var count = std.c.THREAD.BASIC.INFO_COUNT;
+        if (std.c.thread_info(id, std.c.THREAD.BASIC.INFO, @ptrCast(&info), &count) != 0) return 0;
+        const user = info.user_time;
+        const system = info.system_time;
+        const seconds = @as(i64, user.seconds) + system.seconds;
+        const us = seconds * std.time.us_per_s + user.microseconds + system.microseconds;
+        return @as(u64, @intCast(@max(us, 0))) * std.time.ns_per_us;
+    }
+};
+extern "c" fn pthread_mach_thread_np(thread: std.c.pthread_t) std.c.mach_port_t;
 const k32 = struct {
     extern "kernel32" fn GetCurrentThread() callconv(.winapi) ?*anyopaque;
     extern "kernel32" fn GetThreadTimes(?*anyopaque, *u64, *u64, *u64, *u64) callconv(.winapi) i32;
@@ -510,7 +549,7 @@ test "FrameGate presents once in each display period after input at 120 Hz" {
     try std.testing.expectEqual(@as(u32, 20), frames);
 }
 
-test "FrameGate holds a timer frame to the next display callback at 120 Hz" {
+test "FrameGate holds a timer frame to the next display callback and marks timer frames" {
     const p: u64 = std.time.ns_per_s / 120;
     const ms = std.time.ns_per_ms;
     var g: FrameGate = .{};
@@ -525,6 +564,7 @@ test "FrameGate holds a timer frame to the next display callback at 120 Hz" {
     try std.testing.expect(g.refresh(true, true, false, 12 * p + 2 * ms, p) == .wait);
     try std.testing.expect(!g.request(0));
     try std.testing.expect(g.refresh(false, true, false, 13 * p, p) == .draw);
+    try std.testing.expect(!g.timed);
     g.presented(true);
     try std.testing.expect(!g.request(9));
     try std.testing.expect(g.refresh(false, true, false, 14 * p, p) == .draw);
@@ -532,6 +572,19 @@ test "FrameGate holds a timer frame to the next display callback at 120 Hz" {
     try std.testing.expect(g.refresh(false, true, false, 15 * p, p) == .idle);
     try std.testing.expect(g.request(0));
     try std.testing.expect(g.refresh(true, true, true, 15 * p + 3 * ms, p) == .draw);
+    try std.testing.expect(g.timed);
+}
+
+test "ThreadCpu reads the CPU clock of the thread that adopted it" {
+    const known = builtin.os.tag == .linux or builtin.os.tag == .ios or builtin.os.tag == .macos;
+    if (!known) return error.SkipZigTest;
+    var cpu: ThreadCpu = .{};
+    try std.testing.expectEqual(@as(u64, 0), cpu.read());
+    cpu.adopt();
+    const before = clock(.THREAD_CPUTIME_ID) / std.time.ns_per_us;
+    const read = cpu.read() / std.time.ns_per_us;
+    const after = clock(.THREAD_CPUTIME_ID) / std.time.ns_per_us + 1;
+    try std.testing.expect(read + 1 >= before and read <= after);
 }
 
 test "an arena on pages grows in place and keeps its touched pages after a reset" {
