@@ -16,6 +16,12 @@ const InputQueue = opaque {};
 const InputEvent = opaque {};
 const Looper = opaque {};
 const Choreographer = opaque {};
+const HintSession = opaque {};
+const Hint = struct {
+    session: *HintSession,
+    report: *const fn (*HintSession, i64) callconv(.c) c_int,
+    close: *const fn (*HintSession) callconv(.c) void,
+};
 const Refresh = *const fn (i64, ?*anyopaque) callconv(.c) void;
 const Configuration = opaque {};
 const SensorManager = opaque {};
@@ -159,6 +165,7 @@ const line_limit = 1000;
 const log_tag = "zui-kit";
 const log_info = 4;
 const log_warn = 5;
+const hint_target_ns: i64 = std.time.ns_per_s / 120;
 
 const Key = struct {
     sym: u32,
@@ -310,6 +317,7 @@ pub const Window = struct {
     flushing: bool = false,
     vm: ?Vm = null,
     env: ?Env = null,
+    hint: ?Hint = null,
 
     pub fn open(
         gpa: std.mem.Allocator,
@@ -342,6 +350,9 @@ pub const Window = struct {
             .wake = waker,
             .choreographer = choreographer,
         };
+        win.hint = openHint();
+        const told = if (win.hint == null) "frame hint: off" else "frame hint: on, 8.33 ms target";
+        _ = __android_log_write(log_info, log_tag, told);
         win.timer = events.addTimer(.init(win, frameReady)) catch return error.Unavailable;
         errdefer events.removeTimer(win.timer.?);
         const cb = loop.SourceCallback.init(win, ready);
@@ -366,6 +377,7 @@ pub const Window = struct {
         win.events.unwatch(&win.watcher);
         if (win.timer) |t| win.events.removeTimer(t);
         if (win.native) |native| ANativeWindow_release(native);
+        if (win.hint) |h| h.close(h.session);
         const s = hold();
         s.owned = false;
         const ack = s.ack;
@@ -414,6 +426,9 @@ pub const Window = struct {
 
     pub fn presented(win: *Window, drawn: bool) void {
         win.frames.presented(drawn);
+        const h = win.hint orelse return;
+        const spent: i64 = @intCast(loop.monotonicNs() -| win.events.now());
+        if (drawn) _ = h.report(h.session, @max(spent, 1));
     }
 
     pub fn blurBehind(_: *Window, _: bool) bool {
@@ -722,6 +737,24 @@ pub const Window = struct {
         }
     }
 };
+
+fn openHint() ?Hint {
+    const lib = std.c.dlopen("libandroid.so", .{ .NOW = true }) orelse return null;
+    const get = std.c.dlsym(lib, "APerformanceHint_getManager") orelse return null;
+    const create = std.c.dlsym(lib, "APerformanceHint_createSession") orelse return null;
+    const report = std.c.dlsym(lib, "APerformanceHint_reportActualWorkDuration") orelse return null;
+    const close = std.c.dlsym(lib, "APerformanceHint_closeSession") orelse return null;
+    const Manager = *const fn () callconv(.c) ?*anyopaque;
+    const Create = *const fn (*anyopaque, [*]const i32, usize, i64) callconv(.c) ?*HintSession;
+    const manager = @as(Manager, @ptrCast(@alignCast(get)))() orelse return null;
+    const tids = [1]i32{linux.gettid()};
+    const make: Create = @ptrCast(@alignCast(create));
+    return .{
+        .session = make(manager, &tids, tids.len, hint_target_ns) orelse return null,
+        .report = @ptrCast(@alignCast(report)),
+        .close = @ptrCast(@alignCast(close)),
+    };
+}
 
 fn pointerAt(at: [2]f32, scale: f32, button: u32, meta: i32) api.Pointer {
     return .{
