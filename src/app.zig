@@ -749,7 +749,7 @@ pub const Driver = struct {
         };
         if (d.interact.close_asked) return d.host.close(d.host.context, .requested);
         if (d.overlay) |*o| {
-            overlays.refit(o, d.layout, d.overlay_arena.allocator(), scenes.items, ns);
+            overlays.refit(o, d.layout, scenes.items, ns);
             o.boxes = d.layout.arrange(arena, .{
                 .scene = o.scene,
                 .list = o.list,

@@ -31,7 +31,8 @@ pub const Job = struct {
 };
 
 pub const File = struct {
-    path: ?[:0]u8 = null,
+    name: [1024]u8 = undefined,
+    path: ?[:0]const u8 = null,
     blob: ?*c.hb_blob_t = null,
     state: std.atomic.Value(u32) = .init(free),
 };
@@ -120,7 +121,7 @@ pub const Ring = struct {
         settle(&r.states[hint - 1]);
     }
 
-    pub fn map(r: *Ring, gpa: Allocator, path: []const u8) void {
+    pub fn map(r: *Ring, path: []const u8) void {
         var open: ?*File = null;
         for (&r.files) |*file| {
             const held = file.path orelse {
@@ -130,11 +131,11 @@ pub const Ring = struct {
             if (std.mem.eql(u8, held, path)) return;
         }
         const file = open orelse return;
-        file.path = gpa.dupeSentinel(u8, path, 0) catch return;
+        file.path = std.mem.printSentinel(&file.name, "{s}", .{path}, 0) catch return;
         file.state.store(posted, .release);
     }
 
-    pub fn mapped(r: *Ring, gpa: Allocator, path: []const u8) ?*c.hb_blob_t {
+    pub fn mapped(r: *Ring, path: []const u8) ?*c.hb_blob_t {
         for (&r.files) |*file| {
             const held = file.path orelse continue;
             if (!std.mem.eql(u8, held, path)) continue;
@@ -142,7 +143,6 @@ pub const Ring = struct {
             settle(&file.state);
             const blob = file.blob;
             file.blob = null;
-            gpa.free(held);
             file.path = null;
             file.state.store(free, .release);
             return blob;
@@ -204,7 +204,7 @@ pub const Ring = struct {
         r.bench.store(idle, .release);
         for (&r.states) |*state| while (state.load(.acquire) == dropped) std.atomic.spinLoopHint();
         for (&r.files) |*file| {
-            const blob = r.mapped(gpa, file.path orelse continue) orelse continue;
+            const blob = r.mapped(file.path orelse continue) orelse continue;
             c.hb_blob_destroy(blob);
         }
     }

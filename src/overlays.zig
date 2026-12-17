@@ -454,28 +454,18 @@ pub fn anchorRect(
     return r;
 }
 
-pub fn refit(
-    o: *Overlay,
-    lay: *layout.Layout,
-    arena: Allocator,
-    scenes: []const interact.Scene,
-    now_ns: u64,
-) void {
+pub fn refit(o: *Overlay, lay: *layout.Layout, scenes: []const interact.Scene, now_ns: u64) void {
     const screen = lay.screen;
     if (o.screen.w == 0 or std.meta.eql(o.screen, screen)) return;
     o.screen = screen;
-    const root = o.list[0];
+    const root = &o.list[0];
     const w = root.style.width orelse return;
     const old = root.style.position orelse return;
     const to = if (anchorIn(o, lay, scenes, now_ns)) |r| placeBy(r, screen, w, o.tall).at else old;
-    var style = root.style.*;
-    style.position = .{
+    @constCast(root.style).position = .{
         std.math.clamp(to[0], 0, @max(0, screen.w - w)),
         std.math.clamp(to[1], 0, @max(0, screen.h - o.tall)),
     };
-    const copy = arena.dupe(types.Node, o.list) catch return;
-    copy[0].style = boxed(arena, style) catch return;
-    o.list = copy;
 }
 
 fn anchorIn(
@@ -752,7 +742,7 @@ test "an open option list gets a place inside the new screen after a size change
     const places = [_][2]f32{ .{ 200, 218 }, .{ 192, 172 } };
     for ([_][]const interact.Scene{ &.{}, &scenes }, places) |seen, want| {
         o.screen = wide;
-        refit(&o, l, a, seen, 0);
+        refit(&o, l, seen, 0);
         const p = o.list[0].style.position.?;
         try std.testing.expectEqual(want, p);
         try std.testing.expect(p[0] + o.list[0].style.width.? <= small.w);

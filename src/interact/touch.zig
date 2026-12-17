@@ -59,12 +59,13 @@ fn slot(s: *State, id: u32) ?*Contact {
     return null;
 }
 
-fn remove(s: *State, id: u32) void {
+fn remove(s: *State, id: u32) ?*const Contact {
     const k = for (s.held[0..s.count], 0..) |c, n| {
         if (c.id == id) break n;
-    } else return;
+    } else return null;
     s.count -= 1;
-    s.held[k] = s.held[s.count];
+    if (k < s.count) std.mem.swap(Contact, &s.held[k], &s.held[s.count]);
+    return &s.held[s.count];
 }
 
 fn first(s: *const State, id: u32) bool {
@@ -168,9 +169,7 @@ fn pan(i: *Interact, from: [2]f32, to: [2]f32, now_ns: u64) bool {
 
 fn up(i: *Interact, arena: Allocator, id: u32, end: [2]f32, now_ns: u64) bool {
     const s = &i.touch;
-    const c = (slot(s, id) orelse return false).*;
-    const at = c.at;
-    remove(s, id);
+    const c = remove(s, id) orelse return false;
     if (!first(s, id)) return false;
     disarm(i);
     const mode = s.mode;
@@ -179,7 +178,7 @@ fn up(i: *Interact, arena: Allocator, id: u32, end: [2]f32, now_ns: u64) bool {
     defer i.assign(&s.from, 0, null);
     switch (mode) {
         .tap, .drag => {
-            ptr.release(i, arena, pointer(at, 1));
+            ptr.release(i, arena, pointer(c.at, 1));
             i.setHover(null);
         },
         .scroll => {
@@ -233,7 +232,7 @@ fn pullSheet(i: *Interact, c: Contact, last: [2]f32, now_ns: u64) bool {
     return true;
 }
 
-fn dropSheet(i: *Interact, arena: Allocator, c: Contact, end: [2]f32, now_ns: u64) bool {
+fn dropSheet(i: *Interact, arena: Allocator, c: *const Contact, end: [2]f32, now_ns: u64) bool {
     const s = &i.touch;
     _ = pullSheet(i, .{ .id = c.id, .start = c.start, .at = end }, c.at, now_ns);
     const sheet = &i.layout.sheet;

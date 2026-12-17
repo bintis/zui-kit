@@ -548,7 +548,7 @@ pub const Fonts = struct {
             return null;
         };
         const primary = if (found) |made| made.entries.items else &[_]Entry{};
-        if (f.ring) |r| if (primary.len > 0) r.map(f.gpa, primary[0].path);
+        if (f.ring) |r| if (primary.len > 0) r.map(primary[0].path);
         if (lookup == @import("android_fonts.zig")) if (f.ring) |r| {
             f.system.data = r.data;
             r.system.store(&f.system, .release);
@@ -742,7 +742,7 @@ pub const Fonts = struct {
         const path = zero(&buffer, entry.path);
         const before = if (f.counted) units.heapInUse() else 0;
         const shared = if (same) |owner| c.hb_face_reference_blob(owner) else null;
-        const ready = if (f.ring) |r| r.mapped(f.gpa, entry.path) else null;
+        const ready = if (f.ring) |r| r.mapped(entry.path) else null;
         if (shared != null) if (ready) |unused| c.hb_blob_destroy(unused);
         const blob = shared orelse ready orelse
             c.hb_blob_create_from_file_or_fail(path) orelse return null;
