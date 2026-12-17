@@ -70,6 +70,13 @@ test {
     _ = app;
     _ = window.Window;
     _ = @import("window/appearance.zig");
+    _ = @import("window/apple_text.zig");
+    _ = @import("window/uikit_input.zig");
+    _ = @import("window/handover.zig");
+    _ = @import("window/android_input.zig");
+    _ = @import("window/android_ime.zig");
+    _ = @import("text/fonts_xml.zig");
+    _ = @import("text/android_fonts.zig");
     _ = dialog;
     _ = tray;
     _ = paint;
@@ -85,6 +92,7 @@ test {
     _ = @import("layout/popup_test.zig");
     _ = interact;
     _ = @import("interact/pointer.zig");
+    _ = @import("interact/touch.zig");
     _ = @import("interact/keys.zig");
     _ = @import("interact/edit.zig");
     _ = @import("interact/history.zig");

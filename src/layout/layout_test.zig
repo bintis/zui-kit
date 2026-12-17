@@ -830,6 +830,32 @@ test "padding_edges overrides symmetric padding with top, right, bottom, left of
     try std.testing.expectEqual([4]f32{ 4, 8, 4, 8 }, layout.padEdges(&sym));
 }
 
+test "a safe area pads only the selected edges by the root insets and the keyboard" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var l: Layout = .{ .gpa = std.testing.allocator, .texts = undefined };
+    defer dropScenes(&l);
+    l.screen = .{ .w = 400, .h = 500 };
+    l.insets = .{ 40, 12, 30, 16 };
+    const shell: types.Style = .{
+        .width = 400,
+        .height = 500,
+        .safe_area = .{ .top = true, .left = true },
+    };
+    const child: types.Style = .{ .full_width = true, .height = 25 };
+    var all = [_]Node{
+        fixtures.node("root", .container, &shell),
+        fixtures.node("a", .container, &child),
+    };
+    adopt(&all);
+    const boxes = arranged(&l, arena.allocator(), &all);
+    try fixtures.expectRect(.{ .x = 16, .y = 40, .w = 384, .h = 25 }, boxes[1].rect);
+    try fixtures.expectRect(.{ .x = 0, .y = 0, .w = 400, .h = 500 }, boxes[0].rect);
+    try std.testing.expectEqual([4]f32{ 40, 12, 30, 16 }, l.safeInsets());
+    l.keyboard = .{ .x = 0, .y = 300, .w = 400, .h = 200 };
+    try std.testing.expectEqual([4]f32{ 40, 12, 200, 16 }, l.safeInsets());
+}
+
 test "min_width is enforced in measurement and flex row grow distribution" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
@@ -879,6 +905,31 @@ test "a row stacks when the min_width of a growing child and the fixed children 
     const fit = arranged(&l2, arena.allocator(), &all);
     try fixtures.expectRect(.{ .x = 0, .y = 0, .w = 250, .h = 20 }, fit[1].rect);
     try fixtures.expectRect(.{ .x = 250, .y = 0, .w = 150, .h = 20 }, fit[2].rect);
+}
+
+test "a row too narrow for a clipped title and a clipped count cuts the count first" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var l: Layout = .{ .gpa = std.testing.allocator, .texts = undefined };
+    defer dropScenes(&l);
+    const styles = [_]types.Style{
+        .{ .row = true, .width = 300, .height = 20 },
+        .{ .clip = true },
+        .{ .width = 200, .height = 20 },
+        .{ .clip = true },
+        .{ .width = 150, .height = 20 },
+    };
+    var all: [styles.len]Node = undefined;
+    const up = [_]u32{ types.none, 0, 1, 0, 3 };
+    const ends = [_]u32{ 5, 3, 3, 5, 5 };
+    for (&all, &styles, up, ends) |*one, *look, p, e| {
+        one.* = fixtures.node("", .container, look);
+        one.parent = p;
+        one.end = e;
+    }
+    const boxes = arranged(&l, arena.allocator(), &all);
+    try fixtures.expectRect(.{ .x = 0, .y = 0, .w = 200, .h = 20 }, boxes[1].rect);
+    try fixtures.expectRect(.{ .x = 200, .y = 0, .w = 100, .h = 20 }, boxes[3].rect);
 }
 
 test "shrink zero preserves width and positive shrink scales overflow proportionally" {
@@ -1066,4 +1117,105 @@ test "a row in the built reach past the sight is ahead and a row in the sight is
     const boxes = arranged(&l, arena.allocator(), &all);
     try std.testing.expect(boxes[1].shown and !boxes[1].ahead);
     try std.testing.expect(boxes[26].shown and boxes[26].ahead);
+}
+
+test "a popup in a popup row of a sheet opens in the flow under its row" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var l: Layout = .{ .gpa = std.testing.allocator, .texts = undefined };
+    defer dropScenes(&l);
+    defer l.gpa.free(l.hover.id);
+    l.screen = .{ .w = 360, .h = 780 };
+    l.touch = .{ .popups = .sheet, .min_press_pt = 44, .hover = false };
+    const frame: types.Style = .{ .width = 360, .height = 780 };
+    const menu: types.Style = .{ .inset = .{ 0, 0, null, null }, .width = 100 };
+    const line: types.Style = .{ .full_width = true, .height = 34 };
+    const sub: types.Style = .{ .inset = .{ 0, 0, null, null }, .width = 200 };
+    const open = fixtures.popup(true);
+    var all = [_]Node{
+        fixtures.node("root", .container, &frame), fixtures.node("menu", open, &menu),
+        fixtures.node("row", .container, &line),   fixtures.node("pick", .container, &line),
+        fixtures.node("sub", open, &sub),
+    };
+    const ends = [_]u32{ 5, 5, 5, 4, 5 };
+    const ups = [_]u32{ types.none, 0, 1, 2, 2 };
+    for (&all, ends, ups) |*n, end, up| {
+        n.end = end;
+        n.parent = up;
+    }
+    l.mark(&l.hover, 1, "row");
+    const task: Arrange = .{ .scene = 1, .list = &all, .area = l.screen, .now_ns = 0 };
+    const boxes = l.arrange(arena.allocator(), task);
+    try std.testing.expect(boxes[1].shown and boxes[4].shown);
+    try fixtures.expectRect(.{ .x = 8, .y = 714, .w = 344, .h = 58 }, boxes[1].rect);
+    const row = boxes[2].rect;
+    try fixtures.expectRect(.{ .x = 38, .y = row.y + row.h, .w = 308, .h = 12 }, boxes[4].rect);
+    try std.testing.expect(boxes[4].rect.y + boxes[4].rect.h <= boxes[1].rect.y + boxes[1].rect.h);
+}
+
+test "a button keeps min_press_pt over zoom as its least width and height at every zoom" {
+    const bar: types.Style = .{ .row = true };
+    for ([_]f32{ 0.75, 1, 2 }) |zoom| {
+        var l: Layout = .{ .gpa = std.testing.allocator, .texts = undefined };
+        defer dropScenes(&l);
+        l.touch = .{ .min_press_pt = 44 };
+        l.zoom = zoom;
+        var all = [_]Node{ fixtures.node("bar", .container, &bar), fixtures.button("go") };
+        adopt(&all);
+        var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+        defer arena.deinit();
+        const boxes = arranged(&l, arena.allocator(), &all);
+        const got = boxes[1].rect;
+        try std.testing.expect(got.w >= 44 / zoom - 0.001 and got.h >= 44 / zoom - 0.001);
+        try std.testing.expect(boxes[0].rect.h >= 44 / zoom - 0.001);
+    }
+}
+
+test "a toggle keeps its painted size and gets min_press_pt as its press area" {
+    const bar: types.Style = .{ .row = true };
+    const off: types.Widget = .{ .toggle = .{ .label = "", .checked = false } };
+    var painted: [2]Rect = undefined;
+    for ([_]f32{ 0, 44 }, 0..) |floor, k| {
+        var l: Layout = .{ .gpa = std.testing.allocator, .texts = undefined };
+        defer dropScenes(&l);
+        l.touch = .{ .min_press_pt = floor };
+        var all = [_]Node{
+            fixtures.node("bar", .container, &bar),
+            fixtures.node("switch", off, &fixtures.plain),
+        };
+        adopt(&all);
+        var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+        defer arena.deinit();
+        const got = arranged(&l, arena.allocator(), &all)[1];
+        const area = got.pressArea();
+        painted[k] = got.rect;
+        try std.testing.expect(area.w >= floor and area.h >= floor);
+        try std.testing.expect(area.x <= got.rect.x and area.y <= got.rect.y);
+        try std.testing.expect(area.x + area.w >= got.rect.x + got.rect.w);
+        try std.testing.expect(area.y + area.h >= got.rect.y + got.rect.h);
+    }
+    try fixtures.expectRect(painted[0], painted[1]);
+    try std.testing.expect(painted[1].h < 44);
+}
+
+test "a node that shows only on hover is shown when the touch layout has no hover" {
+    var l: Layout = .{ .gpa = std.testing.allocator, .texts = undefined };
+    defer dropScenes(&l);
+    l.touch = .{ .hover = false };
+    l.reduced = true;
+    const reveal: types.Motion = .{ .hover = .{ .opacity = .{ 0, 0.75 } } };
+    const row: types.Style = .{ .width = 400, .height = 40, .motion = &reveal };
+    var all = [_]Node{
+        fixtures.node("list", .container, &fixtures.plain),
+        fixtures.node("row", .container, &row),
+    };
+    adopt(&all);
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    _ = arranged(&l, arena.allocator(), &all);
+    const tag = tagOf(1, "row", 0);
+    const seen: ?f32 = for (l.motions.items) |m| {
+        if (m.tag == tag and m.property == .opacity) break m.to[0];
+    } else null;
+    try std.testing.expectApproxEqAbs(@as(f32, 0.75), seen.?, 0.001);
 }

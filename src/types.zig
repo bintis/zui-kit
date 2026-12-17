@@ -55,10 +55,12 @@ pub const WritingMode = values.WritingMode;
 pub const DropAxis = values.DropAxis;
 pub const DragTarget = values.DragTarget;
 pub const FilePickerMode = values.FilePickerMode;
+pub const InputKind = values.InputKind;
 pub const LocalSuggestionSource = values.LocalSuggestionSource;
 pub const ColorStop = values.ColorStop;
 pub const Gradient = values.Gradient;
 pub const Shadow = values.Shadow;
+pub const SafeArea = values.SafeArea;
 pub const Transition = values.Transition;
 pub const Entrance = values.Entrance;
 pub const Hover = values.Hover;
@@ -156,9 +158,11 @@ pub const Style = struct {
     full_width: bool = false,
     fit: bool = false,
     square: bool = false,
+    drag_close: bool = false,
     gap: f32 = 0,
     padding: [2]f32 = @splat(0),
     padding_edges: ?[4]f32 = null,
+    safe_area: SafeArea = .{},
     min_width: f32 = 0,
     min_height: f32 = 0,
     shrink: f32 = 1,
@@ -187,7 +191,12 @@ pub const Widget = union(enum(u16)) {
     window_list: WindowList,
     window_surface: struct { show_host_controls: bool = false, close: bool = false },
     surface: []const u8,
-    gesture: struct { pointer: bool = false, wheel: bool = false, keyboard: bool = false },
+    gesture: struct {
+        pointer: bool = false,
+        wheel: bool = false,
+        keyboard: bool = false,
+        swipe: ?values.gesture.Swipe = null,
+    },
     text: []const u8,
     button: []const u8,
     item: []const u8,
@@ -216,6 +225,7 @@ pub const Widget = union(enum(u16)) {
         label: []const u8 = "",
         value: []const u8 = "",
         secret: bool = false,
+        kind: InputKind = .text,
         edit_on_change: bool = false,
         submit: ?[]const u8 = null,
         suggestions: ?Suggestions = null,

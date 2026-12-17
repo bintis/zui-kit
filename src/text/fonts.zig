@@ -7,13 +7,42 @@ const units = @import("../units.zig");
 const zui = @import("zui");
 const packTag = @import("shape.zig").packTag;
 pub const windows = @import("builtin").os.tag == .windows;
+const page_advice = if (@import("builtin").abi.isAndroid())
+    .{std.posix.MADV.RANDOM}
+else
+    .{ std.posix.MADV.RANDOM, std.posix.MADV.DONTNEED };
 const lookup = switch (@import("builtin").os.tag) {
     .windows => @import("directwrite.zig"),
-    .macos => @import("coretext.zig"),
-    else => @import("fontconfig.zig"),
+    .macos, .ios => @import("coretext.zig"),
+    else => if (@import("builtin").abi.isAndroid())
+        @import("android_fonts.zig")
+    else
+        @import("fontconfig.zig"),
 };
 
 const Allocator = std.mem.Allocator;
+pub const sweeps = @import("builtin").os.tag == .ios or @import("builtin").abi.isAndroid();
+const system_folder = if (@import("builtin").os.tag == .ios)
+    "/System/Library/Fonts"
+else
+    "/system/fonts";
+pub var folder: []const u8 = "";
+
+pub fn useFolder(directory: []const u8) void {
+    folder = directory;
+}
+
+fn listed(names: stacks.Families, family: []const u8) bool {
+    for (names) |name| if (std.ascii.eqlIgnoreCase(name, family)) return true;
+    return false;
+}
+
+fn fontFile(name: []const u8) bool {
+    for ([_][]const u8{ ".ttf", ".otf", ".ttc", ".otc" }) |ext| {
+        if (std.ascii.endsWithIgnoreCase(name, ext)) return true;
+    }
+    return false;
+}
 
 pub const Face = struct {
     ft: c.FT_Face,
@@ -65,6 +94,7 @@ const Chain = struct {
     bundled_faces: std.ArrayList(usize) = .empty,
     covered: std.AutoHashMapUnmanaged(u32, i32) = .empty,
     ascii_face: i32 = -2,
+    japanese: bool = false,
 };
 
 const Want = struct { weight: u16, italic: bool, lang: []const u8 };
@@ -124,6 +154,8 @@ pub const Fonts = struct {
     dots_at: usize = 0,
     counted: bool = false,
     harfbuzz: i64 = 0,
+    swept: std.AutoHashMapUnmanaged(u21, void) = .empty,
+    ring: ?*@import("raster.zig").Ring = null,
 
     pub fn init(gpa: Allocator) error{Unavailable}!Fonts {
         var found: lookup.System = try .init();
@@ -152,6 +184,7 @@ pub const Fonts = struct {
             if (entry.owned_bytes) |buf| f.gpa.free(buf);
         }
         f.bundled.deinit(f.gpa);
+        f.swept.deinit(f.gpa);
         _ = if (f.counted) c.FT_Done_Library(f.library) else c.FT_Done_FreeType(f.library);
         f.system.deinit();
         f.skin.deinit();
@@ -173,6 +206,7 @@ pub const Fonts = struct {
             const start = @constCast(face.data.ptr);
             if (face.data.len == 0 or @intFromPtr(start) % std.heap.pageSize() != 0) continue;
             if (going) {
+                if (comptime @import("builtin").abi.isAndroid()) continue;
                 const face_hb = c.hb_font_get_face(face.hb);
                 for ([_]*const [4]u8{ "CFF2", "CFF ", "glyf" }) |tag| {
                     const table = c.hb_face_reference_table(face_hb, packTag(tag.*));
@@ -188,7 +222,7 @@ pub const Fonts = struct {
                 }
                 continue;
             }
-            inline for (.{ std.posix.MADV.RANDOM, std.posix.MADV.DONTNEED }) |advice| {
+            inline for (page_advice) |advice| {
                 std.posix.madvise(@ptrCast(@alignCast(start)), face.data.len, advice) catch |err|
                     std.log.scoped(.fonts).warn("font pages stay resident: {t}", .{err});
             }
@@ -263,6 +297,12 @@ pub const Fonts = struct {
     pub fn registerFontFile(f: *Fonts, path: []const u8) !void {
         if (path.len == 0) return error.InvalidFont;
         f.system.registerFile(f.gpa, path);
+        try f.addFile(path);
+        f.dropChains();
+        f.dots = @splat(.{});
+    }
+
+    fn addFile(f: *Fonts, path: []const u8) !void {
         const c_path = try f.gpa.dupeSentinel(u8, path, 0);
         defer f.gpa.free(c_path);
         const blob = c.hb_blob_create_from_file_or_fail(c_path) orelse return error.FileNotFound;
@@ -272,8 +312,72 @@ pub const Fonts = struct {
             return error.InvalidFont);
         var stored = false;
         try f.registerBlob(blob, raw[0..length], path, null, &stored);
-        f.dropChains();
-        f.dots = @splat(.{});
+    }
+
+    fn sweep(f: *Fonts, chain_index: usize, scalar: u21) ?usize {
+        if (folder.len == 0 and !sweeps) return null;
+        if (f.swept.contains(scalar)) return null;
+        const wanted = if (f.chains.items[chain_index].japanese) f.jp else f.ui;
+        const io = std.Io.Threaded.global_single_threaded.io();
+        var buffer: [1024]u8 = undefined;
+        for ([_][]const u8{ folder, if (sweeps) system_folder else "" }) |root| {
+            if (root.len == 0) continue;
+            const picked = f.pick(io, root, scalar, wanted, &buffer) orelse continue;
+            const first = f.bundled.items.len;
+            f.addFile(picked) catch continue;
+            var other: ?usize = null;
+            for (f.bundled.items[first..]) |entry| {
+                if (c.FT_Get_Char_Index(f.faces.items[entry.face_index].ft, scalar) == 0) continue;
+                if (listed(wanted, entry.family)) return entry.face_index;
+                if (other == null) other = entry.face_index;
+            }
+            if (other) |index| return index;
+        }
+        f.swept.put(f.gpa, scalar, {}) catch {};
+        return null;
+    }
+
+    fn pick(
+        f: *Fonts,
+        io: std.Io,
+        root: []const u8,
+        scalar: u21,
+        wanted: stacks.Families,
+        out: *[1024]u8,
+    ) ?[:0]const u8 {
+        var dir = std.Io.Dir.cwd().openDir(io, root, .{ .iterate = true }) catch return null;
+        defer dir.close(io);
+        var walker = dir.walk(f.gpa) catch return null;
+        defer walker.deinit(io);
+        var kept: ?[:0]const u8 = null;
+        var path: [1024]u8 = undefined;
+        while (walker.next(io) catch null) |entry| {
+            if (entry.kind != .file and entry.kind != .sym_link) continue;
+            if (!fontFile(entry.basename)) continue;
+            const full = std.mem.printSentinel(&path, "{s}/{s}", .{ root, entry.path }, 0) catch
+                continue;
+            const rank = f.faceRank(full, scalar, wanted) orelse continue;
+            if (rank == 0) return std.mem.printSentinel(out, "{s}", .{full}, 0) catch null;
+            if (kept == null) kept = std.mem.printSentinel(out, "{s}", .{full}, 0) catch null;
+        }
+        return kept;
+    }
+
+    fn faceRank(f: *Fonts, path: [*:0]const u8, scalar: u21, wanted: stacks.Families) ?u1 {
+        var best: ?u1 = null;
+        var index: c.FT_Long = 0;
+        var count: c.FT_Long = 1;
+        while (index < count) : (index += 1) {
+            var ft: c.FT_Face = null;
+            if (c.FT_New_Face(f.library, path, index, &ft) != 0) return best;
+            defer _ = c.FT_Done_Face(ft);
+            count = ft.*.num_faces;
+            if (c.FT_Get_Char_Index(ft, scalar) == 0) continue;
+            const family = if (ft.*.family_name != null) std.mem.span(ft.*.family_name) else "";
+            if (listed(wanted, family)) return 0;
+            best = 1;
+        }
+        return best;
     }
 
     fn registerBlob(
@@ -434,6 +538,7 @@ pub const Fonts = struct {
             .italic = italic,
             .found = found,
             .bundled_faces = matched,
+            .japanese = japanese,
         }) catch {
             matched.deinit(f.gpa);
             if (found) |*fd| {
@@ -441,6 +546,12 @@ pub const Fonts = struct {
                 fd.entries.deinit(f.gpa);
             }
             return null;
+        };
+        const primary = if (found) |made| made.entries.items else &[_]Entry{};
+        if (f.ring) |r| if (primary.len > 0) r.map(primary[0].path);
+        if (lookup == @import("android_fonts.zig")) if (f.ring) |r| {
+            f.system.data = r.data;
+            r.system.store(&f.system, .release);
         };
         return f.chains.items.len - 1;
     }
@@ -554,6 +665,7 @@ pub const Fonts = struct {
             }
             face_out = best_fb orelse bundled_other;
         }
+        if (face_out == null and !emoji) face_out = f.sweep(chain_index, scalar);
         if (face_out == null) {
             if (chain_ptr.bundled_faces.items.len > 0) {
                 face_out = chain_ptr.bundled_faces.items[0];
@@ -630,13 +742,17 @@ pub const Fonts = struct {
         const path = zero(&buffer, entry.path);
         const before = if (f.counted) units.heapInUse() else 0;
         const shared = if (same) |owner| c.hb_face_reference_blob(owner) else null;
-        const blob = shared orelse c.hb_blob_create_from_file_or_fail(path) orelse return null;
+        const ready = if (f.ring) |r| r.mapped(entry.path) else null;
+        if (shared != null) if (ready) |unused| c.hb_blob_destroy(unused);
+        const blob = shared orelse ready orelse
+            c.hb_blob_create_from_file_or_fail(path) orelse return null;
         var length: c_uint = 0;
         const bytes: [*]const u8 = @ptrCast(c.hb_blob_get_data(blob, &length) orelse {
             c.hb_blob_destroy(blob);
             return null;
         });
-        if (@import("text.zig").on_file_map) |h| h(@intFromPtr(bytes), @intFromPtr(bytes) + length);
+        const hook = if (ready == null) @import("text.zig").on_file_map else null;
+        if (hook) |h| h(@intFromPtr(bytes), @intFromPtr(bytes) + length);
         const tables = if (twin) |owner| c.hb_face_reference(owner) else null;
         const hb_face = tables orelse c.hb_face_create(blob, @intCast(entry.index & 0xffff));
         const font = instanced(hb_face, entry.index);
@@ -808,4 +924,39 @@ test "a traced start counts the FreeType heap and the HarfBuzz heap of a face op
         try std.testing.expect(f.libraryHeap()[1] > 0);
     }
     try std.testing.expectEqual(start, freetype_heap.bytes.load(.monotonic));
+}
+
+test "release on Android gives no advice that drops heap font bytes" {
+    if (!@import("builtin").abi.isAndroid()) return error.SkipZigTest;
+    inline for (page_advice) |advice| try std.testing.expect(advice != std.posix.MADV.DONTNEED);
+}
+
+test "a sweep of a given CJK font folder shapes the 4 glyphs of the Chinese language name" {
+    const builtin = @import("builtin");
+    if (builtin.os.tag != .linux or builtin.abi.isAndroid()) return error.SkipZigTest;
+    var f = try Fonts.init(std.testing.allocator);
+    defer f.deinit();
+    const chain = f.chain(&.{"Noto Sans CJK SC"}, 400, "zh-CN") orelse return error.SkipZigTest;
+    const given = f.chains.items[chain].found orelse return error.SkipZigTest;
+    if (given.entries.items.len == 0) return error.SkipZigTest;
+    const file = given.entries.items[0].path;
+    if (std.mem.indexOf(u8, file, "CJK") == null) return error.SkipZigTest;
+    const was = folder;
+    defer folder = was;
+    folder = std.fs.path.dirname(file) orelse return error.SkipZigTest;
+    const name = "\u{7b80}\u{4f53}\u{4e2d}\u{6587}";
+    const index = f.sweep(chain, 0x7b80) orelse return error.TestUnexpectedResult;
+    const face = f.faces.items[index];
+    try std.testing.expect(listed(f.ui, std.mem.span(face.ft.*.family_name)));
+    const buffer = c.hb_buffer_create() orelse return error.SkipZigTest;
+    defer c.hb_buffer_destroy(buffer);
+    c.hb_buffer_add_utf8(buffer, name, @intCast(name.len), 0, @intCast(name.len));
+    c.hb_buffer_guess_segment_properties(buffer);
+    c.hb_shape(face.hb, buffer, null, 0);
+    var count: c_uint = 0;
+    const glyphs = c.hb_buffer_get_glyph_infos(buffer, &count);
+    try std.testing.expectEqual(@as(c_uint, 4), count);
+    for (glyphs[0..count]) |glyph| try std.testing.expect(glyph.codepoint != 0);
+    try std.testing.expectEqual(@as(?usize, null), f.sweep(chain, 0x10fffd));
+    try std.testing.expect(f.swept.contains(0x10fffd));
 }

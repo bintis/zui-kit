@@ -163,7 +163,11 @@ fn drawBar(i: *root.Interact, sc: root.Scene, stack: *Stack, n: usize) void {
     reach(i, sc, stack, n, box.frame);
     i.painter.save();
     if (box.local.w < layout.unbounded.w) i.painter.clip(box.local, 0);
-    controls.bars(i.painter, i.texts, node, box, i.layout.barTag(sc.id, node.id));
+    const e = i.layout.find(sc.id, node.id);
+    const glides = if (e) |m| m.glide[0].active or m.glide[1].active else false;
+    const shows = i.layout.touch.hover or i.touch.mode == .scroll or glides;
+    const tag = if (shows) i.layout.barTag(sc.id, node.id) else null;
+    controls.bars(i.painter, i.texts, node, box, tag);
     i.painter.restore();
 }
 
@@ -294,6 +298,7 @@ fn walk(i: *root.Interact, sc: root.Scene, lo: i32, hi: i32) void {
                 i.painter.group(own.tag, null, 0, own.pivot, null);
             }
             const edit = if (has_focus) i.editOf(sc.id, node) else null;
+            if (node.widget == .range and !i.layout.touch.hover) state.hovered = true;
             if (box.ahead) i.texts.ahead = true;
             controls.draw(i.painter, i.texts, sc.id, sc.list, sc.boxes, n, state, edit);
             if (box.ahead) i.texts.ahead = false;
@@ -433,6 +438,21 @@ fn turnStage(i: *root.Interact) void {
     }
 }
 
+const scrim: [4]f32 = .{ 0, 0, 0, 0.45 };
+
+fn scrimOf(i: *root.Interact, k: usize, s: usize) void {
+    if (i.layout.touch.popups != .sheet) return;
+    const at: [2]usize = for (i.scenes, 0..) |sc, n| {
+        if (sc.boxes.len == 0) continue;
+        const b = sc.boxes[0];
+        if (!b.sheet or !b.shown or b.hidden) continue;
+        break .{ for (tiers, 0..) |tier, t| {
+            if (b.layer < tier[1]) break t;
+        } else tiers.len - 1, n };
+    } else if (k == 2 and s == 0 and ptr.openPopup(i) != null) .{ 2, 0 } else return;
+    if (at[0] == k and at[1] == s) i.painter.fill(i.layout.screen, @splat(0), scrim);
+}
+
 pub fn paintAll(i: *root.Interact) bool {
     const was = units.meter.enter(.paint);
     defer _ = units.meter.enter(was);
@@ -441,7 +461,10 @@ pub fn paintAll(i: *root.Interact) bool {
     const a: usize = @intFromBool(!(dirty[0].w > 0) and dirty[1].w > 0);
     const b: usize = a + @intFromBool(dirty[0].w > 0) + @intFromBool(dirty[1].w > 0);
     if (!i.painter.begin(dirty[a..b])) return false;
-    for (tiers) |tier| for (i.scenes) |sc| walk(i, sc, tier[0], tier[1]);
+    for (tiers, 0..) |tier, k| for (i.scenes, 0..) |sc, s| {
+        scrimOf(i, k, s);
+        walk(i, sc, tier[0], tier[1]);
+    };
     dragLine(i);
     if (i.painter.present(i.layout.motions.items)) {
         i.layout.motions.clearRetainingCapacity();
@@ -1484,6 +1507,51 @@ test "a rounded bar cuts its own nodes at its rim, but not its open popup above 
         try std.testing.expect(drawn);
         try std.testing.expectEqual(tier.cut, cut);
     }
+}
+
+test "a popup or a floating sheet dims the screen under the sheet on a phone, not on a desktop" {
+    var list = [_]Node{fixtures.node("pop", fixtures.popup(true), &fixtures.plain)};
+    list[0].end = 1;
+    var boxes = [_]layout.Box{fixtures.box(8, 300, 344, 400, 100000)};
+    var painter: @import("../paint/paint.zig").Painter = .{
+        .gpa = std.testing.allocator,
+        .canvas = undefined,
+        .scene = undefined,
+        .arena = .init(std.testing.allocator),
+        .scale = 1,
+        .trace = false,
+        .depth = 1,
+    };
+    defer painter.arena.deinit();
+    var l: layout.Layout = .{ .gpa = std.testing.allocator, .texts = undefined };
+    l.screen = .{ .w = 360, .h = 780 };
+    const scenes = [_]root.Scene{.{ .id = 1, .list = &list, .boxes = &boxes }};
+    var i = fixtures.interact(std.testing.allocator, .{
+        .painter = &painter,
+        .layout = &l,
+        .scenes = &scenes,
+    });
+    for ([_]bool{ false, true }) |phone| for ([_]bool{ false, true }) |floating| {
+        l.touch = if (phone) .{ .popups = .sheet } else .{};
+        list[0].widget = if (floating) .container else fixtures.popup(true);
+        boxes[0].sheet = floating;
+        boxes[0].layer = if (floating) 0 else 100000;
+        painter.layers[0].clearRetainingCapacity();
+        var at: usize = tiers.len;
+        for (0..tiers.len) |k| {
+            const was = painter.layers[0].items.len;
+            scrimOf(&i, k, 0);
+            if (painter.layers[0].items.len > was) at = k;
+        }
+        var fills: usize = 0;
+        for (painter.layers[0].items) |op| if (op == .item and op.item.value == .box) {
+            fills += 1;
+            try std.testing.expectEqual(l.screen, op.item.value.box.rect);
+            try std.testing.expectEqual([4]f32{ 0, 0, 0, 0.45 }, op.item.value.box.fill.color);
+        };
+        try std.testing.expectEqual(@as(usize, @intFromBool(phone)), fills);
+        if (phone) try std.testing.expectEqual(@as(usize, if (floating) 0 else 2), at);
+    };
 }
 
 test "a page change damages the page and two route rows, not the bar, the edge or the tools" {

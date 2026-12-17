@@ -92,6 +92,7 @@ pub const Window = struct {
     decoration: ?*c.struct_zxdg_toplevel_decoration_v1 = null,
     pointer: ?*c.struct_wl_pointer = null,
     keys: ?*c.struct_wl_keyboard = null,
+    touch: ?*c.struct_wl_touch = null,
     outputs: [8]Output = @splat(.{}),
     output_n: usize = 0,
     panel_mode: bool = false,
@@ -804,6 +805,16 @@ fn seatCaps(data: ?*anyopaque, seat: ?*c.struct_wl_seat, caps: u32) callconv(.c)
         win.keys = null;
         keyboard.lost(win);
     }
+    if (caps & 4 != 0 and win.touch == null) {
+        win.touch = c.wl_seat_get_touch(seat);
+        _ = c.wl_touch_add_listener(win.touch, &touch_listener, win);
+    } else if (caps & 4 == 0) {
+        if (win.touch) |t| {
+            c.wl_touch_destroy(t);
+            touchCancel(data, null);
+        }
+        win.touch = null;
+    }
 }
 
 const seat_listener = listener(c.struct_wl_seat_listener, .{ .capabilities = &seatCaps });
@@ -938,6 +949,54 @@ const pointer_listener = listener(c.struct_wl_pointer_listener, .{
     .axis_source = &pointerSource,
     .axis_discrete = &pointerDiscrete,
     .axis_value120 = &pointerWide,
+});
+
+fn touchAt(win: *Window, id: i32, phase: w.TouchPhase, x: i32, y: i32) void {
+    win.emit(.{ .touch = .{ .id = @bitCast(id), .phase = phase, .x = fixed(x), .y = fixed(y) } });
+}
+
+fn touchDown(
+    data: ?*anyopaque,
+    _: ?*anyopaque,
+    serial: u32,
+    _: u32,
+    surface: ?*anyopaque,
+    id: i32,
+    x: i32,
+    y: i32,
+) callconv(.c) void {
+    const win = self(data);
+    if (panel.owns(win, surface)) return;
+    win.serial = serial;
+    touchAt(win, id, .down, x, y);
+}
+
+fn touchUp(data: ?*anyopaque, _: ?*anyopaque, serial: u32, _: u32, id: i32) callconv(.c) void {
+    const win = self(data);
+    win.serial = serial;
+    touchAt(win, id, .up, 0, 0);
+}
+
+fn touchMotion(
+    data: ?*anyopaque,
+    _: ?*anyopaque,
+    _: u32,
+    id: i32,
+    x: i32,
+    y: i32,
+) callconv(.c) void {
+    touchAt(self(data), id, .move, x, y);
+}
+
+fn touchCancel(data: ?*anyopaque, _: ?*anyopaque) callconv(.c) void {
+    touchAt(self(data), 0, .cancel, 0, 0);
+}
+
+const touch_listener = listener(c.struct_wl_touch_listener, .{
+    .down = &touchDown,
+    .up = &touchUp,
+    .motion = &touchMotion,
+    .cancel = &touchCancel,
 });
 
 fn waylandShape(shape: w.CursorShape) u32 {

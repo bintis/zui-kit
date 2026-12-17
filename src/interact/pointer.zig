@@ -13,6 +13,7 @@ const layout = @import("../layout/layout.zig");
 const units = @import("../units.zig");
 const dmg = @import("damage.zig");
 const loop = @import("loop");
+const gesture = @import("values").gesture;
 const glass = @import("../features.zig").active.glass;
 const stage = if (glass) @import("../glass/stage.zig") else struct {};
 const lens = if (glass) @import("../glass/lens.zig") else struct {};
@@ -35,6 +36,14 @@ pub const Drag = struct {
     to: u32 = 0,
     wet: bool = false,
     hold: ?loop.Timer = null,
+    gesture: ?root.Ref = null,
+    swiping: ?gesture.Axis = null,
+    from: [2]f32 = .{ 0, 0 },
+    paced_at: [2]f32 = .{ 0, 0 },
+    paced_ms: u64 = 0,
+    speed: [2]f32 = .{ 0, 0 },
+    tapped_at: [2]f32 = .{ 0, 0 },
+    tapped_ms: u64 = 0,
 };
 const edge_zone = [2]f32{ -1, 8 };
 const move_slop: f32 = 4;
@@ -468,6 +477,7 @@ pub fn release(i: *Interact, arena: Allocator, p: window.Pointer) void {
     i.point = .{ p.x, p.y };
     i.down = false;
     ted.release(i);
+    settle(i, arena);
     const was_drag = i.drag.active;
     i.drag.axis = null;
     if (i.drag.local) if (i.findRef(i.press)) |h| {
@@ -544,6 +554,123 @@ pub fn release(i: *Interact, arena: Allocator, p: window.Pointer) void {
     i.send(arena, at.s, at.n, .drag, .{ .text = said catch return });
 }
 
+pub fn cancel(i: *Interact) void {
+    if (i.drag.swiping != null) {
+        if (i.findRef(i.drag.gesture)) |h| {
+            var state = std.heap.ArenaAllocator.init(i.gpa);
+            defer state.deinit();
+            report(i, state.allocator(), h, .cancel);
+        }
+    }
+    i.assign(&i.drag.gesture, 0, null);
+    if (comptime glass) _ = letGo(i);
+    i.down = false;
+    ted.release(i);
+    i.touchRef(i.press);
+    i.assign(&i.press, 0, null);
+    i.assign(&i.drag.source, 0, null);
+    i.assign(&i.drag.drop, 0, null);
+    const hold = i.drag.hold;
+    i.drag = .{ .hold = hold };
+}
+
+fn isSwipe(n: *const root.Node) bool {
+    return switch (n.widget) {
+        .gesture => |g| g.swipe != null,
+        else => false,
+    };
+}
+
+fn swipeOf(i: *const Interact, h: Hit) gesture.Swipe {
+    return i.scenes[h.s].list[h.n].widget.gesture.swipe.?;
+}
+
+pub fn seize(i: *Interact, h: Hit) void {
+    const sc = i.scenes[h.s];
+    const found = ancestor(i, h, isSwipe);
+    i.assign(&i.drag.gesture, sc.id, if (found) |g| sc.list[g.n].id else null);
+    i.drag.swiping = null;
+    i.drag.from = i.point;
+    i.drag.paced_at = i.point;
+    i.drag.paced_ms = nowMs();
+    i.drag.speed = .{ 0, 0 };
+}
+
+fn taker(i: *const Interact, from: Hit, axis: gesture.Axis) ?Hit {
+    var h = from;
+    while (ancestor(i, h, isSwipe)) |found| {
+        if (gesture.takes(swipeOf(i, found), axis, i.drag.from)) return found;
+        const parent = i.scenes[found.s].list[found.n].parent;
+        if (parent == types.none) return null;
+        h = .{ .s = found.s, .n = parent };
+    }
+    return null;
+}
+
+fn gauge(i: *Interact) void {
+    const d = &i.drag;
+    const now = nowMs();
+    const gap = now -| d.paced_ms;
+    if (gap == 0) return;
+    const span: f32 = @floatFromInt(gap);
+    for (&d.speed, d.paced_at, i.point) |*v, a, b| v.* = ((b - a) / span + v.*) / 2;
+    d.paced_at = i.point;
+    d.paced_ms = now;
+}
+
+fn report(i: *Interact, arena: Allocator, h: Hit, r: gesture.Report) void {
+    var buf: [96]u8 = undefined;
+    i.send(arena, h.s, h.n, .drag, .{ .text = gesture.format(&buf, r) });
+}
+
+fn follow(i: *Interact, arena: Allocator) bool {
+    const from = i.findRef(i.drag.gesture) orelse return false;
+    const shift: [2]f32 = .{ i.point[0] - i.drag.from[0], i.point[1] - i.drag.from[1] };
+    gauge(i);
+    const h = if (i.drag.swiping != null) from else blk: {
+        const axis = gesture.lock(shift) orelse return false;
+        const t = taker(i, from, axis) orelse {
+            i.assign(&i.drag.gesture, 0, null);
+            return false;
+        };
+        const sc = i.scenes[t.s];
+        i.assign(&i.drag.gesture, sc.id, sc.list[t.n].id);
+        i.drag.swiping = axis;
+        i.touchRef(i.press);
+        i.assign(&i.press, 0, null);
+        report(i, arena, t, .start);
+        break :blk t;
+    };
+    report(i, arena, h, .{ .move = shift });
+    return true;
+}
+
+fn settle(i: *Interact, arena: Allocator) void {
+    const h = i.findRef(i.drag.gesture) orelse return;
+    defer i.assign(&i.drag.gesture, 0, null);
+    const spec = swipeOf(i, h);
+    const axis = i.drag.swiping orelse return tapped(i, arena, h, spec.double_ms);
+    i.drag.swiping = null;
+    const shift: [2]f32 = .{ i.point[0] - i.drag.from[0], i.point[1] - i.drag.from[1] };
+    const still = nowMs() -| i.drag.paced_ms > gesture.sample_ms;
+    const speed: [2]f32 = if (still) .{ 0, 0 } else i.drag.speed;
+    report(i, arena, h, .{ .end = .{ .shift = shift, .speed = speed } });
+    if (spec.distance == 0) return;
+    if (gesture.direction(shift, axis, spec.distance)) |d| report(i, arena, h, .{ .swipe = d });
+}
+
+fn tapped(i: *Interact, arena: Allocator, h: Hit, window_ms: u32) void {
+    if (window_ms == 0) return;
+    const now = nowMs();
+    const near = i.drag.tapped_ms != 0 and !far(i.point, i.drag.tapped_at, 6);
+    if (gesture.double(if (near) now - i.drag.tapped_ms else null, window_ms)) {
+        i.drag.tapped_ms = 0;
+        return report(i, arena, h, .double);
+    }
+    i.drag.tapped_ms = now;
+    i.drag.tapped_at = i.point;
+}
+
 fn dragMove(i: *Interact, arena: Allocator) void {
     const src = i.drag.source orelse return;
     const sh = i.find(src.scene, src.id) orelse return;
@@ -605,6 +732,7 @@ pub fn motion(i: *Interact, arena: Allocator, p: window.Pointer) void {
         if (enters and sc.handler != null) i.send(arena, h.s, t.?.n, .hover, .{});
         return;
     }
+    if (follow(i, arena)) return;
     if (i.drag.head != null) return columnMove(i);
     if (i.drag.axis != null) {
         if (i.findRef(i.press)) |h| barAt(i, h, false);
@@ -638,7 +766,8 @@ pub fn scrollFrom(i: *Interact, from: Hit, delta: [2]f32, step: ?[2]f32) bool {
     while (true) {
         const sc = i.scenes[h.s];
         const node = &sc.list[h.n];
-        const scrolls = node.style.scroll_x or node.style.scroll_y;
+        const sheet = h.n == 0 and sc.boxes[0].sheet;
+        const scrolls = node.style.scroll_x or node.style.scroll_y or sheet;
         if (scrolls and i.layout.scrollBy(sc.id, node.id, delta, step, units.clock(.MONOTONIC))) {
             i.follow();
             i.setHover(null);
@@ -656,8 +785,9 @@ pub fn files(i: *Interact, arena: Allocator, paths: []const []const u8) void {
 }
 
 const fixtures = @import("../fixtures.zig");
+const tch = @import("touch.zig");
 
-const Stub = struct {
+pub const Stub = struct {
     const Act = enum { toggle, set, call };
     const Rule = struct { id: []const u8, event: types.Event, act: Act };
     const Live = struct { key: u64, value: f64, held: bool = true };
@@ -734,7 +864,7 @@ const Stub = struct {
         of(raw).live = null;
     }
 
-    fn handler(stub: *Stub) root.Handler {
+    pub fn handler(stub: *Stub) root.Handler {
         return .{
             .context = stub,
             .is_dirty = dirty,
@@ -1616,4 +1746,117 @@ test "a press on a thumb that slid on the GPU holds the list, a drag moves the t
     release(&i, arena, .{ .x = 98, .y = centre - 10, .button = 1 });
     try std.testing.expectEqual([2]f32{ 40, 50 }, boxes[1].scroll);
     try std.testing.expect(!l.stale and !i.stale);
+}
+
+const Pad = struct {
+    const rules = [_]Stub.Rule{
+        .{ .id = "row", .event = .drag, .act = .call },
+        .{ .id = "row", .event = .press, .act = .set },
+    };
+    const scrolling: types.Style = .{ .scroll_y = true };
+
+    events: loop.Loop,
+    win: window.Window,
+    l: layout.Layout,
+    v: Stub,
+    list: [2]root.Node,
+    boxes: [2]root.Box,
+    scenes: [1]root.Scene,
+    state: std.heap.ArenaAllocator,
+    i: *Interact,
+
+    fn open(p: *Pad, swipe: gesture.Swipe, tall: f32) !void {
+        const gpa = std.testing.allocator;
+        p.events = try .init(gpa, .{});
+        p.win = try fixtures.idleWindow(&p.events);
+        p.l = .{ .gpa = gpa, .texts = undefined };
+        p.v = .{ .rules = &rules };
+        const row: types.Widget = .{ .gesture = .{ .pointer = true, .swipe = swipe } };
+        p.list = .{
+            fixtures.node("list", .container, &scrolling),
+            fixtures.node("row", row, &fixtures.plain),
+        };
+        p.list[0].end = 2;
+        p.list[1].parent = 0;
+        p.list[1].end = 2;
+        p.boxes = .{ fixtures.box(0, 0, 300, 200, 0), fixtures.box(0, 0, 300, tall, 0) };
+        for (&p.boxes) |*b| b.clip = .{ .x = 0, .y = 0, .w = 300, .h = 200 };
+        p.scenes = .{.{ .id = 1, .handler = p.v.handler(), .list = &p.list, .boxes = &p.boxes }};
+        p.state = .init(gpa);
+        p.i = try Interact.open(gpa, &p.win, undefined, undefined, &p.l, p.v.sink());
+        p.i.scenes = &p.scenes;
+    }
+
+    fn close(p: *Pad) void {
+        p.i.close();
+        p.l.gpa.free(p.l.hover.id);
+        p.l.gpa.free(p.l.host.id);
+        p.events.deinit();
+        p.state.deinit();
+    }
+
+    fn touch(p: *Pad, phase: window.TouchPhase, at: [2]f32) void {
+        const t: window.Touch = .{ .id = 1, .phase = phase, .x = at[0], .y = at[1] };
+        _ = tch.event(p.i, p.state.allocator(), t, units.clock(.MONOTONIC));
+    }
+
+    fn stroke(p: *Pad, from: [2]f32, to: [2]f32) []const u8 {
+        p.v.len = 0;
+        p.touch(.down, from);
+        if (!std.meta.eql(from, to)) p.touch(.move, to);
+        p.i.drag.paced_ms -|= 1000;
+        p.touch(.up, to);
+        return p.v.last();
+    }
+};
+
+test "an edge swipe starts only in its zone and commits or cancels by its distance" {
+    var p: Pad = undefined;
+    try p.open(.{ .take = .x, .distance = 90, .edge = 28 }, 200);
+    defer p.close();
+    try std.testing.expectEqualStrings("swipe right", p.stroke(.{ 10, 50 }, .{ 120, 52 }));
+    try std.testing.expectEqualStrings("end 40 0 0 0", p.stroke(.{ 10, 50 }, .{ 50, 50 }));
+    try std.testing.expectEqualStrings("", p.stroke(.{ 100, 50 }, .{ 250, 50 }));
+    try std.testing.expect(p.i.drag.gesture == null and p.i.drag.swiping == null);
+}
+
+test "a row swipe commits past its distance and a vertical drag stays with the list" {
+    var p: Pad = undefined;
+    try p.open(.{ .take = .x, .distance = 80 }, 40);
+    defer p.close();
+    try std.testing.expectEqualStrings("swipe left", p.stroke(.{ 200, 20 }, .{ 100, 30 }));
+    try std.testing.expectEqualStrings("end -30 0 0 0", p.stroke(.{ 200, 20 }, .{ 170, 20 }));
+    try std.testing.expectEqualStrings("", p.stroke(.{ 200, 20 }, .{ 190, 120 }));
+    try std.testing.expect(p.i.drag.gesture == null and p.i.drag.swiping == null);
+}
+
+test "a second tap inside the window is a double tap and a late second tap is not" {
+    var p: Pad = undefined;
+    try p.open(.{ .double_ms = 300 }, 200);
+    defer p.close();
+    try std.testing.expectEqualStrings("", p.stroke(.{ 50, 50 }, .{ 50, 50 }));
+    try std.testing.expectEqualStrings("double", p.stroke(.{ 52, 50 }, .{ 52, 50 }));
+    try std.testing.expectEqualStrings("", p.stroke(.{ 50, 50 }, .{ 50, 50 }));
+    p.i.drag.tapped_ms -= 400;
+    try std.testing.expectEqualStrings("", p.stroke(.{ 50, 50 }, .{ 50, 50 }));
+}
+
+test "a mouse press in a swipe row holds no swipe and presses on release; a touch waits" {
+    var p: Pad = undefined;
+    try p.open(.{ .take = .x, .distance = 80 }, 40);
+    defer p.close();
+    const arena = p.state.allocator();
+    press(p.i, arena, .{ .x = 200, .y = 20, .button = 1 });
+    try std.testing.expect(p.i.drag.gesture == null);
+    motion(p.i, arena, .{ .x = 100, .y = 30, .button = 1 });
+    release(p.i, arena, .{ .x = 100, .y = 30, .button = 1 });
+    try std.testing.expect(p.v.flag and p.v.len == 0 and p.i.drag.swiping == null);
+    p.v.flag = false;
+    p.touch(.down, .{ 250, 20 });
+    try std.testing.expect(p.i.drag.gesture != null and !p.v.flag);
+    p.touch(.up, .{ 250, 20 });
+    try std.testing.expect(p.v.flag);
+    p.v.flag = false;
+    try std.testing.expectEqualStrings("swipe left", p.stroke(.{ 200, 20 }, .{ 100, 30 }));
+    try std.testing.expect(!p.v.flag);
 }

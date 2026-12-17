@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 const std = @import("std");
 const linux = std.os.linux;
-const mac = @import("builtin").os.tag == .macos;
+const mac = @import("builtin").os.tag.isDarwin();
 const Map = std.process.Environ.Map;
 
 pub fn read(gpa: std.mem.Allocator) std.mem.Allocator.Error!Map {

@@ -40,7 +40,7 @@ pub fn module(
     mode: Mode,
     objc_mod: ?*Module,
 ) *Module {
-    if (target.result.os.tag == .macos) {
+    if (target.result.os.tag.isDarwin()) {
         return makeMod(b, exported, "backdrop", .{
             .root_source_file = b.path(b.pathJoin(&.{ dir, "macos.zig" })),
             .target = target,
@@ -64,6 +64,7 @@ pub fn module(
         .optimize = mode,
         .link_libc = true,
     });
+    if (target.result.abi.isAndroid()) return backdrop;
     var xmls: [specs.len][]const u8 = undefined;
     for (specs, 0..) |spec, i| {
         xmls[i] = xmlPath(b, spec[1], spec[2]) orelse return backdrop;

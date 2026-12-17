@@ -47,6 +47,20 @@ fn boxy(n: *const Node) bool {
     };
 }
 
+pub fn pressFloor(n: *const Node, size: [2]f32, least: f32) [2]f32 {
+    const drawn = !boxy(n) and n.style.width != null and n.style.height != null;
+    const kept = n.widget == .toggle or n.widget == .range or drawn;
+    const grown = !kept and pressable(n, least);
+    return if (grown) .{ @max(size[0], least), @max(size[1], least) } else size;
+}
+
+pub fn pressable(n: *const Node, least: f32) bool {
+    return least > 0 and (n.interactive or switch (n.widget) {
+        .button, .item, .toggle, .choice, .menu, .file_picker, .text_input, .range => true,
+        else => false,
+    });
+}
+
 fn iconLeads(n: *const Node) bool {
     return switch (n.widget) {
         .choice, .button, .file_picker => true,
@@ -316,7 +330,7 @@ fn editField(
 pub fn barSpan(n: *const Node, box: *const Box, a: usize) ?[2]f32 {
     const s = n.style;
     const len = if (a == 1) box.rect.h else box.rect.w;
-    const on = if (a == 1) s.scroll_y or n.widget == .popup else s.scroll_x;
+    const on = if (a == 1) s.scroll_y or n.widget == .popup or box.sheet else s.scroll_x;
     if (s.hide_scroll_bar or !on or box.content[a] <= len + 1) return null;
     const size = @max(24, len * len / box.content[a]);
     return .{ size, (len - size) / (box.content[a] - len) };
@@ -337,10 +351,13 @@ pub fn locateRect(n: *const Node, box: *const Box) ?Rect {
     return .{ .x = v.x + v.w - 148, .y = v.y + v.h - 28, .w = 120, .h = 20 };
 }
 
-pub fn bars(p: *Painter, texts: *text.Text, n: *const Node, box: *const Box, tag: u32) void {
-    p.group(tag, null, 0, .{ 1, 0, 0, 1, 0, 0 }, null);
-    for (0..2) |a| if (barThumb(n, box, a)) |t| p.fill(t, @splat(2), dim(n.style.foreground, 0.14));
-    p.restore();
+pub fn bars(p: *Painter, texts: *text.Text, n: *const Node, box: *const Box, tag: ?u32) void {
+    if (tag) |frame| {
+        p.group(frame, null, 0, .{ 1, 0, 0, 1, 0, 0 }, null);
+        const ink = dim(n.style.foreground, 0.14);
+        for (0..2) |a| if (barThumb(n, box, a)) |t| p.fill(t, @splat(2), ink);
+        p.restore();
+    }
     const r = locateRect(n, box) orelse return;
     if (n.label.len == 0) {
         const icon = icons.symbol(.locate, 1, false);
@@ -442,6 +459,7 @@ pub fn draw(
         p.eased(tag +% 2, pace);
         p.shadow(r, rad, sh);
     };
+    if (box.sheet) p.fill(r, @splat(tokens.radius.xl), p.theme.popover);
     const ground = if (box.unstuck) dim(s.background, 0) else s.background;
     const poured = if (wet) !grown and liquid.pane(p, n, r, rad, ground) else false;
     const dressed = grown or poured;
@@ -868,4 +886,80 @@ test "a moving range wakes at its next device pixel and a still or ended range d
     w.rate = s;
     w.max = 30 * s;
     try std.testing.expectEqual(never, ranged(w, 7 + s, 376)[1]);
+}
+
+test "an overlay root on Layout.touch gets the sheet width, gutter, popover and corners" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const l = try layout.Layout.open(std.testing.allocator, undefined);
+    defer l.close();
+    const hud: types.Style = .{ .width = 300, .height_percent = 100, .padding = .{ 5, 5 } };
+    const line: types.Style = .{ .full_width = true, .height = 20 };
+    var all = [_]Node{
+        fixtures.node("hud", .container, &hud),
+        fixtures.node("line", .container, &line),
+    };
+    all[0].end = 2;
+    all[1].parent = 0;
+    all[1].end = 2;
+    var painter: Painter = .{
+        .gpa = std.testing.allocator,
+        .canvas = undefined,
+        .scene = undefined,
+        .arena = .init(std.testing.allocator),
+        .trace = false,
+        .depth = 1,
+    };
+    defer painter.arena.deinit();
+    const area: units.Rect = .{ .w = 390, .h = 800 };
+    for ([_]bool{ false, true }) |phone| {
+        l.touch = if (phone) .{ .popups = .sheet } else .{};
+        const task: layout.Arrange = .{ .scene = 1, .list = &all, .area = area, .now_ns = 0 };
+        var hud_task = task;
+        hud_task.sheet = 24;
+        const boxes = l.arrange(arena.allocator(), hud_task);
+        try std.testing.expectEqual(@as(f32, if (phone) 390 else 300), boxes[0].rect.w);
+        try std.testing.expectEqual(@as(f32, if (phone) 68 else 800), boxes[0].rect.h);
+        try std.testing.expectEqual(@as(f32, if (phone) 24 else 5), boxes[1].rect.x);
+        painter.layers[0].clearRetainingCapacity();
+        draw(&painter, undefined, 1, &all, boxes, 0, .{}, null);
+        var fills: usize = 0;
+        for (painter.layers[0].items) |op| if (op == .item and op.item.value == .box) {
+            fills += 1;
+            try std.testing.expectEqual(painter.theme.popover, op.item.value.box.fill.color);
+            try std.testing.expectEqual(tokens.radius.xl, op.item.value.box.radii[0]);
+        };
+        try std.testing.expectEqual(@as(usize, @intFromBool(phone)), fills);
+    }
+}
+
+test "an overlay sheet on Layout.touch sits on the space bottom, at most 72 % tall, and scrolls" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const l = try layout.Layout.open(std.testing.allocator, undefined);
+    defer l.close();
+    const hud: types.Style = .{ .height_percent = 100 };
+    for ([_]f32{ 1000, 100, 1000 }, [_]bool{ false, true, true }) |tall, phone| {
+        const line: types.Style = .{ .full_width = true, .height = tall };
+        var all = [_]Node{
+            fixtures.node("hud", .container, &hud),
+            fixtures.node("line", .container, &line),
+        };
+        all[0].end = 2;
+        all[1].parent = 0;
+        all[1].end = 2;
+        l.touch = if (phone) .{ .popups = .sheet } else .{};
+        const area: units.Rect = .{ .y = 40, .w = 390, .h = 800 };
+        const task: layout.Arrange = .{ .scene = 2, .list = &all, .area = area, .now_ns = 0 };
+        var hud_task = task;
+        hud_task.sheet = 24;
+        const box = l.arrange(arena.allocator(), hud_task)[0];
+        try std.testing.expectEqual(@as(f32, 840), box.rect.y + box.rect.h);
+        try std.testing.expectEqual(if (phone) @min(tall + 48, 0.72 * 800) else 800, box.rect.h);
+        try std.testing.expectEqual(phone and tall > 528, l.scrollBy(2, "hud", .{ 0, 9 }, null, 0));
+        hud_task.sheet_bottom = 50;
+        const low = l.arrange(arena.allocator(), hud_task)[0].rect;
+        try std.testing.expectEqual(@as(f32, 840), low.y + low.h);
+        try std.testing.expectEqual(if (phone) @min(tall + 98, 0.72 * 750 + 50) else 800, low.h);
+    }
 }

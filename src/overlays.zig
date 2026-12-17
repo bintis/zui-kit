@@ -19,6 +19,8 @@ const float_shadow = tokens.shadow.dark.float;
 pub const surface: glass.Options = .{ .preset = .surface };
 const menu_paint: types.Paint = .{ .z_index = 1000, .shadow = float_shadow, .glass = &surface };
 const row_paint: types.Paint = .{ .hide_label = true };
+const sheet_style: types.Style = .{ .paint = &menu_paint };
+const title_paint: types.Paint = .{ .font_weight = 600, .disabled_alpha = 1 };
 const pick_type: types.Paint = .{ .font_weight = 500 };
 const check_paint: types.Paint = .{
     .symbol = icons.symbol(.check, 1, false),
@@ -42,13 +44,14 @@ const fade: types.Motion = .{
     },
 };
 pub const Tip = enum { hint, lens, fading };
-pub const Float = enum { dialog, toast };
+pub const Float = enum { dialog, toast, sheet };
 
 pub fn presence(float: Float, table: tokens.MotionTable, leaving: bool) types.Motion {
     const wet = table == .liquid;
     const ends: [2]f32 = switch (float) {
         .dialog => if (wet) .{ 0.92, 0.97 } else .{ 0.96, 0.96 },
         .toast => if (wet) .{ 0.8, 1.03 } else .{ 1, 1 },
+        .sheet => .{ 1, 1 },
     };
     const rise: f32 = if (float == .toast and !wet) tokens.space.s2 else 0;
     const out = tokens.pace(table, .fade_out);
@@ -77,6 +80,8 @@ pub const Overlay = struct {
     anchor_id: []u8,
     tip: bool = false,
     focus: usize = 0,
+    screen: Rect = .{},
+    tall: f32 = 0,
 };
 
 fn boxed(arena: Allocator, style: types.Style) !*const types.Style {
@@ -206,12 +211,10 @@ pub fn options(
     }
     const w = @max(rect.w, 200);
     const pop_h = @min(est_h, 280);
-    const flip = screen.h > 0 and rect.y + rect.h + 6 + pop_h > screen.h and rect.y >= pop_h + 6;
-    const pos_y = if (flip) @max(8, rect.y - pop_h - 6) else rect.y + rect.h + 6;
-    const pos_x = if (screen.w > 0)
-        @max(8, @min(rect.x, screen.w - w - 8))
-    else
-        @max(0, rect.x + @min(0, rect.w - w));
+    const placed = placeBy(rect, screen, w, pop_h);
+    const flip = placed.flip;
+    const pos_x = placed.at[0];
+    const pos_y = placed.at[1];
     const wet = table == .liquid;
     var grow: ?*types.Motion = null;
     if (wet) {
@@ -245,11 +248,27 @@ pub fn options(
         }),
         .active = true,
     });
+    var made = try finish(arena, &out, theme, anchor, scene, list, selected, wet);
+    made.screen = screen;
+    made.tall = pop_h;
+    return made;
+}
+
+fn finish(
+    arena: Allocator,
+    out: *std.ArrayList(types.Node),
+    theme: *const tokens.Theme,
+    anchor: *const types.Node,
+    scene: u32,
+    list: []const types.ChoiceOption,
+    selected: ?[]const u8,
+    wet: bool,
+) !Overlay {
     var initial: usize = 0;
     for (list, 0..) |option, opt_idx| {
         const picked = if (selected) |id| std.mem.eql(u8, id, option.id) else false;
         if (picked) initial = opt_idx;
-        try appendOption(arena, &out, theme, anchor, option, picked, wet);
+        try appendOption(arena, out, theme, anchor, option, picked, wet);
     }
     out.items[0].end = @intCast(out.items.len);
     const aid = try arena.dupe(u8, anchor.id);
@@ -259,6 +278,58 @@ pub fn options(
         .anchor_id = aid,
         .focus = initial,
     };
+}
+
+const Placed = struct { at: [2]f32, flip: bool };
+
+fn placeBy(rect: Rect, screen: Rect, w: f32, pop_h: f32) Placed {
+    const flip = screen.h > 0 and rect.y + rect.h + 6 + pop_h > screen.h and rect.y >= pop_h + 6;
+    const pos_y = if (flip) @max(8, rect.y - pop_h - 6) else rect.y + rect.h + 6;
+    const pos_x = if (screen.w > 0)
+        @max(8, @min(rect.x, screen.w - w - 8))
+    else
+        @max(0, rect.x + @min(0, rect.w - w));
+    return .{ .at = .{ pos_x, pos_y }, .flip = flip };
+}
+
+pub fn sheetOptions(
+    arena: Allocator,
+    theme: *const tokens.Theme,
+    table: tokens.MotionTable,
+    anchor: *const types.Node,
+    scene: u32,
+    list: []const types.ChoiceOption,
+    selected: ?[]const u8,
+) !Overlay {
+    var out: std.ArrayList(types.Node) = .empty;
+    try out.append(arena, .{
+        .id = "overlay",
+        .widget = .{ .popup = .{ .open = true } },
+        .style = &sheet_style,
+        .active = true,
+    });
+    const title = switch (anchor.widget) {
+        .choice => |c| c.label,
+        .menu => |m| m.label,
+        else => anchor.label,
+    };
+    if (title.len > 0) try out.append(arena, .{
+        .id = "opt-title",
+        .parent = 0,
+        .end = 2,
+        .widget = .{ .text = title },
+        .style = try boxed(arena, .{
+            .full_width = true,
+            .padding = .{ 10, 8 },
+            .font_size = 13,
+            .foreground = theme.dim,
+            .paint = &title_paint,
+        }),
+        .label = title,
+        .enabled = false,
+        .text_scale = anchor.text_scale,
+    });
+    return finish(arena, &out, theme, anchor, scene, list, selected, table == .liquid);
 }
 
 pub const Tips = struct {
@@ -347,6 +418,10 @@ pub fn scaleEvent(event: window.Event, zoom: f32) window.Event {
             at.dx /= zoom;
             at.dy /= zoom;
         },
+        .touch => |*at| {
+            at.x /= zoom;
+            at.y /= zoom;
+        },
         else => {},
     }
     return scaled;
@@ -379,10 +454,44 @@ pub fn anchorRect(
     return r;
 }
 
+pub fn refit(o: *Overlay, lay: *layout.Layout, scenes: []const interact.Scene, now_ns: u64) void {
+    const screen = lay.screen;
+    if (o.screen.w == 0 or std.meta.eql(o.screen, screen)) return;
+    o.screen = screen;
+    const root = &o.list[0];
+    const w = root.style.width orelse return;
+    const old = root.style.position orelse return;
+    const to = if (anchorIn(o, lay, scenes, now_ns)) |r| placeBy(r, screen, w, o.tall).at else old;
+    @constCast(root.style).position = .{
+        std.math.clamp(to[0], 0, @max(0, screen.w - w)),
+        std.math.clamp(to[1], 0, @max(0, screen.h - o.tall)),
+    };
+}
+
+fn anchorIn(
+    o: *const Overlay,
+    lay: *layout.Layout,
+    scenes: []const interact.Scene,
+    ns: u64,
+) ?Rect {
+    for (scenes) |sc| {
+        if (sc.id != o.anchor_scene) continue;
+        for (sc.list) |*n| {
+            if (!std.mem.eql(u8, n.id, o.anchor_id)) continue;
+            return anchorRect(lay, sc.id, sc.list, sc.boxes, n, ns);
+        }
+    }
+    return null;
+}
+
 pub fn outsidePress(overlay: ?Overlay, ix: *interact.Interact, scaled: window.Event) bool {
     const o = overlay orelse return false;
-    if (o.tip or scaled != .press) return false;
-    const point = [2]f32{ scaled.press.x, scaled.press.y };
+    if (o.tip) return false;
+    const point: [2]f32 = switch (scaled) {
+        .press => |p| .{ p.x, p.y },
+        .touch => |t| if (t.phase == .down) .{ t.x, t.y } else return false,
+        else => return false,
+    };
     const owner = if (ix.hit(point)) |h| ix.scenes[h.s].id else 0;
     if (owner == scene_id) return false;
     ix.input_ns = units.clock(.MONOTONIC);
@@ -441,7 +550,8 @@ pub const TipTracker = struct {
             closed = true;
         };
         t.id = ix.tip.id;
-        const waits = t.id != 0 and scaled == .motion and overlay.* == null;
+        const hovers = ix.layout.touch.hover;
+        const waits = t.id != 0 and scaled == .motion and overlay.* == null and hovers;
         t.due_ms = if (waits) now_ms + t.delay_ms else 0;
         return closed;
     }
@@ -569,6 +679,75 @@ test "an option menu in the liquid table grows from its control and fades on the
     try std.testing.expectEqual([2]f32{ 0, 0 }, style.origin.?);
     try std.testing.expectEqual(.surface, style.paint.?.glass.?.preset);
     try std.testing.expect(made.list[1].widget == .item);
+}
+
+test "an open option sheet stays a titled bottom sheet with its check mark after a size change" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const choices = [_]types.ChoiceOption{
+        .{ .id = "one", .label = "" },
+        .{ .id = "two", .label = "" },
+    };
+    var anchor = fixtures.node("sort", .{ .choice = .{ .label = "Sort" } }, &fixtures.plain);
+    const theme = &tokens.dark_theme;
+    const titled = try sheetOptions(a, theme, .standard, &anchor, 5, &choices, "two");
+    try std.testing.expect(titled.list[0].widget == .popup);
+    try std.testing.expectEqualStrings("Sort", titled.list[1].label);
+    try std.testing.expect(!titled.list[1].enabled);
+    try std.testing.expectEqualStrings("opt-check", titled.list[titled.list.len - 1].id);
+    try std.testing.expectEqual(@as(usize, 1), titled.focus);
+    anchor.widget = .{ .choice = .{} };
+    const bare = try sheetOptions(a, theme, .standard, &anchor, 5, &choices, "two");
+    const l = try layout.Layout.open(std.testing.allocator, undefined);
+    defer l.close();
+    l.touch = .{ .popups = .sheet };
+    l.insets = .{ 0, 0, 34, 0 };
+    for ([_]Rect{ .{ .w = 360, .h = 780 }, .{ .w = 900, .h = 400 } }) |screen| {
+        l.screen = screen;
+        const task: layout.Arrange = .{
+            .scene = 9,
+            .list = bare.list,
+            .area = screen,
+            .now_ns = 0,
+        };
+        const r = l.arrange(a, task)[0].rect;
+        const w = @min(screen.w - 16, 480);
+        try std.testing.expectEqual(w, r.w);
+        try std.testing.expectEqual((screen.w - w) / 2, r.x);
+        try std.testing.expectEqual(screen.h - 34 - 8, r.y + r.h);
+        try std.testing.expect(r.h > 0 and r.h <= 0.72 * (screen.h - 34));
+    }
+}
+
+test "an open option list gets a place inside the new screen after a size change" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const choices = [_]types.ChoiceOption{
+        .{ .id = "a", .label = "A" },
+        .{ .id = "b", .label = "B" },
+    };
+    const anchor = fixtures.node("menu", .container, &fixtures.plain);
+    const wide: Rect = .{ .w = 1200, .h = 900 };
+    const at: Rect = .{ .x = 1000, .y = 800, .w = 150, .h = 32 };
+    var o = try options(a, &tokens.dark_theme, .standard, &anchor, 5, at, wide, &choices, "a");
+    const l = try layout.Layout.open(std.testing.allocator, undefined);
+    defer l.close();
+    const small: Rect = .{ .w = 400, .h = 300 };
+    l.screen = small;
+    const list = [_]types.Node{anchor};
+    const boxes = [_]layout.Box{.{ .rect = .{ .x = 300, .y = 260, .w = 80, .h = 32 } }};
+    const scenes = [_]interact.Scene{.{ .id = 5, .list = &list, .boxes = &boxes }};
+    const places = [_][2]f32{ .{ 200, 218 }, .{ 192, 172 } };
+    for ([_][]const interact.Scene{ &.{}, &scenes }, places) |seen, want| {
+        o.screen = wide;
+        refit(&o, l, seen, 0);
+        const p = o.list[0].style.position.?;
+        try std.testing.expectEqual(want, p);
+        try std.testing.expect(p[0] + o.list[0].style.width.? <= small.w);
+        try std.testing.expect(p[1] + o.tall <= small.h);
+    }
 }
 
 const Opened = struct { sent: usize, again: usize, busy: bool, joined: bool };
@@ -847,4 +1026,43 @@ test "TipTracker schedules tooltip on hover, opens on poll, and closes on leave"
     ix.event(arena.allocator(), .leave);
     try std.testing.expect(tracker.noteInput(&overlay, &ix, .leave, 1520));
     try std.testing.expect(overlay == null and tracker.due_ms == 0 and tracker.id == 0);
+}
+
+test "TipTracker opens no tooltip when the touch layout has no hover" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var item = fixtures.button("edge");
+    item.tip = "Drag to resize";
+    const list = [_]types.Node{item};
+    const boxes = [_]layout.Box{fixtures.box(0, 0, 40, 40, 0)};
+    const scenes = [_]interact.Scene{.{ .id = 1, .list = &list, .boxes = &boxes }};
+    var events: @import("loop").Loop = try .init(std.testing.allocator, .{});
+    defer events.deinit();
+    var win = try fixtures.idleWindow(&events);
+    var lay: layout.Layout = .{ .gpa = std.testing.allocator, .texts = undefined };
+    lay.touch.hover = false;
+    defer {
+        lay.gpa.free(lay.hover.id);
+        lay.gpa.free(lay.host.id);
+    }
+    var ix: interact.Interact = .{
+        .gpa = std.testing.allocator,
+        .win = &win,
+        .painter = undefined,
+        .texts = undefined,
+        .layout = &lay,
+        .sink = undefined,
+        .scenes = &scenes,
+    };
+    defer ix.assign(&ix.hover, 0, null);
+    var tips: Tips = .{};
+    var overlay: ?Overlay = null;
+    var tracker: TipTracker = .{};
+    const move: window.Event = .{ .motion = .{ .x = 10, .y = 10 } };
+    ix.event(arena.allocator(), move);
+    try std.testing.expect(!tracker.noteInput(&overlay, &ix, move, 1000));
+    try std.testing.expectEqual(@as(i64, 0), tracker.due_ms);
+    const dark = &tokens.dark_theme;
+    try std.testing.expect(!tracker.poll(&tips, &overlay, &ix, arena.allocator(), dark, 1500));
+    try std.testing.expect(overlay == null);
 }

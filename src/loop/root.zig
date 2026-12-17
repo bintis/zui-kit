@@ -7,7 +7,7 @@ const vtable = @import("handle.zig");
 pub const Watcher = vtable.Watcher;
 pub const EventLoop = vtable.EventLoop;
 pub const WakerRef = vtable.WakerRef;
-const mac = builtin.os.tag == .macos;
+const mac = builtin.os.tag.isDarwin();
 const linux = if (mac) @import("darwin.zig") else std.os.linux;
 const win = builtin.os.tag == .windows;
 pub const Fd = if (win) *anyopaque else linux.fd_t;

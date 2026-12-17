@@ -31,6 +31,93 @@ pub const FramePacer = struct {
         return null;
     }
 };
+pub const FrameGate = struct {
+    wanted: bool = false,
+    pending: bool = false,
+    silent: u8 = 0,
+    vsync_ns: ?u64 = null,
+    cb_ns: u64 = 0,
+    in_ns: u64 = 0,
+    timed: bool = false,
+    cb_cpu_ns: u64 = 0,
+    go_cpu_ns: u64 = 0,
+    begun_ns: u64 = 0,
+    shown_ns: u64 = 0,
+
+    pub const Step = enum { idle, wait, draw };
+
+    pub fn request(g: *FrameGate, delay_ms: u64) bool {
+        if (g.wanted and delay_ms > 0) return false;
+        g.wanted = true;
+        return !g.pending;
+    }
+
+    pub fn refresh(g: *FrameGate, timed: bool, paced: bool, urgent: bool, ns: u64, gap: u64) Step {
+        if (!g.pending and !timed) return .idle;
+        g.silent = if (timed) g.silent +| @intFromBool(g.pending) else 0;
+        const held = timed and !urgent and g.silent == 0 and g.vsync_ns != null;
+        g.pending = false;
+        if (!timed) g.vsync_ns = ns;
+        if (!g.wanted) return .idle;
+        const since = ns -| (g.vsync_ns orelse ns);
+        const slot = ns - since % @max(gap, 1) + gap;
+        const soon = paced and (held or slot <= g.shown_ns);
+        g.pending = paced;
+        g.wanted = soon;
+        if (soon) return .wait;
+        g.begun_ns = slot;
+        g.timed = timed;
+        return .draw;
+    }
+
+    pub fn presented(g: *FrameGate, drawn: bool) void {
+        if (drawn) g.shown_ns = g.begun_ns;
+    }
+
+    pub fn wait(g: FrameGate, bound_ms: u64) u64 {
+        return if (g.silent < 2) bound_ms else bound_ms / 2;
+    }
+
+    pub fn bound(fps: u64) u64 {
+        const rate = if (fps > 0) fps else 60;
+        return (2 * std.time.ms_per_s + rate - 1) / rate;
+    }
+};
+pub const ThreadCpu = struct {
+    id: std.atomic.Value(u32) = .init(0),
+
+    pub fn adopt(t: *ThreadCpu) void {
+        const id: u32 = switch (builtin.os.tag) {
+            .linux => (~@as(u32, @bitCast(linux.gettid())) << 3) | 6,
+            .ios, .macos => pthread_mach_thread_np(std.c.pthread_self()),
+            else => 0,
+        };
+        t.id.store(id, .release);
+    }
+
+    pub fn read(t: *const ThreadCpu) u64 {
+        const id = t.id.load(.acquire);
+        if (id == 0) return 0;
+        if (builtin.os.tag == .linux) {
+            var stamp: linux.timespec = undefined;
+            const which: isize = @as(i32, @bitCast(id));
+            const rc = linux.syscall2(.clock_gettime, @bitCast(which), @intFromPtr(&stamp));
+            if (linux.errno(rc) != .SUCCESS) return 0;
+            const nsec: u64 = @intCast(stamp.nsec);
+            return @as(u64, @intCast(stamp.sec)) * std.time.ns_per_s + nsec;
+        }
+        if (builtin.os.tag != .ios and builtin.os.tag != .macos) return 0;
+        var info: std.c.thread_basic_info = undefined;
+        var count = std.c.THREAD.BASIC.INFO_COUNT;
+        if (std.c.thread_info(id, std.c.THREAD.BASIC.INFO, @ptrCast(&info), &count) != 0) return 0;
+        const user = info.user_time;
+        const system = info.system_time;
+        const seconds = @as(i64, user.seconds) + system.seconds;
+        const us = seconds * std.time.us_per_s + user.microseconds + system.microseconds;
+        return @as(u64, @intCast(@max(us, 0))) * std.time.ns_per_us;
+    }
+};
+extern "c" fn pthread_mach_thread_np(thread: std.c.pthread_t) std.c.mach_port_t;
 const k32 = struct {
     extern "kernel32" fn GetCurrentThread() callconv(.winapi) ?*anyopaque;
     extern "kernel32" fn GetThreadTimes(?*anyopaque, *u64, *u64, *u64, *u64) callconv(.winapi) i32;
@@ -339,6 +426,165 @@ test "FramePacer paces frames, locks phase on late ticks, and yields to urgent i
     try std.testing.expectEqual(@as(?u64, p.gap_ns - period), p.due(tick + period, 0));
     try std.testing.expectEqual(tick, p.at_ns);
     try std.testing.expectEqual(@as(?u64, null), p.due(tick + 2 * period, 0));
+}
+
+test "FrameGate draws the first frame at once and at most one frame per display refresh" {
+    const ms = std.time.ns_per_ms;
+    for ([_][3]u32{ .{ 60, 15, 17 }, .{ 120, 29, 31 } }) |case| {
+        const refresh_ns: u64 = std.time.ns_per_s / case[0];
+        var g: FrameGate = .{};
+        try std.testing.expect(g.request(0));
+        try std.testing.expect(g.refresh(true, true, false, 0, refresh_ns) == .draw);
+        g.presented(true);
+        var frames: u32 = 1;
+        var period: u64 = 0;
+        var refresh_at = refresh_ns;
+        var ns: u64 = 0;
+        while (ns < 250 * ms) : (ns += ms / 4) {
+            const display = ns >= refresh_at;
+            if (display) refresh_at += refresh_ns;
+            const step = if (display) g.refresh(false, true, false, ns, refresh_ns) else .idle;
+            const ask = step != .draw and g.request(0);
+            if (step == .draw or (ask and g.refresh(true, true, false, ns, refresh_ns) == .draw)) {
+                try std.testing.expect(ns / refresh_ns > period);
+                period = ns / refresh_ns;
+                g.presented(true);
+                frames += 1;
+            }
+        }
+        try std.testing.expect(frames >= case[1] and frames <= case[2]);
+        try std.testing.expect(!g.request(0));
+        try std.testing.expect(g.refresh(false, true, false, ns, refresh_ns) == .draw);
+        try std.testing.expect(g.refresh(false, true, false, ns, refresh_ns) == .idle);
+        try std.testing.expect(g.request(5));
+        try std.testing.expect(!g.request(5));
+        try std.testing.expect(g.refresh(true, true, false, ns, refresh_ns) == .wait);
+        g.pending = false;
+        try std.testing.expect(g.request(0));
+        try std.testing.expect(g.refresh(true, false, false, ns, refresh_ns) == .draw);
+        try std.testing.expect(g.request(0));
+    }
+}
+
+test "FrameGate keeps frames coming at the bound when the display refresh is silent" {
+    const ms = std.time.ns_per_ms;
+    const refresh_ns: u64 = std.time.ns_per_s / 60;
+    const bound_ns = FrameGate.bound(60) * ms;
+    try std.testing.expectEqual(FrameGate.bound(60), FrameGate.bound(0));
+    try std.testing.expectEqual(@as(u64, 17), FrameGate.bound(120));
+    for ([_]bool{ false, true }) |live| {
+        var g: FrameGate = .{};
+        var frames: u64 = 0;
+        var due: ?u64 = null;
+        var refresh_at = refresh_ns;
+        var ns: u64 = 0;
+        while (ns < 350 * ms) : (ns += ms / 4) {
+            if (ns < 250 * ms and g.request(0)) due = ns;
+            const display = live and ns >= refresh_at;
+            if (display) refresh_at += refresh_ns;
+            const timed = due != null and ns >= due.?;
+            if (timed) due = null;
+            if ((display or timed) and g.refresh(timed, true, false, ns, refresh_ns) == .draw) {
+                g.presented(true);
+                due = ns + bound_ns;
+                frames += 1;
+            }
+        }
+        if (live) {
+            try std.testing.expect(frames >= 15 and frames <= 17);
+        } else {
+            try std.testing.expectEqual((250 * ms + bound_ns - 1) / bound_ns + 1, frames);
+        }
+        try std.testing.expect(g.request(0));
+    }
+}
+
+test "FrameGate holds asked frames to the display period after two silent time-outs" {
+    const ms = std.time.ns_per_ms;
+    for ([_][3]u32{ .{ 60, 55, 60 }, .{ 120, 115, 125 } }) |case| {
+        const bound_ms = FrameGate.bound(case[0]);
+        const period_ns: u64 = std.time.ns_per_s / case[0];
+        var g: FrameGate = .{};
+        try std.testing.expect(g.request(0));
+        var frames: u32 = 0;
+        var ns: u64 = 0;
+        while (ns < 1000 * ms) : (ns += g.wait(bound_ms) * ms) {
+            try std.testing.expect(g.refresh(true, true, false, ns, period_ns) == .draw);
+            g.presented(true);
+            frames += 1;
+            try std.testing.expect(!g.request(0));
+        }
+        try std.testing.expect(frames >= case[1] and frames <= case[2]);
+        try std.testing.expect(g.refresh(false, true, false, ns, period_ns) == .draw);
+        try std.testing.expectEqual(bound_ms, g.wait(bound_ms));
+    }
+}
+
+test "FrameGate presents once in each display period after input at 120 Hz" {
+    const p: u64 = std.time.ns_per_s / 120;
+    const tick = p / 8;
+    var g: FrameGate = .{};
+    try std.testing.expect(g.request(0));
+    try std.testing.expect(g.refresh(true, true, false, 38 * p + 6 * tick, p) == .draw);
+    g.presented(true);
+    var shown: u64 = 39;
+    var asked: ?u64 = null;
+    var frames: u32 = 0;
+    var at: u64 = 39 * 8;
+    while (at < 72 * 8) : (at += 1) {
+        const ns = (at / 8) * p + (at % 8) * tick;
+        if (at == 39 * 8 + 2 or at == 58 * 8 + 5) asked = asked orelse ns;
+        const timer = (at == 39 * 8 + 2 or at == 58 * 8 + 5) and g.request(0);
+        const display = at % 8 == 0 and g.pending;
+        const step = if (display) g.refresh(false, true, false, ns, p) else if (timer or
+            (at == 45 * 8 + 6 and g.pending)) g.refresh(true, true, timer, ns, p) else .idle;
+        if (step != .draw) continue;
+        try std.testing.expectEqual(@max(shown + 1, asked.? / p + 1), ns / p + 1);
+        shown = ns / p + 1;
+        frames += 1;
+        g.presented(true);
+        asked = if (frames % 12 != 0 and frames < 20) ns else null;
+        try std.testing.expect(asked == null or !g.request(0));
+    }
+    try std.testing.expectEqual(@as(u32, 20), frames);
+}
+
+test "FrameGate holds a timer frame to the next display callback and marks timer frames" {
+    const p: u64 = std.time.ns_per_s / 120;
+    const ms = std.time.ns_per_ms;
+    var g: FrameGate = .{};
+    try std.testing.expect(g.request(0));
+    try std.testing.expect(g.refresh(true, true, false, 10 * p + 2 * ms, p) == .draw);
+    g.presented(true);
+    try std.testing.expect(!g.request(0));
+    try std.testing.expect(g.refresh(false, true, false, 11 * p, p) == .draw);
+    g.presented(true);
+    try std.testing.expect(g.refresh(false, true, false, 12 * p, p) == .idle);
+    try std.testing.expect(g.request(0));
+    try std.testing.expect(g.refresh(true, true, false, 12 * p + 2 * ms, p) == .wait);
+    try std.testing.expect(!g.request(0));
+    try std.testing.expect(g.refresh(false, true, false, 13 * p, p) == .draw);
+    try std.testing.expect(!g.timed);
+    g.presented(true);
+    try std.testing.expect(!g.request(9));
+    try std.testing.expect(g.refresh(false, true, false, 14 * p, p) == .draw);
+    g.presented(true);
+    try std.testing.expect(g.refresh(false, true, false, 15 * p, p) == .idle);
+    try std.testing.expect(g.request(0));
+    try std.testing.expect(g.refresh(true, true, true, 15 * p + 3 * ms, p) == .draw);
+    try std.testing.expect(g.timed);
+}
+
+test "ThreadCpu reads the CPU clock of the thread that adopted it" {
+    const known = builtin.os.tag == .linux or builtin.os.tag == .ios or builtin.os.tag == .macos;
+    if (!known) return error.SkipZigTest;
+    var cpu: ThreadCpu = .{};
+    try std.testing.expectEqual(@as(u64, 0), cpu.read());
+    cpu.adopt();
+    const before = clock(.THREAD_CPUTIME_ID) / std.time.ns_per_us;
+    const read = cpu.read() / std.time.ns_per_us;
+    const after = clock(.THREAD_CPUTIME_ID) / std.time.ns_per_us + 1;
+    try std.testing.expect(read + 1 >= before and read <= after);
 }
 
 test "an arena on pages grows in place and keeps its touched pages after a reset" {
