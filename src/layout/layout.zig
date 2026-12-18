@@ -943,7 +943,6 @@ pub const Ctx = struct {
         const e = c.entry(i);
         const kept = if (e.away and e.limit[a] == limit[a]) e.target else null;
         e.limit = limit;
-        e.view = .{ cw, ch };
         if (n.widget == .window_list) {
             const wl = &n.widget.window_list;
             if (e.generation != wl.generation) {
@@ -975,12 +974,13 @@ pub const Ctx = struct {
         };
         var span: ?[2]f32 = null;
         const size = if (a == 0) cw else ch;
-        if (s.scroll_follow) |f| {
+        if (s.scroll_follow) |f| if (size > 0) {
             const at = c.locateIn(i, fl, f.target);
             span = if (at) |fr| (if (a == 0) .{ fr.x, fr.w } else .{ fr.y, fr.h }) else kept;
             if (at != null) span.?[0] += space[0][a];
             const h = if (f.target) |tid| hash(0, tid) else 0;
-            const fresh = !e.paused and ((h != 0 and h != e.follow) or e.follow == 0);
+            const moved = e.view[a] != size or !std.meta.eql(span, e.target);
+            const fresh = !e.paused and ((h != 0 and h != e.follow) or e.follow == 0 or moved);
             if (span) |sp| if (e.locate or (f.enabled and (fresh or f.@"resume" != e.resumed))) {
                 e.locate = false;
                 e.resumed = f.@"resume";
@@ -988,7 +988,8 @@ pub const Ctx = struct {
                 if (h != 0) e.follow = h;
                 goal = sp[0] - (size - sp[1]) * f.@"align";
             };
-        }
+        };
+        e.view = .{ cw, ch };
         current(e, now);
         for (0..2) |ax| e.scroll[ax] = std.math.clamp(e.scroll[ax], 0, limit[ax]);
         if (goal) |g| {
@@ -1304,7 +1305,7 @@ pub const Ctx = struct {
             const still_zero = pose.opacity <= 0.001 and pose.active == 0;
             live = !(m.exiting and still_zero);
             if (still_zero and m.exit == null) hidden = true;
-            if (m.exiting and pose.active != 0) c.l.due = true;
+            if (m.exiting and pose.active != 0) c.l.due = @min(c.l.due, e.motion.opacity.at);
             frame = c.enter(.{
                 .tag = sink.tags[0],
                 .parent = frame,
@@ -1463,7 +1464,7 @@ pub const Layout = struct {
     scenes: std.AutoHashMapUnmanaged(u32, Scene) = .empty,
     reduced: bool = false,
     stale: bool = false,
-    due: bool = false,
+    due: f64 = std.math.inf(f64),
     busy: bool = false,
     motions: std.ArrayList(paint.Motion) = .empty,
     hover: Marked = .{},

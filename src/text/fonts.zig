@@ -10,7 +10,7 @@ pub const windows = @import("builtin").os.tag == .windows;
 const page_advice = if (@import("builtin").abi.isAndroid())
     .{std.posix.MADV.RANDOM}
 else
-    .{ std.posix.MADV.RANDOM, std.posix.MADV.DONTNEED };
+    .{std.posix.MADV.DONTNEED};
 const lookup = switch (@import("builtin").os.tag) {
     .windows => @import("directwrite.zig"),
     .macos, .ios => @import("coretext.zig"),
@@ -223,7 +223,7 @@ pub const Fonts = struct {
                 continue;
             }
             inline for (page_advice) |advice| {
-                std.posix.madvise(@ptrCast(@alignCast(start)), face.data.len, advice) catch |err|
+                std.posix.madvise(@alignCast(start), face.data.len, advice) catch |err|
                     std.log.scoped(.fonts).warn("font pages stay resident: {t}", .{err});
             }
         }

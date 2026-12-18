@@ -128,6 +128,7 @@ pub const Driver = struct {
     tips: overlays.Tips = .{},
     overlay: ?overlays.Overlay = null,
     tip_tracker: overlays.TipTracker = .{},
+    tipped: bool = false,
     dialog: ?dialog_module.Dialog = null,
     dialog_target: ?DialogTarget = null,
     change_timer: loop.Timer = undefined,
@@ -414,8 +415,7 @@ pub const Driver = struct {
                 };
             },
             3 => {
-                const ahead = d.interact.texts.shaped > text_module.Text.shaped_most;
-                if ((d.text.fonts.wanted_n != 0 or ahead) and !d.hidden) d.requestFrame();
+                if (d.text.fonts.wanted_n != 0 and !d.hidden) d.requestFrame();
                 d.interact.texts.trim(d.hidden);
             },
             else => {
@@ -500,6 +500,12 @@ pub const Driver = struct {
                 sum.layout_bytes += std.mem.sliceAsBytes(@field(held.*, name)).len;
             }
         }
+        var sources = d.text.shapes.valueIterator();
+        while (sources.next()) |held| if (held.*.paragraph) |p| {
+            inline for (.{ "glyphs", "clusters", "runs" }) |name| {
+                sum.layout_bytes += std.mem.sliceAsBytes(@field(p, name)).len;
+            }
+        };
         for (&canvas.scenes) |*scene| sum.scene_lists += units.bytesOf(scene);
         var placed = d.layout.scenes.valueIterator();
         while (placed.next()) |scene| {
@@ -578,10 +584,8 @@ pub const Driver = struct {
         const tip_due = d.tip_tracker.due_ms;
         if (tip_due != 0) next = @min(next orelse tip_due, tip_due);
         if (next) |at| d.events.arm(d.change_timer, @intCast(@max(1, at - now)));
-        if (changed) {
-            d.stale = true;
-            d.requestFrame();
-        }
+        d.tipped = d.tipped or changed;
+        if (changed) d.window.requestFrame(0);
     }
 
     pub fn onEvent(d: *Driver, event: window.Event) void {
@@ -685,10 +689,7 @@ pub const Driver = struct {
             _ = d.applyDisplay(.{ .zoom = d.zoom });
         }
         const prev_due = d.tip_tracker.due_ms;
-        if (d.tip_tracker.noteInput(&d.overlay, d.interact, scaled, wallMs())) {
-            d.stale = true;
-            d.requestFrame();
-        }
+        const shut = d.tip_tracker.noteInput(&d.overlay, d.interact, scaled, wallMs());
         if (d.tip_tracker.due_ms != prev_due) d.timed();
         const theme = d.hostTheme();
         if (overlays.stepLens(
@@ -701,10 +702,10 @@ pub const Driver = struct {
             scaled,
             wallMs(),
         )) {
-            d.stale = true;
-            d.requestFrame();
+            d.tipped = true;
             d.timed();
-        }
+        } else d.tipped = d.tipped or shut;
+        if (d.tipped) d.window.requestFrame(0);
     }
 
     pub fn frame(d: *Driver, ns: u64) void {
@@ -717,40 +718,48 @@ pub const Driver = struct {
         _ = units.meter.enter(.compose);
         defer _ = units.meter.enter(.event);
         const begun = units.meter.at_ns;
-        const whole = d.stale or d.interact.stale;
+        const whole = d.stale or d.interact.stale or d.tipped;
+        d.tipped = false;
         d.painter.shown.drawn = false;
         if (!d.interact.takeArrival() and !whole) return d.settle(d.interact.show(), begun, ns);
         if (d.decoder) |q| q.paint +%= 1;
         d.interact.texts.trimLayouts(384);
         if (!whole) return d.settle(d.interact.paint(), begun, ns);
-        d.interact.texts.turn +%= 1;
-        d.stale = false;
-        d.interact.stale = false;
-        d.layout.stale = false;
-        d.layout.due = false;
-        d.layout.busy = false;
-        const held = ns -| d.interact.input_ns < quiet_ns;
-        _ = d.frame_arena.reset(if (held) .retain_capacity else frame_keep);
-        d.interact.setScenes(&.{});
-        if (d.overlay == null) _ = d.overlay_arena.reset(arena_keep);
         const arena = d.frame_arena.allocator();
         const area = d.painter.area;
-        const f = d.interact.focus_ref;
-        d.layout.mark(&d.layout.focus, if (f) |r| r.scene else 0, if (f) |r| r.id else null);
-        d.layout.screen = area;
-        d.layout.scale = d.painter.scale;
-        d.layout.grid = style.look.grid;
         const look = lookOf(&d.painter.stage, style.look);
-        d.layout.table = look.motion;
         var scenes: std.ArrayList(interact_module.Scene) = .empty;
-        d.host.compose(d.host.context, arena, area, ns, &scenes) catch |err| {
-            log.err("compose failed: {s}", .{@errorName(err)});
-            return d.window.presented(false);
-        };
-        if (d.interact.close_asked) return d.host.close(d.host.context, .requested);
+        if (!d.stale and !d.interact.stale and d.interact.scenes.len != 0) {
+            const kept = d.interact.scenes;
+            scenes = .initBuffer(@constCast(kept));
+            scenes.items.len = kept.len - @intFromBool(kept[kept.len - 1].id == overlays.scene_id);
+        } else {
+            d.interact.texts.turn +%= 1;
+            d.stale = false;
+            d.interact.stale = false;
+            d.layout.stale = false;
+            d.layout.due = std.math.inf(f64);
+            d.layout.busy = false;
+            const held = ns -| d.interact.input_ns < quiet_ns;
+            _ = d.frame_arena.reset(if (held) .retain_capacity else frame_keep);
+            d.interact.setScenes(&.{});
+            if (d.overlay == null) _ = d.overlay_arena.reset(arena_keep);
+            const f = d.interact.focus_ref;
+            d.layout.mark(&d.layout.focus, if (f) |r| r.scene else 0, if (f) |r| r.id else null);
+            d.layout.screen = area;
+            d.layout.scale = d.painter.scale;
+            d.layout.grid = style.look.grid;
+            d.layout.table = look.motion;
+            d.host.compose(d.host.context, arena, area, ns, &scenes) catch |err| {
+                log.err("compose failed: {s}", .{@errorName(err)});
+                return d.window.presented(false);
+            };
+            if (d.interact.close_asked) return d.host.close(d.host.context, .requested);
+        }
+        var fixed: std.heap.FixedBufferAllocator = .init(std.mem.asBytes(&d.tips.boxes));
         if (d.overlay) |*o| {
             overlays.refit(o, d.layout, scenes.items, ns);
-            o.boxes = d.layout.arrange(arena, .{
+            o.boxes = d.layout.arrange(if (o.tip) fixed.allocator() else arena, .{
                 .scene = o.scene,
                 .list = o.list,
                 .area = area,
@@ -758,7 +767,6 @@ pub const Driver = struct {
             });
             scenes.append(arena, .{
                 .id = o.scene,
-                .handler = null,
                 .list = o.list,
                 .boxes = o.boxes,
                 .frames = d.layout.frames(o.scene),
@@ -828,7 +836,9 @@ pub const Driver = struct {
         if (d.interact.texts.atlas.torn) d.interact.arrival = true;
         const calm = (ns -| d.interact.input_ns) / std.time.ns_per_ms >= features.active.rest_ms;
         const pending = calm and d.interact.texts.shaped > text_module.Text.shaped_most;
-        if (pending or d.layout.busy or (d.layout.due and !d.painter.moving())) d.stale = true;
+        const due = d.layout.due * 1e6 <= @as(f64, @floatFromInt(ns)) and !d.painter.moving();
+        if (d.layout.busy or due) d.stale = true;
+        if (pending) d.interact.arrival = true;
         const again = d.stale or d.interact.arrival or d.painter.moving();
         const step_ns = d.painter.shown.step_ns +| ns;
         const step_ms = loop.ceilMs(step_ns -| units.clock(.MONOTONIC));
