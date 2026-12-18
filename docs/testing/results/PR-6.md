@@ -3,15 +3,15 @@
 PR 6：bintis/zui-kit，分支 lane/fl-gold，head 0918e2b（另有 d3543b2）。
 改动：src/app.zig、src/text/layout.zig、src/text/lines.zig，+66 -97，净 -31。标题：text: keep shaped runs and redo only line breaks on a width change。
 
-构建与检查：未测（本记录只比较 Ryn 黑盒检查项）。zui-kit 单元测试：未测。
+构建与检查：未测（本记录只比较 宿主应用 黑盒检查项）。zui-kit 单元测试：未测。
 
 ## 基线与轮次
 
-- main 对照：base3-merged-1214-0226（Ryn main 6191d784，zui-kit main）；mem3-merged-1214-0232、grd4-merged-1214-0243、fol1-merged-1214-0248（提交号：未给出）。
+- main 对照：base3-merged-1214-0226（宿主应用 main 6191d784，zui-kit main）；mem3-merged-1214-0232、grd4-merged-1214-0243、fol1-merged-1214-0248（提交号：未给出）。
 - 本施工线早期轮次：gold1-merged-1213-2103、gld2-merged-1213-2335、gld4-merged-1214-0156（提交号：未给出）。
-- 分支轮次：gld5-merged-1214-0258（Ryn lane/fl-gold 与 main 合并，zui-kit lane/fl-gold 0918e2b，5 分片，真实 Pi 库，381 s）。
+- 分支轮次：gld5-merged-1214-0258（宿主应用 lane/fl-gold 与 main 合并，zui-kit lane/fl-gold 0918e2b，5 分片，真实 Pi 库，381 s）。
 - gld5 汇总：SUMMARY FAIL，pages_opened=16 max_opens_per_page=1 passed=29 failed=10。
-- 定时账本轮：无。Ryn 测试程序不变。
+- 定时账本轮：无。宿主应用 测试程序不变。
 
 ## 比较
 

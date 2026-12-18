@@ -4,14 +4,14 @@ PR 5：bintis/zui-kit，分支 lane/fl-lyrics，head 31acd33。
 改动：src/layout/layout.zig，2 行改动，净 0。标题：layout: an enabled follow aims only when the view has a size。
 回归来源：zui-kit PR 4（6122a38）。
 
-构建与检查：未测（本记录只比较 Ryn 黑盒检查项）。zui-kit 单元测试：未测。
+构建与检查：未测（本记录只比较 宿主应用 黑盒检查项）。zui-kit 单元测试：未测。
 
 ## 基线与轮次
 
-- main 对照：base3-merged-1214-0226（Ryn origin/main 6191d784，zui-kit origin/main eaa8ab9）；grd3-merged-1214-0149、gld4-merged-1214-0156、grd4-merged-1214-0243（提交号：未给出）。
-- 分支轮次：fol1-merged-1214-0248（Ryn main 6191d784，zui-kit lane/fl-lyrics 31acd33，5 分片，真实 Pi 库，301 s）。
+- main 对照：base3-merged-1214-0226（宿主应用 origin/main 6191d784，zui-kit origin/main eaa8ab9）；grd3-merged-1214-0149、gld4-merged-1214-0156、grd4-merged-1214-0243（提交号：未给出）。
+- 分支轮次：fol1-merged-1214-0248（宿主应用 main 6191d784，zui-kit lane/fl-lyrics 31acd33，5 分片，真实 Pi 库，301 s）。
 - fol1 汇总：SUMMARY FAIL，pages_opened=16 max_opens_per_page=1 passed=31 failed=8。
-- 定时账本轮：无。Ryn 测试程序不变。
+- 定时账本轮：无。宿主应用 测试程序不变。
 
 ## 比较
 

@@ -3,6 +3,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const units = @import("../units.zig");
+const values = @import("values");
 
 pub const CursorShape = enum(u8) {
     default,
@@ -44,10 +45,12 @@ pub const Options = struct {
     min_height: u32 = 0,
     traffic_lights: TrafficLights = .{},
 };
+pub const DeviceKind = enum { desktop, tablet, phone };
 pub const Size = struct {
     width: u32,
     height: u32,
     scale: f32,
+    device: DeviceKind = .desktop,
     pub fn pixels(s: Size) Size {
         return .{
             .width = @intFromFloat(@round(@as(f32, @floatFromInt(s.width)) * s.scale)),
@@ -79,7 +82,16 @@ pub const Key = struct {
     modifiers: Modifiers,
 };
 pub const Preedit = struct { text: []const u8, cursor: u32, anchor: u32 };
-pub const TextInput = struct { text: []const u8, cursor: u32, anchor: u32, caret: units.Rect };
+pub const TextInput = struct {
+    text: []const u8,
+    cursor: u32,
+    anchor: u32,
+    caret: units.Rect,
+    kind: values.InputKind = .text,
+};
+pub const TouchPhase = enum(u8) { down, move, up, cancel };
+pub const Touch = struct { id: u32, phase: TouchPhase, x: f32, y: f32 };
+pub const Lifecycle = enum(u8) { background, foreground, memory_warning };
 pub const Event = union(enum) {
     frame: u64,
     resize: Size,
@@ -100,6 +112,11 @@ pub const Event = union(enum) {
     token: []const u8,
     appearance: Appearance,
     paste_image: ClipboardImage,
+    touch: Touch,
+    lifecycle: Lifecycle,
+    surface: ?Surface,
+    insets: [4]f32,
+    keyboard: units.Rect,
 };
 pub const Sink = struct { context: *anyopaque, event: *const fn (*anyopaque, Event) void };
 pub const Error = error{Unavailable} || std.mem.Allocator.Error;
@@ -107,5 +124,18 @@ pub const Error = error{Unavailable} || std.mem.Allocator.Error;
 pub const Window = switch (builtin.os.tag) {
     .windows => @import("windows.zig").Window,
     .macos => @import("macos.zig").Window,
-    else => @import("linux.zig").Window,
+    .ios => @import("uikit.zig").Window,
+    else => if (builtin.abi.isAndroid())
+        @import("android.zig").Window
+    else
+        @import("linux.zig").Window,
 };
+
+pub const app_buttons = !(builtin.abi.isAndroid() or builtin.os.tag == .ios);
+
+pub const launch = switch (builtin.os.tag) {
+    .ios => @import("uikit.zig").launch,
+    else => void,
+};
+
+pub const dataPath = if (builtin.abi.isAndroid()) @import("android.zig").dataPath else void;

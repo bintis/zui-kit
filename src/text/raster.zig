@@ -4,6 +4,7 @@ const std = @import("std");
 const c = @import("text_c");
 const loop = @import("loop");
 const outlines = @import("outline.zig");
+const android = @import("android_fonts.zig");
 const units = @import("../units.zig");
 
 const Allocator = std.mem.Allocator;
@@ -29,6 +30,13 @@ pub const Job = struct {
     size: u32 = 0,
 };
 
+pub const File = struct {
+    name: [1024]u8 = undefined,
+    path: ?[:0]const u8 = null,
+    blob: ?*c.hb_blob_t = null,
+    state: std.atomic.Value(u32) = .init(free),
+};
+
 pub const Ring = struct {
     jobs: [capacity]Job = @splat(.{}),
     states: [capacity]std.atomic.Value(u32) = @splat(.init(free)),
@@ -44,6 +52,9 @@ pub const Ring = struct {
     served: std.atomic.Value(u64) = .init(0),
     served_ns: std.atomic.Value(u64) = .init(0),
     since: u32 = 0,
+    files: [16]File = @splat(.{}),
+    system: std.atomic.Value(?*android.System) = .init(null),
+    data: ?loop.WakerRef = null,
 
     pub fn post(r: *Ring, gpa: Allocator, font: *c.hb_font_t, id: u32, size: u32) ?u16 {
         const at = r.head % capacity;
@@ -107,9 +118,52 @@ pub const Ring = struct {
 
     pub fn wait(r: *Ring, hint: u16) void {
         if (hint == 0 or hint > capacity) return;
-        const state = &r.states[hint - 1];
-        const io = std.Io.Threaded.global_single_threaded.io();
-        while (state.load(.acquire) == running) io.futexWaitUncancelable(u32, &state.raw, running);
+        settle(&r.states[hint - 1]);
+    }
+
+    pub fn map(r: *Ring, path: []const u8) void {
+        var open: ?*File = null;
+        for (&r.files) |*file| {
+            const held = file.path orelse {
+                open = file;
+                continue;
+            };
+            if (std.mem.eql(u8, held, path)) return;
+        }
+        const file = open orelse return;
+        file.path = std.mem.printSentinel(&file.name, "{s}", .{path}, 0) catch return;
+        file.state.store(posted, .release);
+    }
+
+    pub fn mapped(r: *Ring, path: []const u8) ?*c.hb_blob_t {
+        for (&r.files) |*file| {
+            const held = file.path orelse continue;
+            if (!std.mem.eql(u8, held, path)) continue;
+            _ = file.state.cmpxchgStrong(posted, free, .monotonic, .monotonic);
+            settle(&file.state);
+            const blob = file.blob;
+            file.blob = null;
+            file.path = null;
+            file.state.store(free, .release);
+            return blob;
+        }
+        return null;
+    }
+
+    fn mapNext(r: *Ring) bool {
+        for (&r.files) |*file| {
+            if (file.state.cmpxchgStrong(posted, running, .acquire, .monotonic) != null) continue;
+            defer std.Io.Threaded.global_single_threaded.io().futexWake(u32, &file.state.raw, 1);
+            defer file.state.store(done, .release);
+            file.blob = c.hb_blob_create_from_file_or_fail(file.path.?.ptr);
+            var length: c_uint = 0;
+            const blob = file.blob orelse return true;
+            const data = c.hb_blob_get_data(blob, &length) orelse return true;
+            const hook = @import("text.zig").on_file_map orelse return true;
+            hook(@intFromPtr(data), @intFromPtr(data) + length);
+            return true;
+        }
+        return false;
     }
 
     pub fn finish(r: *Ring, gpa: Allocator, hint: u16) void {
@@ -143,7 +197,16 @@ pub const Ring = struct {
 
     pub fn close(r: *Ring, gpa: Allocator) void {
         r.rest(gpa);
+        while (r.spare.load(.seq_cst)) : (std.atomic.spinLoopHint()) r.tidy(gpa);
+        while (r.bench.cmpxchgWeak(idle, closing, .acquire, .monotonic) != null)
+            std.atomic.spinLoopHint();
+        r.system.store(null, .release);
+        r.bench.store(idle, .release);
         for (&r.states) |*state| while (state.load(.acquire) == dropped) std.atomic.spinLoopHint();
+        for (&r.files) |*file| {
+            const blob = r.mapped(file.path orelse continue) orelse continue;
+            c.hb_blob_destroy(blob);
+        }
     }
 
     pub fn serve(r: *Ring, gpa: Allocator, events: ?*loop.Loop, own: *const anyopaque) bool {
@@ -155,7 +218,8 @@ pub const Ring = struct {
         var cleared = false;
         while (true) {
             const at = r.next() orelse {
-                if (cleared) return false;
+                const system = r.system.load(.acquire);
+                if (cleared) return r.mapNext() or (system != null and system.?.holdNext());
                 _ = r.awake.swap(false, .acq_rel);
                 cleared = true;
                 continue;
@@ -221,6 +285,11 @@ pub const Ring = struct {
         r.bench.store(idle, .seq_cst);
     }
 };
+
+fn settle(state: *std.atomic.Value(u32)) void {
+    const io = std.Io.Threaded.global_single_threaded.io();
+    while (state.load(.acquire) == running) io.futexWaitUncancelable(u32, &state.raw, running);
+}
 
 const testing = std.testing;
 const Fonts = @import("fonts.zig").Fonts;
@@ -378,15 +447,21 @@ test "a close at shutdown cancels the jobs, waits for the running job and frees 
     defer gpa.destroy(r);
     r.* = .{};
     for (ids) |id| _ = r.post(gpa, font, id, size26);
-    const helper = try std.Thread.spawn(.{}, serveAll, .{r});
-    const started = for (0..1_000_000) |_| {
-        if (r.bench.load(.acquire) == serving) break true;
-        std.atomic.spinLoopHint();
-    } else false;
-    r.close(gpa);
+    r.bench.store(serving, .seq_cst);
+    r.states[0].store(running, .release);
+    r.states[1].store(running, .release);
+    r.run(gpa, 1);
+    try testing.expect(r.library != null and r.outline.points.capacity != 0);
+    const closer = try std.Thread.spawn(.{}, Ring.close, .{ r, gpa });
+    while (!r.spare.load(.seq_cst)) std.atomic.spinLoopHint();
+    const held = r.states[0].load(.acquire);
+    r.states[0].store(free, .release);
+    r.bench.store(closing, .seq_cst);
+    r.tidy(gpa);
+    r.bench.store(idle, .seq_cst);
+    closer.join();
+    try testing.expectEqual(dropped, held);
     for (&r.states) |*state| try testing.expectEqual(free, state.load(.acquire));
-    helper.join();
-    try testing.expect(started);
     try testing.expect(r.library == null);
     try testing.expectEqual(@as(usize, 0), r.outline.points.capacity);
 }
@@ -431,4 +506,31 @@ test "glyph jobs wait while the data loop has other ready work" {
     try testing.expect(r.serve(gpa, &events, r));
     try testing.expectEqual(posted, r.states[hint - 1].load(.acquire));
     r.close(gpa);
+}
+
+test "the data thread maps the files of a new chain and the render thread opens no file" {
+    const gpa = testing.allocator;
+    const hooks = @import("text.zig");
+    const Maps = struct {
+        var count: usize = 0;
+        fn map(_: usize, _: usize) void {
+            count += 1;
+        }
+    };
+    const hook = hooks.on_file_map;
+    hooks.on_file_map = &Maps.map;
+    defer hooks.on_file_map = hook;
+    var f = try Fonts.init(gpa);
+    defer f.deinit();
+    const r = try gpa.create(Ring);
+    defer gpa.destroy(r);
+    r.* = .{};
+    defer r.close(gpa);
+    f.ring = r;
+    const chain = f.chain(&.{}, 400, "") orelse return error.SkipZigTest;
+    while (r.serve(gpa, null, r)) {}
+    const mapped = Maps.count;
+    try testing.expect(mapped > 0);
+    _ = f.covering(chain, 'A', false) orelse return error.SkipZigTest;
+    try testing.expectEqual(mapped, Maps.count);
 }

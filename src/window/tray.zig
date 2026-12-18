@@ -73,8 +73,9 @@ pub fn clickOf(kind: usize, flags: usize, button: isize) Click {
 
 const native = switch (builtin.os.tag) {
     .macos => @import("tray_macos.zig"),
+    .ios => @import("unsupported.zig"),
     .windows => @import("tray_windows.zig"),
-    else => @import("tray_linux.zig"),
+    else => if (builtin.abi.isAndroid()) @import("unsupported.zig") else @import("tray_linux.zig"),
 };
 
 pub const Tray = native.Tray;

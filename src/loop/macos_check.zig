@@ -52,6 +52,28 @@ test "socketPair ends pass bytes both ways, give AGAIN when empty and end of fil
     try testing.expectEqual(0, c.read(pair[0], &buffer, 1));
 }
 
+fn lowestFree() c.fd_t {
+    const fd = c.dup(2);
+    _ = c.close(fd);
+    return fd;
+}
+
+fn waitOffMain(seen: *[2]c.fd_t) void {
+    const made = loop.Loop.init(testing.allocator, .{ .max_sources = 0, .max_timers = 0 });
+    var events = made catch return;
+    defer events.deinit();
+    seen[0] = lowestFree();
+    events.turn(1) catch return;
+    seen[1] = lowestFree();
+}
+
+test "a loop on a thread other than main waits in poll and opens no run loop queue" {
+    var seen: [2]c.fd_t = .{ -1, -2 };
+    const thread = try std.Thread.spawn(.{}, waitOffMain, .{&seen});
+    thread.join();
+    try testing.expectEqual(seen[0], seen[1]);
+}
+
 test "a socketPair end wakes the loop as readable after the peer writes" {
     var events: loop.Loop = try .init(testing.allocator, .{ .max_sources = 1, .max_timers = 0 });
     defer events.deinit();

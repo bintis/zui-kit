@@ -12,6 +12,7 @@ pub const grid = @import("grid.zig");
 const list = @import("list.zig");
 const motion = @import("motion.zig");
 const paint = @import("../paint/paint.zig");
+const Sheet = @import("../overlays/sheet.zig").Sheet;
 
 const Allocator = std.mem.Allocator;
 const Rect = units.Rect;
@@ -37,6 +38,15 @@ pub const Box = struct {
     frame: u32 = types.none,
     own: u32 = types.none,
     unstuck: bool = false,
+    least: f32 = 0,
+    sheet: bool = false,
+
+    pub fn pressArea(b: Box) Rect {
+        const w = @max(b.rect.w, b.least);
+        const h = @max(b.rect.h, b.least);
+        const r = b.rect;
+        return .{ .x = r.x - (w - r.w) / 2, .y = r.y - (h - r.h) / 2, .w = w, .h = h };
+    }
 };
 pub const Frame = struct {
     tag: u32,
@@ -55,6 +65,8 @@ pub const Arrange = struct {
     area: Rect,
     now_ns: u64,
     placing: bool = true,
+    sheet: ?f32 = null,
+    sheet_bottom: f32 = 0,
 };
 pub const Pointed = struct {
     scene: u32 = 0,
@@ -70,6 +82,7 @@ const popup_pad: f32 = 6;
 const popup_gap: f32 = 6;
 const submenu_gap: f32 = 2;
 const above_page: i32 = 2000;
+const sheet_share: f32 = 0.72;
 
 pub const Entry = struct {
     seen: u32 = 0,
@@ -208,6 +221,15 @@ pub fn padEdges(s: *const types.Style) [4]f32 {
     return s.padding_edges orelse .{ s.padding[1], s.padding[0], s.padding[1], s.padding[0] };
 }
 
+fn padded(l: *const Layout, s: *const types.Style) [4]f32 {
+    var pad = padEdges(s);
+    const on = [4]bool{ s.safe_area.top, s.safe_area.right, s.safe_area.bottom, s.safe_area.left };
+    for (&pad, on, l.safeInsets()) |*p, edge, by| {
+        if (edge) p.* += by;
+    }
+    return pad;
+}
+
 pub fn absolute(s: *const types.Style) bool {
     const thumb = if (s.paint) |pt| pt.thumb else false;
     return s.position != null or s.inset != null or thumb;
@@ -254,6 +276,13 @@ pub const Ctx = struct {
     free: []u2,
     hover: u32,
     spare: Entry = .{},
+    sheet: ?f32 = null,
+    sheet_bottom: f32 = 0,
+
+    fn padOf(c: *const Ctx, i: u32) [4]f32 {
+        if (i == 0) if (c.sheet) |g| return .{ g, g, g + c.sheet_bottom, g };
+        return padded(c.l, c.all[i].style);
+    }
 
     fn kids(c: *Ctx, i: u32) []const u32 {
         return c.flat[c.start[i]..c.start[i + 1]];
@@ -368,7 +397,8 @@ pub const Ctx = struct {
         const m = &c.dmemo[i];
         const bh = if (c.free[i] != 0) 0 else ah;
         for (m.keys[0..@min(m.n, 4)], 0..) |k, j| if (k[0] == aw and k[1] == bh) return m.sizes[j];
-        const r = c.measure(i, aw, ah);
+        const least = c.l.touch.min_press_pt / c.l.zoom;
+        const r = controls.pressFloor(&c.all[i], c.measure(i, aw, ah), least);
         m.keys[m.n % 4] = .{ aw, bh };
         m.sizes[m.n % 4] = r;
         m.n +%= 1;
@@ -390,15 +420,17 @@ pub const Ctx = struct {
         const n = &c.all[i];
         const s = n.style;
         if (n.widget == .popup) return .{ s.width orelse 0, s.height orelse 0 };
-        const pad = padEdges(s);
+        const pad = c.padOf(i);
         const px = pad[1] + pad[3];
         const py = pad[0] + pad[2];
         const within = c.sc.focus >= i and c.sc.focus < n.end;
-        const sw = if (within) s.focus_width orelse s.width else s.width;
-        const stretch = s.full_width or s.width_percent != null;
+        const sheet = i == 0 and c.sheet != null;
+        const percent = if (sheet) null else s.height_percent;
+        const sw = if (sheet) null else if (within) s.focus_width orelse s.width else s.width;
+        const stretch = sheet or s.full_width or s.width_percent != null;
         const fixed_w = sw != null or stretch;
-        const sh = s.height orelse ((ah * (s.height_percent orelse 100)) / 100);
-        if (fixed_w and (s.height != null or s.height_percent != null)) {
+        const sh = s.height orelse ((ah * (percent orelse 100)) / 100);
+        if (fixed_w and (s.height != null or percent != null)) {
             var w = @max(0, sw orelse ((aw * (s.width_percent orelse 100)) / 100));
             w = @max(s.min_width, @min(w, s.max_width orelse w));
             return .{ w, @max(s.min_height, @min(sh, s.max_height orelse sh)) };
@@ -485,7 +517,7 @@ pub const Ctx = struct {
             else => false,
         };
         const fit_w = vertical and !s.scroll_x and s.width == null and s.width_percent == null;
-        if (flowy and ((s.height == null and s.height_percent == null) or fit_w)) {
+        if (flowy and ((s.height == null and percent == null) or fit_w)) {
             const fl = c.flow(i, @max(0, w - px), @max(0, sh - py));
             h = fl.extent + py;
             if (fit_w) {
@@ -494,7 +526,7 @@ pub const Ctx = struct {
             }
         }
         if (n.widget == .image or s.square) h = w;
-        if (s.height_percent) |p| h = ah * p / 100;
+        if (percent) |p| h = ah * p / 100;
         if (s.height) |v| h = v;
         w = @max(s.min_width, @min(w, s.max_width orelse w));
         h = @max(s.min_height, @min(h, s.max_height orelse h));
@@ -763,15 +795,15 @@ pub const Ctx = struct {
             for (spots[0..count]) |at| total_w += frames[at].w;
             var over = total_w - cw;
             if (over > 0.001) {
-                for (spots[0..count]) |at| {
+                for (0..count) |back| {
+                    const at = spots[count - 1 - back];
                     if (!(over > 0.001)) break;
                     const ks = c.all[k[at]].style;
                     const cuttable = ks.clip or (c.all[k[at]].widget == .text and !ks.text_wrap);
                     const clipped = cuttable and weights[at] == 0 and ks.width == null;
                     if (!clipped or (features.active.flex_shrink and !(ks.shrink > 0))) continue;
                     const min_w: f32 = if (features.active.flex_shrink) ks.min_width else 0;
-                    const room = @max(0, frames[at].w - min_w);
-                    const cut = std.math.clamp(over, 0, room);
+                    const cut = std.math.clamp(over, 0, @max(0, frames[at].w - min_w));
                     frames[at].w -= cut;
                     over -= cut;
                 }
@@ -818,7 +850,7 @@ pub const Ctx = struct {
                 h = @max(ks.min_height, @min(ks.min_height + share, cap));
             }
             if (wrap and c.kids(kid).len > 0 and w != c.dims(kid, cw, ch)[0]) {
-                const kpad = padEdges(ks);
+                const kpad = padded(c.l, ks);
                 const inner = c.flow(kid, @max(0, w - kpad[1] - kpad[3]), 0);
                 h = @max(ks.min_height, inner.extent + kpad[0] + kpad[2]);
             }
@@ -888,7 +920,7 @@ pub const Ctx = struct {
     }
 
     fn kidSpot(c: *Ctx, kid: u32, fr: Rect, tid: ?[]const u8) ?Rect {
-        const kpad = padEdges(c.all[kid].style);
+        const kpad = padded(c.l, c.all[kid].style);
         const kw = @max(0, fr.w - kpad[1] - kpad[3]);
         const kh = @max(0, fr.h - kpad[0] - kpad[2]);
         const in = c.locateIn(kid, c.flow(kid, kw, kh), tid) orelse return null;
@@ -901,9 +933,10 @@ pub const Ctx = struct {
         const now = c.now;
         const a: usize = if (s.scroll_x and !s.scroll_y) 0 else 1;
         const space = followRoom(s, .{ cw, ch });
+        const down = s.scroll_y or n.widget == .popup or (i == 0 and c.sheet != null);
         const edge = [2]f32{
             if (s.scroll_x) @max(0, fl.right + space[1][0] - cw) else 0,
-            if (s.scroll_y or n.widget == .popup) @max(0, fl.extent + space[1][1] - ch) else 0,
+            if (down) @max(0, fl.extent + space[1][1] - ch) else 0,
         };
         const limit = [2]f32{ c.l.snap(edge[0]), c.l.snap(edge[1]) };
         var goal: ?f32 = null;
@@ -1097,12 +1130,19 @@ pub const Ctx = struct {
             const wide = @max(c.dims(kid, w - pads, lim.h - pads)[0], c.want(kid));
             w = @min(lim.w, @max(w, wide + pads));
         }
+        const sheet = c.l.touch.popups == .sheet;
+        const docked = sheet and beside;
+        if (sheet) w = c.sheetWide(outer, beside);
         const frames = c.arena.alloc(Rect, k.len) catch return;
         var extent: f32 = pads;
+        const cap = c.sheetPanel(i, outer, false, w, lim.h).h - pads;
+        const fit = if (sheet and !beside) @max(0, cap) else std.math.inf(f32);
         for (k, frames) |kid, *f| {
-            const ch = c.dims(kid, w - pads, lim.h - pads)[1];
+            const tall = c.dims(kid, w - pads, lim.h - pads)[1];
+            const ch = if (c.all[kid].style.scroll_y) @min(tall, fit) else tall;
             f.* = .{ .x = popup_pad, .y = extent - popup_pad, .w = w - pads, .h = ch };
             extent += ch;
+            if (sheet) extent += c.folded(i, kid, w - pads - tokens.size.lead_room);
         }
         var h = @min(lim.h, extent);
         const below = @max(0, lim.h - anchor.y - anchor.h);
@@ -1125,9 +1165,11 @@ pub const Ctx = struct {
         const lead = if (beside) anchor.y - popup_pad else anchor.y + anchor.h;
         const low = @max(rise, @min(lim.h - h - rise, lead));
         const y = if (up) @max(rise, anchor.y - h - gap) else low;
-        const panel = Rect{ .x = x, .y = y, .w = w, .h = h };
+        const anchored_panel = Rect{ .x = x, .y = y, .w = w, .h = h };
+        const panel = if (sheet) c.sheetPanel(i, outer, beside, w, extent) else anchored_panel;
+        const cut = if (docked) c.boxes[outer].rect else lim;
         const fl: Flow = .{ .frames = frames, .extent = extent, .right = w };
-        const scroll = c.scrollOf(i, fl, w, h);
+        const scroll = c.scrollOf(i, fl, w, panel.h);
         const top = layer + 100000;
         const e = c.entry(i);
         const sink = c.sinkOf(n);
@@ -1151,7 +1193,7 @@ pub const Ctx = struct {
         const own = c.enter(.{ .tag = sink.tags[1], .parent = fade, .node = i, .pivot = pivot });
         c.boxes[i] = .{
             .rect = panel,
-            .clip = lim,
+            .clip = cut,
             .local = lim,
             .content = .{ w, extent },
             .scroll = scroll,
@@ -1160,15 +1202,74 @@ pub const Ctx = struct {
             .own = own,
             .shown = true,
         };
+        const view = if (sheet and !docked) Rect{
+            .x = panel.x,
+            .y = panel.y + popup_pad,
+            .w = panel.w,
+            .h = @max(0, panel.h - pads),
+        } else panel;
         const inner: Pass = .{
-            .clip = panel,
+            .clip = if (docked) cut else view,
             .local = unbounded,
             .cull = reach(panel, e, false),
             .sight = panel,
             .layer = top,
-            .frame = c.scrolled(i, own, panel, 0),
+            .frame = c.scrolled(i, own, view, 0),
         };
-        c.placeKids(i, fl, .{ x, y }, scroll, extent - popup_pad, inner);
+        c.placeKids(i, fl, .{ panel.x, panel.y }, scroll, extent - popup_pad, inner);
+    }
+
+    fn sheetWide(c: *Ctx, outer: u32, beside: bool) f32 {
+        const pads = 2 * popup_pad;
+        if (beside) return @max(0, c.boxes[outer].rect.w - pads - tokens.size.lead_room);
+        const lim = if (c.l.screen.w > 0) c.l.screen else c.area;
+        const e = c.l.safeInsets();
+        return @max(0, @min(lim.w - e[1] - e[3] - 16, 480));
+    }
+
+    fn sheetPanel(c: *Ctx, i: u32, outer: u32, beside: bool, w: f32, extent: f32) Rect {
+        if (beside) {
+            var row = c.all[i].parent;
+            while (row != outer and c.all[row].parent != outer) row = c.all[row].parent;
+            const at = c.boxes[row].rect;
+            const x = c.boxes[outer].rect.x + popup_pad + tokens.size.lead_room;
+            return .{ .x = x, .y = at.y + at.h, .w = w, .h = extent };
+        }
+        const lim = if (c.l.screen.w > 0) c.l.screen else c.area;
+        const e = c.l.safeInsets();
+        const top = lim.y + e[0];
+        const bottom = lim.y + lim.h - e[2] - 8;
+        const space = lim.h - c.l.insets[0] - c.l.insets[2];
+        const h = @max(0, @min(extent, c.l.snap(sheet_share * space), bottom - top));
+        const x = lim.x + e[3] + (lim.w - e[1] - e[3] - w) / 2;
+        return .{ .x = x, .y = bottom - h + c.l.sheet.shift, .w = w, .h = h };
+    }
+
+    fn folded(c: *Ctx, outer: u32, kid: u32, w: f32) f32 {
+        const lim = if (c.l.screen.w > 0) c.l.screen else c.area;
+        const pads = 2 * popup_pad;
+        var sum: f32 = 0;
+        var j = kid;
+        while (j < c.all[kid].end) : (j = if (c.all[j].widget == .popup) c.all[j].end else j + 1) {
+            if (c.all[j].widget != .popup or !c.unfolded(outer, j)) continue;
+            sum += pads;
+            const inner = @max(0, w - pads - tokens.size.lead_room);
+            for (c.kids(j)) |sub| {
+                sum += c.dims(sub, w - pads, lim.h - pads)[1] + c.folded(j, sub, inner);
+            }
+        }
+        return sum;
+    }
+
+    fn unfolded(c: *Ctx, outer: u32, j: u32) bool {
+        const n = &c.all[j];
+        const opener = &c.all[n.parent];
+        const pointed = c.l.pointed;
+        if (pointed.scene == c.scene and pointed.key == hash(0, opener.id)) return false;
+        const on_row = c.hover >= n.parent and c.hover < opener.end;
+        const idle = c.hover == types.none or c.hover == outer;
+        const kept = idle and c.sc.map.contains(hash(0, n.id));
+        return n.widget.popup.open and (on_row or kept);
     }
 
     fn place(c: *Ctx, i: u32, target: Rect, pass: Pass) void {
@@ -1190,7 +1291,9 @@ pub const Ctx = struct {
             var spot = target;
             spot.x += pass.space[0];
             spot.y += pass.space[1];
-            const hot = c.hovered(i, if (m.hover) |h| h.ancestor else false);
+            const revealed = if (m.hover) |h| h.opacity != null else false;
+            const bare = revealed and !c.l.touch.hover;
+            const hot = bare or c.hovered(i, if (m.hover) |h| h.ancestor else false);
             const when: motion.Moment = .{ .now = c.now, .reduced = c.l.reduced, .hovered = hot };
             const pose = e.motion.step(m, s, spot, when);
             const goal = e.motion.view(m, s, motion.far_ms, c.l.reduced);
@@ -1214,6 +1317,8 @@ pub const Ctx = struct {
             });
             local = unbounded;
         }
+        const pulled = s.drag_close or (i == 0 and c.sheet != null);
+        if (pulled and c.l.sheet.key == hash(0, n.id)) move[1] += c.l.sheet.shift;
         var shift = [2]f32{ pass.shift[0] + move[0], pass.shift[1] + move[1] };
         if (s.rotation != null) shift[0] = c.l.snap(target.x + shift[0]) - target.x;
         if (s.rotation != null) shift[1] = c.l.snap(target.y + shift[1]) - target.y;
@@ -1232,7 +1337,7 @@ pub const Ctx = struct {
             own = c.enter(.{ .tag = tag, .parent = frame, .node = i, .pivot = pivot });
             if (c.l.table == .liquid and s.motion != null and surfaced(pt)) frame = own;
         }
-        const scrolling = s.scroll_x or s.scroll_y;
+        const scrolling = s.scroll_x or s.scroll_y or (i == 0 and c.sheet != null);
         var next = pass;
         next.shift = shift;
         next.layer = layer;
@@ -1247,6 +1352,7 @@ pub const Ctx = struct {
             next.sight = pass.sight.overlap(shown);
         }
         const visible = pass.cull.overlap(shown);
+        const least = c.l.touch.min_press_pt / c.l.zoom;
         const in_sight = pass.sight.overlap(shown);
         c.boxes[i] = .{
             .rect = shown,
@@ -1260,10 +1366,12 @@ pub const Ctx = struct {
             .hidden = hidden,
             .ahead = !(in_sight.w > 0 and in_sight.h > 0),
             .unstuck = pass.unstuck,
+            .least = if (controls.pressable(n, least)) least else 0,
+            .sheet = i == 0 and c.sheet != null,
         };
         if (s.motion != null and !c.boxes[i].shown) c.entry(i).motion.sent = .{};
         if (c.kids(i).len == 0 and n.widget != .window_list) return;
-        const pad = padEdges(s);
+        const pad = c.padOf(i);
         const px = pad[1] + pad[3];
         const py = pad[0] + pad[2];
         const cw = @max(0, target.w - px);
@@ -1344,6 +1452,12 @@ pub const Ctx = struct {
 
 const Marked = struct { scene: u32 = 0, id: []u8 = &.{} };
 
+pub const Touch = struct {
+    popups: enum { anchored, sheet } = .anchored,
+    min_press_pt: f32 = 0,
+    hover: bool = true,
+};
+
 pub const Layout = struct {
     gpa: Allocator,
     texts: *text.Text,
@@ -1357,11 +1471,22 @@ pub const Layout = struct {
     host: Marked = .{},
     focus: Marked = .{},
     screen: Rect = .{},
+    insets: [4]f32 = @splat(0),
+    keyboard: Rect = .{},
+    touch: Touch = .{},
+    zoom: f32 = 1,
+    sheet: Sheet = .{},
     scale: f32 = 1,
     grid: [2]f32 = tokens.look.dark.grid,
     table: tokens.MotionTable = .standard,
     pointed: Pointed = .{},
     scratch: std.heap.ArenaAllocator = .init(units.pages),
+
+    pub fn safeInsets(l: *const Layout) [4]f32 {
+        var out = l.insets;
+        if (l.keyboard.h > 0) out[2] = @max(out[2], l.screen.y + l.screen.h - l.keyboard.y);
+        return out;
+    }
 
     pub fn open(gpa: Allocator, texts: *text.Text) Error!*Layout {
         const l = try gpa.create(Layout);
@@ -1630,6 +1755,8 @@ pub const Layout = struct {
             .free = free,
             .hover = sc.hover,
             .spare = .{},
+            .sheet = if (l.touch.popups == .sheet) task.sheet else null,
+            .sheet_bottom = task.sheet_bottom,
         };
         for (0..n) |i| {
             const k = c.flat[start[i]..start[i + 1]];
@@ -1638,8 +1765,11 @@ pub const Layout = struct {
             if (ordered) std.sort.insertion(u32, @constCast(k), task.list, orderBefore);
         }
         const root = c.dims(0, task.area.w, task.area.h);
-        const at: [2]f32 = task.list[0].style.position orelse .{ task.area.x, task.area.y };
-        boxes[0].rect = .{ .x = at[0], .y = at[1], .w = root[0], .h = root[1] };
+        const cap = sheet_share * (task.area.h - c.sheet_bottom) + c.sheet_bottom;
+        const tall = if (c.sheet == null) root[1] else @min(root[1], cap);
+        const y = task.area.y + if (c.sheet == null) 0 else task.area.h - tall;
+        const at: [2]f32 = task.list[0].style.position orelse .{ task.area.x, y };
+        boxes[0].rect = .{ .x = at[0], .y = at[1], .w = root[0], .h = tall };
         if (!task.placing) return boxes;
         sc.frames.clearRetainingCapacity();
         const area = task.area;

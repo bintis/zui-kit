@@ -32,6 +32,8 @@ pub const rich = @import("rich.zig");
 pub const Span = rich.Span;
 pub const app_fonts = !@import("fonts.zig").windows and @import("builtin").os.tag != .macos;
 pub var on_file_map: ?*const fn (first: usize, end: usize) void = null;
-pub const addFonts = if (app_fonts) @import("fontconfig.zig").add else struct {
+pub const addFonts = if (@import("fonts.zig").sweeps)
+    @import("fonts.zig").useFolder
+else if (app_fonts) @import("fontconfig.zig").add else struct {
     fn noop(_: []const u8) void {}
 }.noop;

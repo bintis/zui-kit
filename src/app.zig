@@ -93,6 +93,7 @@ pub const Host = struct {
     timed: ?*const fn (*anyopaque, i64) ?i64 = null,
     first_drawn: ?*const fn (*anyopaque) void = null,
     rest: ?*const fn (*anyopaque) void = null,
+    lifecycle: ?*const fn (*anyopaque, window.Lifecycle) void = null,
 };
 
 pub fn wallMs() i64 {
@@ -133,6 +134,8 @@ pub const Driver = struct {
     change_timer: loop.Timer = undefined,
     rest_timer: loop.Timer = undefined,
     rest_ns: u64 = 0,
+    insets: [4]f32 = @splat(0),
+    keyboard: units.Rect = .{},
     due_ns: u64 = never,
     faults: u64 = 0,
     refitting: bool = false,
@@ -140,6 +143,7 @@ pub const Driver = struct {
     release_timer: ?loop.Timer = null,
     ready: bool = false,
     hidden: bool = false,
+    detached: bool = false,
     stale: bool = true,
     drawn: bool = false,
     reported: bool = false,
@@ -228,11 +232,27 @@ pub const Driver = struct {
     }
 
     pub fn requestFrame(d: *Driver) void {
-        if (d.ready and !d.hidden) {
+        if (d.ready and !d.hidden and !d.detached) {
             d.stale = true;
             d.window.requestFrame(0);
             d.armRelease();
         }
+    }
+
+    fn swapSurface(d: *Driver, given: ?window.Surface) void {
+        const surface = given orelse {
+            if (!d.detached) d.painter.canvas.detach();
+            d.detached = true;
+            return;
+        };
+        if (!d.detached) return;
+        const target: zui.Surface = .{ .display = surface.connection, .window = surface.window };
+        d.painter.canvas.attach(target) catch |err| {
+            log.err("attach failed: {s}", .{@errorName(err)});
+            return d.host.close(d.host.context, .failed);
+        };
+        d.detached = false;
+        d.requestFrame();
     }
 
     pub fn closeOverlay(d: *Driver) void {
@@ -343,7 +363,10 @@ pub const Driver = struct {
         const theme = d.hostTheme() orelse tokens.dark_theme;
         const scr = d.layout.screen;
         const table = d.layout.table;
-        const made = overlays.options(a, &theme, table, node, scene, r, scr, opts, selected);
+        const made = if (d.layout.touch.popups == .sheet)
+            overlays.sheetOptions(a, &theme, table, node, scene, opts, selected)
+        else
+            overlays.options(a, &theme, table, node, scene, r, scr, opts, selected);
         d.overlay = made catch null;
         d.stale = true;
         d.requestFrame();
@@ -383,7 +406,7 @@ pub const Driver = struct {
                 _ = d.painter.arena.reset(arena_keep);
                 _ = d.layout.scratch.reset(arena_keep);
                 d.painter.pictureTrim();
-                d.refitting = d.painter.canvas.rest();
+                d.refitting = !d.detached and d.painter.canvas.rest();
             },
             2 => {
                 d.warmGlass();
@@ -422,7 +445,7 @@ pub const Driver = struct {
 
     fn warmGlass(d: *Driver) void {
         if (comptime !features.active.glass) return;
-        if (d.painter.stage.ready or d.interact.down) return;
+        if (d.painter.stage.ready or d.interact.down or d.detached) return;
         const style = d.host.style(d.host.context) orelse return;
         if (style.look.material != .liquid) return;
         d.painter.canvas.warmGlass(true) catch |err| {
@@ -519,6 +542,14 @@ pub const Driver = struct {
         if (d.host.rest) |f| f(d.host.context);
     }
 
+    fn place(d: *Driver) void {
+        const zoom = if (d.zoom > 0) d.zoom else 1;
+        d.layout.zoom = zoom;
+        for (&d.layout.insets, d.insets) |*to, from| to.* = from / zoom;
+        const k = d.keyboard;
+        d.layout.keyboard = .{ .x = k.x / zoom, .y = k.y / zoom, .w = k.w / zoom, .h = k.h / zoom };
+    }
+
     fn armRelease(d: *Driver) void {
         if (d.release_timer) |t| d.events.arm(t, release_ms);
     }
@@ -570,9 +601,13 @@ pub const Driver = struct {
         switch (event) {
             .frame => |ns| d.frame(ns),
             .resize => |size| {
-                if (!d.ready) d.openModules() catch return d.host.close(d.host.context, .failed);
+                if (!d.ready) d.openModules() catch |err| {
+                    log.err("open modules failed: {s}", .{@errorName(err)});
+                    return d.host.close(d.host.context, .failed);
+                };
                 d.painter.resize(size);
                 d.interact.event(d.event_arena.allocator(), event);
+                d.place();
                 if (d.host.resized) |f| f(d.host.context, size);
                 d.window.draw_now = true;
                 d.requestFrame();
@@ -580,6 +615,38 @@ pub const Driver = struct {
             .close => d.host.close(d.host.context, .requested),
             .disconnected => d.host.close(d.host.context, .failed),
             .token => |token| d.window.activate(if (token.len == 0) null else token),
+            .surface => |given| if (d.ready) d.swapSurface(given),
+            .lifecycle => |phase| {
+                if (d.ready) switch (phase) {
+                    .background => {
+                        _ = d.hideWindow();
+                        d.rest();
+                    },
+                    .foreground => {
+                        d.showWindow();
+                        d.requestFrame();
+                    },
+                    .memory_warning => {
+                        d.rest();
+                        d.releasePages();
+                    },
+                };
+                if (d.host.lifecycle) |f| f(d.host.context, phase);
+            },
+            .insets => |edges| {
+                d.insets = edges;
+                if (d.ready) {
+                    d.place();
+                    d.requestFrame();
+                }
+            },
+            .keyboard => |rect| {
+                d.keyboard = rect;
+                if (d.ready) {
+                    d.place();
+                    d.requestFrame();
+                }
+            },
             .appearance => |a| if (d.ready) {
                 if (comptime features.active.glass) {
                     d.painter.setAccess(.{
@@ -592,50 +659,57 @@ pub const Driver = struct {
                 d.stale = true;
                 d.requestFrame();
             },
-            else => if (d.ready) {
-                _ = d.event_arena.reset(.retain_capacity);
-                d.armRelease();
-                const scaled = overlays.scaleEvent(event, d.painter.zoom);
-                if (overlays.outsidePress(d.overlay, d.interact, scaled)) {
-                    d.window.draw_now = true;
-                    return d.closeOverlay();
-                }
-                const arena = d.event_arena.allocator();
-                const modal = if (d.overlay) |o| !o.tip and scaled == .key else false;
-                if (modal and onKey(d, scaled.key)) {
-                    d.interact.input_ns = units.clock(.MONOTONIC);
-                    d.window.draw_now = true;
-                    return;
-                }
-                d.interact.event(arena, scaled);
-                if (d.interact.close_asked) return d.host.close(d.host.context, .requested);
-                if (!d.interact.down and d.zoom != d.painter.zoom) {
-                    _ = d.applyDisplay(.{ .zoom = d.zoom });
-                }
-                const prev_due = d.tip_tracker.due_ms;
-                const shut = d.tip_tracker.noteInput(&d.overlay, d.interact, scaled, wallMs());
-                if (d.tip_tracker.due_ms != prev_due) d.timed();
-                const theme = d.hostTheme();
-                if (overlays.stepLens(
-                    &d.tips,
-                    &d.overlay,
-                    &d.tip_tracker,
-                    d.interact,
-                    arena,
-                    if (theme) |*th| th else null,
-                    scaled,
-                    wallMs(),
-                )) {
-                    d.tipped = true;
-                    d.timed();
-                } else d.tipped = d.tipped or shut;
-                if (d.tipped) d.window.requestFrame(0);
-            },
+            else => if (d.ready) d.onInput(event),
         }
     }
 
+    fn onInput(d: *Driver, event: window.Event) void {
+        _ = d.event_arena.reset(arena_keep);
+        d.armRelease();
+        const scaled = overlays.scaleEvent(event, d.painter.zoom);
+        if (overlays.outsidePress(d.overlay, d.interact, scaled)) {
+            d.window.draw_now = true;
+            return d.closeOverlay();
+        }
+        const arena = d.event_arena.allocator();
+        const modal = if (d.overlay) |o| !o.tip and scaled == .key else false;
+        if (modal and onKey(d, scaled.key)) {
+            d.interact.input_ns = units.clock(.MONOTONIC);
+            d.window.draw_now = true;
+            return;
+        }
+        d.interact.event(arena, scaled);
+        if (d.interact.close_asked) return d.host.close(d.host.context, .requested);
+        if (d.interact.key_left) {
+            d.interact.key_left = false;
+            const leaves = comptime @hasDecl(window.Window, "keyLeft");
+            if (leaves) d.window.keyLeft(event.key.code);
+        }
+        if (!d.interact.down and d.zoom != d.painter.zoom) {
+            _ = d.applyDisplay(.{ .zoom = d.zoom });
+        }
+        const prev_due = d.tip_tracker.due_ms;
+        const shut = d.tip_tracker.noteInput(&d.overlay, d.interact, scaled, wallMs());
+        if (d.tip_tracker.due_ms != prev_due) d.timed();
+        const theme = d.hostTheme();
+        if (overlays.stepLens(
+            &d.tips,
+            &d.overlay,
+            &d.tip_tracker,
+            d.interact,
+            arena,
+            if (theme) |*th| th else null,
+            scaled,
+            wallMs(),
+        )) {
+            d.tipped = true;
+            d.timed();
+        } else d.tipped = d.tipped or shut;
+        if (d.tipped) d.window.requestFrame(0);
+    }
+
     pub fn frame(d: *Driver, ns: u64) void {
-        if (d.hidden or !d.ready) return d.window.presented(false);
+        if (d.hidden or d.detached or !d.ready) return d.window.presented(false);
         const style = d.host.style(d.host.context) orelse return d.window.presented(false);
         if (d.pacer.due(ns, d.interact.input_ns)) |wait_ns| {
             d.window.presented(false);
@@ -676,13 +750,15 @@ pub const Driver = struct {
             d.layout.scale = d.painter.scale;
             d.layout.grid = style.look.grid;
             d.layout.table = look.motion;
-            d.host.compose(d.host.context, arena, area, ns, &scenes) catch {
+            d.host.compose(d.host.context, arena, area, ns, &scenes) catch |err| {
+                log.err("compose failed: {s}", .{@errorName(err)});
                 return d.window.presented(false);
             };
             if (d.interact.close_asked) return d.host.close(d.host.context, .requested);
         }
         var fixed: std.heap.FixedBufferAllocator = .init(std.mem.asBytes(&d.tips.boxes));
         if (d.overlay) |*o| {
+            overlays.refit(o, d.layout, scenes.items, ns);
             o.boxes = d.layout.arrange(if (o.tip) fixed.allocator() else arena, .{
                 .scene = o.scene,
                 .list = o.list,
@@ -736,6 +812,8 @@ pub const Driver = struct {
             const now = units.clock(.MONOTONIC);
             const input_ns = d.interact.input_ns;
             const head = [_]u64{ cpu, gpu, ns, now, counts[0], counts[1], input_ns };
+            const gate: units.FrameGate =
+                if (@hasField(window.Window, "frames")) d.window.frames else .{};
             if (d.decoder) |q| {
                 const served = q.glyphs.counts();
                 units.work.served = served[0];
@@ -743,7 +821,7 @@ pub const Driver = struct {
             }
             var buffer: [1024]u8 = undefined;
             const w = &std.debug.lockStderr(&buffer).file_writer.interface;
-            d.endTrace(w, writeFrame(w, head, &units.meter.spent, units.takeWork()));
+            d.endTrace(w, writeFrame(w, head, &units.meter.spent, units.takeWork(), gate));
             units.meter.spent = .initFill(0);
             std.debug.print("wall\t{any}\n", .{units.meter.wall.values});
             units.meter.wall = .initFill(0);
@@ -762,9 +840,11 @@ pub const Driver = struct {
         if (d.layout.busy or due) d.stale = true;
         if (pending) d.interact.arrival = true;
         const again = d.stale or d.interact.arrival or d.painter.moving();
-        d.due_ns = @min(d.painter.shown.step_ns +| ns, d.painter.due_ns);
-        if (d.due_ns != never) d.timed();
-        const going = d.painter.moving() or d.due_ns != never;
+        const step_ns = d.painter.shown.step_ns +| ns;
+        const step_ms = loop.ceilMs(step_ns -| units.clock(.MONOTONIC));
+        if (step_ns != never) d.window.requestFrame(step_ms);
+        if (d.painter.due_ns != never) d.timed();
+        const going = d.painter.moving() or @min(step_ns, d.painter.due_ns) != never;
         d.text.fonts.releaseInked(going or again);
         const long = going and ns -| d.interact.input_ns > quiet_ns;
         const quiet = ns -| d.rest_ns >= quiet_ns;
@@ -793,6 +873,8 @@ pub const Driver = struct {
         errdefer d.text.close();
         if (d.decoder) |q| if (q.events != null and q.data != null) {
             d.text.atlas.jobs = q;
+            d.text.fonts.ring = &q.glyphs;
+            q.glyphs.data = q.data;
         };
         d.layout = try layout_module.Layout.open(d.gpa, d.text);
         errdefer d.layout.close();
@@ -827,6 +909,7 @@ pub const Driver = struct {
         if (scene == overlays.scene_id) {
             const o = d.overlay orelse return;
             defer d.closeOverlay();
+            if (node.widget == .popup) return;
             if (d.host.edit) |f| {
                 f(d.host.context, o.anchor_scene, o.anchor_id, .{ .text = node.id });
             }
@@ -877,7 +960,7 @@ pub const Driver = struct {
 
     fn decodeStep(d: *Driver, _: loop.Readiness) void {
         _ = d.wake.drain();
-        if (d.closing or !d.ready or d.hidden) return;
+        if (d.closing or !d.ready or d.hidden or d.detached) return;
         const q = d.decoder orelse return;
         var urls: [8][]const u8 = undefined;
         var count: usize = 0;
@@ -944,6 +1027,7 @@ fn writeFrame(
     head: [7]u64,
     spent: *const units.Meter.Spent,
     work: units.Work,
+    gate: units.FrameGate,
 ) !void {
     try w.writeAll("frame");
     for (head) |value| try w.print("\t{d}", .{value});
@@ -951,7 +1035,9 @@ fn writeFrame(
         try w.print("\t{t}_us={d}", .{ phase, spent.get(phase) / std.time.ns_per_us });
     }
     try units.writeFields(w, work);
-    try w.writeByte('\n');
+    const marks = .{ gate.vsync_ns orelse 0, gate.cb_ns, gate.in_ns, @intFromBool(gate.timed) };
+    try w.print("\tvsync_ns={d}\tcb_ns={d}\tin_ns={d}\ttimed={d}", marks);
+    try w.print("\tcb_cpu_ns={d}\tgo_cpu_ns={d}\n", .{ gate.cb_cpu_ns, gate.go_cpu_ns });
 }
 
 const Owners = struct {
@@ -983,25 +1069,42 @@ fn writeOwners(w: *std.Io.Writer, heap: units.Heap, kit: Owners) std.Io.Writer.E
 
 const fixtures = @import("fixtures.zig");
 
-test "a frame trace line keeps its seven leading fields, then names each phase in microseconds" {
+test "a frame trace line keeps its seven leading fields, names each phase, then the frame times" {
     var spent: units.Meter.Spent = .initFill(0);
     for (std.enums.values(units.Phase), 1..) |phase, at| spent.set(phase, at * 1000 + 999);
     var buffer: [1024]u8 = undefined;
     var w: std.Io.Writer = .fixed(&buffer);
     const work: units.Work = .{ .shapes = 106, .new_glyphs = 200, .face_opens = 2, .minflt = 1810 };
-    try writeFrame(&w, .{ 734_000, 49_000, 11, 12, 1004, 2, 10 }, &spent, work);
+    const times: units.FrameGate = .{
+        .vsync_ns = 733_000,
+        .cb_ns = 733_400,
+        .in_ns = 731_000,
+        .timed = true,
+        .cb_cpu_ns = 52_000,
+        .go_cpu_ns = 52_300,
+    };
+    try writeFrame(&w, .{ 734_000, 49_000, 11, 12, 1004, 2, 10 }, &spent, work, times);
     try std.testing.expectEqualStrings("frame\t734000\t49000\t11\t12\t1004\t2\t10" ++
         "\tevent_us=1\tcompose_us=2\tlayout_us=3\tshape_us=4\tglyph_us=5" ++
         "\tpaint_us=6\tpicture_us=7\tsubmit_us=8\ttrace_us=9" ++
         "\tshapes=106\tnew_glyphs=200\tface_opens=2\tnew_chains=0\tserved=0\tserved_ns=0" ++
         "\ttaken=0\town=0\town_ns=0\tmiss_new=0\tmiss_limit=0\tchain_key=0" ++
-        "\tminflt=1810\n", w.buffered());
+        "\tminflt=1810\tvsync_ns=733000\tcb_ns=733400\tin_ns=731000\ttimed=1" ++
+        "\tcb_cpu_ns=52000\tgo_cpu_ns=52300\n", w.buffered());
     const most = std.math.maxInt(u64);
     spent = .initFill(most);
     w = .fixed(&buffer);
     var full: units.Work = .{};
     inline for (@typeInfo(units.Work).@"struct".field_names) |name| @field(full, name) = most;
-    try writeFrame(&w, @splat(most), &spent, full);
+    const top: units.FrameGate = .{
+        .vsync_ns = most,
+        .cb_ns = most,
+        .in_ns = most,
+        .timed = true,
+        .cb_cpu_ns = most,
+        .go_cpu_ns = most,
+    };
+    try writeFrame(&w, @splat(most), &spent, full, top);
     try std.testing.expect(std.mem.endsWith(u8, w.buffered(), "\n"));
 }
 
@@ -1040,6 +1143,7 @@ const StubHost = struct {
     next_ms: ?i64 = null,
     timed_hits: u32 = 0,
     closed: ?CloseReason = null,
+    phase: ?window.Lifecycle = null,
 
     fn host(h: *StubHost) Host {
         return .{
@@ -1048,7 +1152,13 @@ const StubHost = struct {
             .style = style,
             .close = close,
             .timed = timed,
+            .lifecycle = lifecycle,
         };
+    }
+
+    fn lifecycle(raw: *anyopaque, phase: window.Lifecycle) void {
+        const h: *StubHost = @ptrCast(@alignCast(raw));
+        h.phase = phase;
     }
 
     fn compose(
@@ -1093,7 +1203,7 @@ test "a liquid look is flat with the standard motions until the glass pipeline i
     try std.testing.expectEqualDeep(tokens.look.light, lookOf(&stage, tokens.look.light));
 }
 
-test "a press draws at once inside the frame gap, then frames wait; a press closes an overlay" {
+test "a press draws at once in the frame gap, frames wait, a press closes an overlay, a step asks" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -1144,6 +1254,8 @@ test "a press draws at once inside the frame gap, then frames wait; a press clos
     d.pacer.gap_ns = std.time.ns_per_s;
     d.pacer.at_ns = units.clock(.MONOTONIC);
     d.rest_timer = try d.events.addTimer(.init(&events, loop.Loop.stop));
+    d.change_timer = try d.events.addTimer(.init(&d, Driver.timed));
+    defer d.events.removeTimer(d.change_timer);
     d.onEvent(.{ .press = .{ .x = 4, .y = 4, .button = 1 } });
     d.onEvent(.{ .release = .{ .x = 4, .y = 4, .button = 1 } });
     try std.testing.expect(!d.stale and win.draw_now);
@@ -1185,6 +1297,10 @@ test "a press draws at once inside the frame gap, then frames wait; a press clos
     touch.arrival = false;
     d.frame(idle_ns);
     try std.testing.expectEqual(idle_ns - d.pacer.gap_ns, d.pacer.at_ns);
+    win.frame_wanted = false;
+    painter.shown.step_ns = 9 * std.time.ns_per_ms;
+    d.settle(true, idle_ns, units.clock(.MONOTONIC));
+    try std.testing.expect(win.frame_wanted);
 }
 
 test "a rest after new input waits one rest delay, starts at the first step and does no work" {
@@ -1482,4 +1598,149 @@ test "hideWindow, showWindow, and applyDisplay update visibility, pacing, and ba
         d.showWindow();
         try std.testing.expect(!d.hidden and !win.hidden and d.stale);
     }
+}
+
+test "a lifecycle phase reaches the host; insets and keyboard reach the layout in pointer units" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var events: loop.Loop = try .init(std.testing.allocator, .{});
+    defer events.deinit();
+    var win = try fixtures.idleWindow(&events);
+    const Canvas = @typeInfo(@FieldType(paint.Painter, "canvas")).pointer.child;
+    const Target = @typeInfo(@FieldType(Canvas, "target")).pointer.child;
+    var target: Target = .{ .device = undefined, .width = 1, .height = 1, .whole = false };
+    var canvas: Canvas = undefined;
+    canvas.target = &target;
+    var painter: paint.Painter = .{
+        .gpa = a,
+        .canvas = &canvas,
+        .scene = undefined,
+        .arena = .init(a),
+        .scale = 1,
+        .trace = false,
+    };
+    var lay: layout_module.Layout = .{ .gpa = a, .texts = undefined };
+    var stub: StubHost = .{};
+    var d: Driver = .{
+        .gpa = a,
+        .events = loop.EventLoop.from(&events),
+        .host = stub.host(),
+        .window = &win,
+        .painter = &painter,
+        .layout = &lay,
+        .frame_arena = .init(a),
+        .event_arena = .init(a),
+        .overlay_arena = .init(a),
+    };
+    d.onEvent(.{ .lifecycle = .background });
+    try std.testing.expectEqual(window.Lifecycle.background, stub.phase.?);
+    try std.testing.expect(!d.hidden);
+    d.onEvent(.{ .insets = .{ 40, 0, 68, 0 } });
+    try std.testing.expectEqual([4]f32{ 40, 0, 68, 0 }, d.insets);
+    try std.testing.expectEqual([4]f32{ 0, 0, 0, 0 }, lay.insets);
+    d.ready = true;
+    d.zoom = 2;
+    d.stale = false;
+    d.onEvent(.{ .insets = .{ 40, 0, 68, 0 } });
+    try std.testing.expectEqual([4]f32{ 20, 0, 34, 0 }, lay.insets);
+    d.onEvent(.{ .keyboard = .{ .x = 0, .y = 500, .w = 400, .h = 300 } });
+    try std.testing.expectEqual(units.Rect{ .x = 0, .y = 250, .w = 200, .h = 150 }, lay.keyboard);
+    try std.testing.expect(d.stale);
+    if (@hasField(window.Window, "hidden")) {
+        d.hidden = true;
+        d.stale = false;
+        d.onEvent(.{ .lifecycle = .foreground });
+        try std.testing.expectEqual(window.Lifecycle.foreground, stub.phase.?);
+        try std.testing.expect(!d.hidden and d.stale and target.whole);
+    }
+}
+
+test "a lost surface detaches the canvas once; a ready surface attaches it once, then one frame" {
+    const Gpu = struct {
+        var calls: [8]u8 = undefined;
+        var count: usize = 0;
+
+        fn note(mark: u8) void {
+            calls[count] = mark;
+            count += 1;
+        }
+
+        fn drop(comptime F: type, comptime mark: u8) F {
+            const P = @typeInfo(@typeInfo(F).pointer.child).@"fn".param_types;
+            return &struct {
+                fn call(_: P[0].?, _: P[1].?, _: P[2].?) callconv(.c) void {
+                    note(mark);
+                }
+            }.call;
+        }
+
+        fn make(comptime F: type) F {
+            const info = @typeInfo(@typeInfo(F).pointer.child).@"fn";
+            const P = info.param_types;
+            const Result = info.return_type.?;
+            return &struct {
+                fn call(_: P[0].?, _: P[1].?, _: P[2].?, out: P[3].?) callconv(.c) Result {
+                    note('a');
+                    out.* = @ptrFromInt(64);
+                    return 0;
+                }
+            }.call;
+        }
+    };
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var events: loop.Loop = try .init(std.testing.allocator, .{});
+    defer events.deinit();
+    var win = try fixtures.idleWindow(&events);
+    const Canvas = @typeInfo(@FieldType(paint.Painter, "canvas")).pointer.child;
+    const Target = @typeInfo(@FieldType(Canvas, "target")).pointer.child;
+    const Device = @typeInfo(@FieldType(Target, "device")).pointer.child;
+    var device: Device = undefined;
+    device.d.vkDestroySwapchainKHR = Gpu.drop(@TypeOf(device.d.vkDestroySwapchainKHR), 's');
+    device.i.vkDestroySurfaceKHR = Gpu.drop(@TypeOf(device.i.vkDestroySurfaceKHR), 'd');
+    const Calls = @TypeOf(device.s);
+    const names = @typeInfo(Calls).@"struct".field_names;
+    const create = names[names.len - 1];
+    @field(device.s, create) = Gpu.make(@FieldType(Calls, create));
+    var target: Target = .{ .device = &device, .width = 1, .height = 1, .whole = false };
+    var canvas: Canvas = undefined;
+    canvas.target = &target;
+    var painter: paint.Painter = .{
+        .gpa = a,
+        .canvas = &canvas,
+        .scene = undefined,
+        .arena = .init(a),
+        .scale = 1,
+        .trace = false,
+    };
+    var lay: layout_module.Layout = .{ .gpa = a, .texts = undefined };
+    var stub: StubHost = .{};
+    var d: Driver = .{
+        .gpa = a,
+        .events = loop.EventLoop.from(&events),
+        .host = stub.host(),
+        .window = &win,
+        .painter = &painter,
+        .layout = &lay,
+        .frame_arena = .init(a),
+        .event_arena = .init(a),
+        .overlay_arena = .init(a),
+        .ready = true,
+        .stale = false,
+    };
+    var native: u8 = 0;
+    const surface: window.Surface = .{ .connection = &native, .window = &native };
+    d.onEvent(.{ .surface = null });
+    d.onEvent(.{ .surface = null });
+    d.requestFrame();
+    try std.testing.expectEqualStrings("sd", Gpu.calls[0..Gpu.count]);
+    try std.testing.expect(d.detached and !d.stale and !win.frame_wanted);
+    d.onEvent(.{ .surface = surface });
+    d.onEvent(.{ .surface = surface });
+    try std.testing.expectEqualStrings("sda", Gpu.calls[0..Gpu.count]);
+    try std.testing.expect(!d.detached and d.stale and win.frame_wanted);
+    try std.testing.expect(target.surface != null and target.stale and target.whole);
+    try std.testing.expect(stub.closed == null);
 }

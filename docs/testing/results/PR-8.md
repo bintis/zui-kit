@@ -4,13 +4,13 @@ PR 8：bintis/zui-kit，分支 lane/fl-idle，head cd82578，base 提交：未�
 标题：settle no longer marks a frame stale while ahead text waits; rest step 3 asks a frame only for wanted fonts。工作树中 cd82578 的提交标题是 "app: ahead text at rest shapes in a paint frame, not in a whole recompose"（src/app.zig，+3 -3）。
 改动：净行 0，函数 0。修复 d25_idle（空闲时在 tracks 和 artists 页出现整窗 present 3840x2160）。
 
-构建与检查：未测（本记录只比较 Ryn 黑盒检查项）。zui-kit 单元测试：未测。
+构建与检查：未测（本记录只比较 宿主应用 黑盒检查项）。zui-kit 单元测试：未测。
 
 ## 基线与轮次
 
-- main 对照：rst1-merged-1214-0532（Ryn main 045f27e3，27 passed 11 failed）。
-- 分支轮次：cmb2-merged-1214-1147（Ryn main 97684dde 加 lane fl-mem、fl-drag、fl-loc、fl-thumb、fl-idle、fl-scroll、fl-open、fl-grid 合并，30 passed 9 failed）。
-- 定时账本轮：无。Ryn 测试程序不变。
+- main 对照：rst1-merged-1214-0532（宿主应用 main 045f27e3，27 passed 11 failed）。
+- 分支轮次：cmb2-merged-1214-1147（宿主应用 main 97684dde 加 lane fl-mem、fl-drag、fl-loc、fl-thumb、fl-idle、fl-scroll、fl-open、fl-grid 合并，30 passed 9 failed）。
+- 定时账本轮：无。宿主应用 测试程序不变。
 - Review 与合并批准：未给出。
 
 ## 比较

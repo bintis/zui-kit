@@ -13,6 +13,7 @@ const controls = @import("../layout/controls.zig");
 const dmg = @import("damage.zig");
 const ptr = @import("pointer.zig");
 const kbd = @import("keys.zig");
+const tch = @import("touch.zig");
 const ted = @import("edit.zig");
 pub const history = @import("history.zig");
 pub const History = history.History;
@@ -103,11 +104,13 @@ pub const Interact = struct {
     down: bool = false,
     used: bool = false,
     close_asked: bool = false,
+    key_left: bool = false,
     main_asked: bool = false,
     clicked_ms: u64 = 0,
     clicked_at: [2]f32 = .{ 0, 0 },
     title_h: f32 = 0,
     drag: ptr.Drag = .{},
+    touch: tch.State = .{},
     ed: ted.Edit = .{},
     sel: selection.Selection = .{},
 
@@ -133,8 +136,11 @@ pub const Interact = struct {
 
     pub fn close(i: *Interact) void {
         if (i.drag.hold) |timer| i.win.events.removeTimer(timer);
+        if (i.touch.timer) |timer| i.win.events.removeTimer(timer);
         const rs = .{ &i.hover, &i.press, &i.released, &i.focus_ref, &i.lens };
-        inline for (rs ++ .{ &i.drag.source, &i.drag.drop }) |r| i.assign(r, 0, null);
+        i.assign(&i.drag.gesture, 0, null);
+        const held = .{ &i.drag.source, &i.drag.drop, &i.touch.from };
+        inline for (rs ++ held) |r| i.assign(r, 0, null);
         i.ed.deinit(i.gpa);
         i.sel.deinit(i.gpa);
         i.rows.deinit(i.gpa);
@@ -236,14 +242,15 @@ pub const Interact = struct {
 
     pub fn event(i: *Interact, arena: Allocator, e: window.Event) void {
         const urgent = switch (e) {
-            .press, .release, .scroll => true,
+            .press, .release, .scroll, .touch => true,
             .motion => i.down,
             .key => |k| k.down,
             else => false,
         };
         if (urgent) i.input_ns = units.clock(.MONOTONIC);
         if (urgent) i.win.draw_now = true;
-        if (urgent and (e == .press or e == .key)) i.waiting = false;
+        const began = e == .touch and e.touch.phase == .down;
+        if (urgent and (e == .press or e == .key or began)) i.waiting = false;
         if (i.down and (e == .leave or (e == .press and e.press.button == 1))) {
             i.used = true;
             ptr.release(i, arena, .{ .x = i.point[0], .y = i.point[1], .button = 1 });
@@ -269,7 +276,9 @@ pub const Interact = struct {
             .preedit => |p| ted.preedit(i, p),
             .delete_text => |d| ted.deleteAround(i, d),
             .resize => lost = true,
+            .touch => |t| lost = tch.event(i, arena, t, units.clock(.MONOTONIC)),
             .frame, .close, .disconnected, .token, .appearance, .paste_image => {},
+            .lifecycle, .surface, .insets, .keyboard => {},
         }
         if (!lost) return;
         const menu = ptr.openPopup(i) orelse return;
@@ -413,7 +422,7 @@ pub const Interact = struct {
         for (i.scenes, 0..) |sc, s| for (sc.boxes, sc.list, 0..) |b, *node, n| {
             if (!b.shown) continue;
             const q = i.rest(sc, b.frame, p, now);
-            if (!inside(b.rect, q)) continue;
+            if (!inside(b.pressArea(), q)) continue;
             const slid = b.frame != types.none and sc.frames[b.frame].scroll;
             const kept = if (slid)
                 inside(b.local, q) and i.framed(sc, b.frame, p, now)
@@ -422,7 +431,7 @@ pub const Interact = struct {
             if (!kept) continue;
             const passive = sc.handler != null and node.widget == .container and
                 !node.interactive and node.style.background[3] == 0 and
-                !node.style.scroll_x and !node.style.scroll_y;
+                !node.style.scroll_x and !node.style.scroll_y and !(n == 0 and b.sheet);
             if (passive) continue;
             if (best != null and b.layer < top) continue;
             best, top = .{ .{ .s = s, .n = @intCast(n) }, b.layer };
@@ -528,6 +537,22 @@ test "hit gives the node of the highest layer under the point; on one layer the 
     try std.testing.expectEqual(@as(u32, 0), i.hit(.{ 85, 85 }).?.n);
     try std.testing.expectEqual(@as(u32, 6), i.hit(.{ 20, 80 }).?.n);
     try std.testing.expect(i.hit(.{ 150, 50 }) == null);
+}
+
+test "hit takes a point in the press area around a small toggle" {
+    const off: types.Widget = .{ .toggle = .{ .label = "", .checked = false } };
+    const list = [_]Node{
+        fixtures.node("root", .container, &fixtures.plain),
+        fixtures.node("switch", off, &fixtures.plain),
+    };
+    var boxes = [_]Box{ fixtures.box(0, 0, 100, 100, 0), fixtures.box(40, 40, 36, 20, 0) };
+    boxes[1].least = 44;
+    const scenes = [_]Scene{.{ .id = 1, .list = &list, .boxes = &boxes }};
+    var i: Interact = undefined;
+    i.scenes = &scenes;
+    try std.testing.expectEqual(@as(u32, 1), i.hit(.{ 58, 29 }).?.n);
+    try std.testing.expectEqual(@as(u32, 1), i.hit(.{ 39, 50 }).?.n);
+    try std.testing.expectEqual(@as(u32, 0), i.hit(.{ 58, 27 }).?.n);
 }
 
 test "a target climbs from a passive node to its enabled control" {

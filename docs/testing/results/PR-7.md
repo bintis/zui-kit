@@ -3,20 +3,20 @@
 PR 7：bintis/zui-kit，分支 lane/fl-thumb，head 与 base 提交：未给出。
 改动与标题：未给出。
 
-构建与检查：未测（本记录只比较 Ryn 黑盒检查项）。zui-kit 单元测试：未测。
+构建与检查：未测（本记录只比较 宿主应用 黑盒检查项）。zui-kit 单元测试：未测。
 
 ## 基线与轮次
 
-- main 对照：base3-merged-1214-0226（Ryn main 6191d784）；fol1-merged-1214-0248、gld5-merged-1214-0258、mem3-merged-1214-0232（提交号：未给出）。
+- main 对照：base3-merged-1214-0226（宿主应用 main 6191d784）；fol1-merged-1214-0248、gld5-merged-1214-0258、mem3-merged-1214-0232（提交号：未给出）。
 - 本施工线早期轮次：thm1-merged-1213-2210、thm2-merged-1213-2341、thm3-merged-1214-0135（提交号：未给出）。
-- 分支轮次：thm4-merged-1214-0314（Ryn lane/fl-thumb 79ded34c 与 main 6191d784 合并；zui-kit 1546988、efcd7de、6be3337、87ef409；zui e4701a1；5 分片，真实 Pi 库，291 s）。
+- 分支轮次：thm4-merged-1214-0314（宿主应用 lane/fl-thumb 79ded34c 与 main 6191d784 合并；zui-kit 1546988、efcd7de、6be3337、87ef409；zui e4701a1；5 分片，真实 Pi 库，291 s）。
 - thm4 汇总：SUMMARY FAIL，pages_opened=16 max_opens_per_page=1 passed=29 failed=10。
-- 定时账本轮：无。Ryn 测试程序不变。
+- 定时账本轮：无。宿主应用 测试程序不变。
 - Review 与合并批准：未给出。
 
 ## 比较
 
-本记录比较 scroll_thumb_place（已有的 Ryn 黑盒检查项）。
+本记录比较 scroll_thumb_place（已有的 宿主应用 黑盒检查项）。
 
 | Tool check | main | branch | verdict |
 |---|---|---|---|
