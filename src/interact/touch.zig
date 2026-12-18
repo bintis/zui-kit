@@ -11,11 +11,11 @@ const motion = @import("../layout/motion.zig");
 const root = @import("interact.zig");
 const ptr = @import("pointer.zig");
 const kbd = @import("keys.zig");
+const gesture = @import("values").gesture;
 
 const Interact = root.Interact;
 const Hit = root.Hit;
 
-pub const slop: f32 = 8;
 pub const hold_ms: u64 = 480;
 pub const most = 10;
 const still_ns: u64 = 100 * std.time.ns_per_ms;
@@ -133,9 +133,9 @@ fn move(i: *Interact, arena: Allocator, id: u32, at: [2]f32, now_ns: u64) bool {
 fn claim(i: *Interact, arena: Allocator, c: Contact, now_ns: u64) bool {
     const s = &i.touch;
     const d: [2]f32 = .{ c.at[0] - c.start[0], c.at[1] - c.start[1] };
-    if (@abs(d[0]) <= slop and @abs(d[1]) <= slop) return false;
+    const axis = gesture.lock(d) orelse return false;
     disarm(i);
-    s.axis = if (@abs(d[0]) > @abs(d[1])) 0 else 1;
+    s.axis = @intFromEnum(axis);
     if (s.axis == 1 and d[1] > 0) if (sheetOf(i, c.start)) |sh| return grabSheet(i, sh, c, now_ns);
     const h = scroller(i, c.start, s.axis) orelse {
         if (s.mode == .caught) {

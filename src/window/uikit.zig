@@ -35,7 +35,6 @@ const note_limit = 256;
 const began: isize = 0;
 
 extern "c" var _dispatch_main_q: u8;
-extern "c" fn dispatch_sync_f(queue: *anyopaque, context: ?*anyopaque, work: Work) void;
 extern "c" fn dispatch_async_f(queue: *anyopaque, context: ?*anyopaque, work: Work) void;
 extern "c" fn pthread_main_np() c_int;
 
@@ -1137,13 +1136,13 @@ fn onMain(
         args: @TypeOf(args),
         result: @typeInfo(@TypeOf(function)).@"fn".return_type.? = undefined,
 
-        fn run(raw: ?*anyopaque) callconv(.c) void {
+        fn run(raw: ?*anyopaque) void {
             const call: *@This() = @ptrCast(@alignCast(raw.?));
             call.result = @call(.auto, function, call.args);
         }
     };
     var call: Call = .{ .args = args };
-    dispatch_sync_f(&_dispatch_main_q, &call, Call.run);
+    objc.onMain(&call, Call.run, true);
     return call.result;
 }
 
