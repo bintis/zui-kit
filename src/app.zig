@@ -256,10 +256,10 @@ pub const Driver = struct {
     }
 
     pub fn closeOverlay(d: *Driver) void {
-        if (d.overlay == null) return;
+        const o = d.overlay orelse return;
         d.overlay = null;
-        d.stale = true;
-        d.requestFrame();
+        d.tipped = d.tipped or o.boxes.len != 0;
+        d.window.requestFrame(0);
     }
 
     pub fn hideWindow(d: *Driver) bool {
@@ -726,14 +726,16 @@ pub const Driver = struct {
         if (d.decoder) |q| q.paint +%= 1;
         d.interact.texts.trimLayouts(384);
         if (!whole) return d.settle(d.interact.paint(), begun, ns);
-        const arena = d.frame_arena.allocator();
+        var arena = d.frame_arena.allocator();
         const area = d.painter.area;
         const look = lookOf(&d.painter.stage, style.look);
         var scenes: std.ArrayList(interact_module.Scene) = .empty;
         if (!d.stale and !d.interact.stale and d.interact.scenes.len != 0) {
             const kept = d.interact.scenes;
-            scenes = .initBuffer(@constCast(kept));
-            scenes.items.len = kept.len - @intFromBool(kept[kept.len - 1].id == overlays.scene_id);
+            const pages = kept.len - @intFromBool(kept[kept.len - 1].id == overlays.scene_id);
+            scenes.items = @constCast(kept[0..pages]);
+            scenes.capacity = pages + 1;
+            arena = d.overlay_arena.allocator();
         } else {
             d.interact.texts.turn +%= 1;
             d.stale = false;
@@ -744,7 +746,6 @@ pub const Driver = struct {
             const held = ns -| d.interact.input_ns < quiet_ns;
             _ = d.frame_arena.reset(if (held) .retain_capacity else frame_keep);
             d.interact.setScenes(&.{});
-            if (d.overlay == null) _ = d.overlay_arena.reset(arena_keep);
             const f = d.interact.focus_ref;
             d.layout.mark(&d.layout.focus, if (f) |r| r.scene else 0, if (f) |r| r.id else null);
             d.layout.screen = area;
@@ -756,7 +757,9 @@ pub const Driver = struct {
                 return d.window.presented(false);
             };
             if (d.interact.close_asked) return d.host.close(d.host.context, .requested);
+            scenes.ensureUnusedCapacity(arena, 1) catch return d.window.presented(false);
         }
+        if (d.overlay == null) _ = d.overlay_arena.reset(arena_keep);
         var fixed: std.heap.FixedBufferAllocator = .init(std.mem.asBytes(&d.tips.boxes));
         if (d.overlay) |*o| {
             overlays.refit(o, d.layout, scenes.items, ns);
@@ -766,12 +769,12 @@ pub const Driver = struct {
                 .area = area,
                 .now_ns = ns,
             });
-            scenes.append(arena, .{
+            scenes.appendAssumeCapacity(.{
                 .id = o.scene,
                 .list = o.list,
                 .boxes = o.boxes,
                 .frames = d.layout.frames(o.scene),
-            }) catch return d.window.presented(false);
+            });
         }
         d.interact.setScenes(scenes.items);
         if (d.fit_content and scenes.items.len != 0) {
@@ -911,6 +914,7 @@ pub const Driver = struct {
             const o = d.overlay orelse return;
             defer d.closeOverlay();
             if (node.widget == .popup) return;
+            d.stale = true;
             if (d.host.edit) |f| {
                 f(d.host.context, o.anchor_scene, o.anchor_id, .{ .text = node.id });
             }
