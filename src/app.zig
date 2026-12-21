@@ -368,8 +368,8 @@ pub const Driver = struct {
         else
             overlays.options(a, &theme, table, node, scene, r, scr, opts, selected);
         d.overlay = made catch null;
-        d.stale = true;
-        d.requestFrame();
+        d.tipped = true;
+        d.window.requestFrame(0);
     }
 
     pub fn choose(
@@ -704,8 +704,9 @@ pub const Driver = struct {
         )) {
             d.tipped = true;
             d.timed();
+            d.window.requestFrame(0);
         } else d.tipped = d.tipped or shut;
-        if (d.tipped) d.window.requestFrame(0);
+        if (d.tipped and !d.interact.look_held) d.window.requestFrame(0);
     }
 
     pub fn frame(d: *Driver, ns: u64) void {
@@ -1414,7 +1415,13 @@ test "an option press opens a menu that a row request keeps and another outcome 
     const options = [_]types.ChoiceOption{.{ .id = "name", .label = "Name", .enabled = true }};
     d.openOptions(1, &list, &boxes, &list[0], &options, null);
     const shown = d.overlay orelse return error.TestUnexpectedResult;
-    try std.testing.expect(!shown.tip and d.stale and win.frame_wanted);
+    try std.testing.expect(!shown.tip and !d.stale and d.tipped and win.frame_wanted);
+    for (options) |option| {
+        const listed = for (shown.list) |row| {
+            if (std.mem.eql(u8, row.id, option.id)) break true;
+        } else false;
+        try std.testing.expect(listed);
+    }
     try std.testing.expect(shown.list[0].style.width.? >= 200);
     Driver.onOutcome(&d, 1, &list[0], .{ .input = .{ .rows = .{ 0, 10, 0 } } });
     try std.testing.expect(d.overlay != null);
