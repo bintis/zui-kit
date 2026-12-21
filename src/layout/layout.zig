@@ -1000,6 +1000,10 @@ pub const Ctx = struct {
             if (!e.glide[a].active) e.glide[a].to = e.scroll[a];
             e.glide[a].go(now, motion.glide, to, !jump);
         }
+        if (resized) if (s.scroll_follow) |f| {
+            const told = .{ n.id, cw, ch, f.target orelse "none", e.paused, goal, e.scroll[a] };
+            std.log.info("follow {s} {d}x{d} row {s} paused {} goal {?d} at {d}", told);
+        };
         e.view = .{ cw, ch };
         e.tags = .{ tagOf(c.scene, n.id, 1), tagOf(c.scene, n.id, 2) };
         var pinned = false;
