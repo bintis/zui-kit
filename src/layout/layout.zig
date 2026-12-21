@@ -974,12 +974,13 @@ pub const Ctx = struct {
         };
         var span: ?[2]f32 = null;
         const size = if (a == 0) cw else ch;
+        const resized = e.view[0] != cw or e.view[1] != ch;
         if (s.scroll_follow) |f| if (size > 0) {
             const at = c.locateIn(i, fl, f.target);
             span = if (at) |fr| (if (a == 0) .{ fr.x, fr.w } else .{ fr.y, fr.h }) else kept;
             if (at != null) span.?[0] += space[0][a];
             const h = if (f.target) |tid| hash(0, tid) else 0;
-            const moved = e.view[a] != size or !std.meta.eql(span, e.target);
+            const moved = resized or !std.meta.eql(span, e.target);
             const fresh = !e.paused and ((h != 0 and h != e.follow) or e.follow == 0 or moved);
             if (span) |sp| if (e.locate or (f.enabled and (fresh or f.@"resume" != e.resumed))) {
                 e.locate = false;
@@ -993,10 +994,11 @@ pub const Ctx = struct {
         for (0..2) |ax| e.scroll[ax] = std.math.clamp(e.scroll[ax], 0, limit[ax]);
         if (goal) |g| {
             const to = std.math.clamp(c.l.snap(g), 0, limit[a]);
-            if (c.l.reduced) e.scroll[a] = to;
-            if (c.l.reduced) e.drift = true;
+            const jump = c.l.reduced or resized;
+            if (jump) e.scroll[a] = to;
+            if (jump) e.drift = true;
             if (!e.glide[a].active) e.glide[a].to = e.scroll[a];
-            e.glide[a].go(now, motion.glide, to, !c.l.reduced);
+            e.glide[a].go(now, motion.glide, to, !jump);
         }
         e.view = .{ cw, ch };
         e.tags = .{ tagOf(c.scene, n.id, 1), tagOf(c.scene, n.id, 2) };

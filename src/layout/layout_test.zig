@@ -747,6 +747,43 @@ test "a follow with reach brings the first and the last row to the align point" 
     try std.testing.expectEqual(0, plain[1].rect.y - plain[0].rect.y);
 }
 
+test "a resized follow list shows its target at once and a new target at one size glides" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var l: Layout = .{ .gpa = std.testing.allocator, .texts = undefined };
+    defer dropScenes(&l);
+    var pane: types.Style = .{
+        .width = 200,
+        .height = 100,
+        .scroll_y = true,
+        .scroll_follow = .{ .identity = "f", .target = "z", .enabled = true },
+    };
+    const row: types.Style = .{ .width = 100, .height = 40 };
+    var all: [10]Node = undefined;
+    all[0] = fixtures.node("root", .container, &pane);
+    for (all[1..], 1..) |*n, at| {
+        const id = if (at == 4) "a" else if (at == 8) "z" else "r";
+        n.* = fixtures.node(id, .container, &row);
+    }
+    adopt(&all);
+    _ = arranged(&l, arena.allocator(), &all);
+    pane.height = 60;
+    const short = arranged(&l, arena.allocator(), &all);
+    try std.testing.expectEqual(270, l.find(1, "root").?.scroll[1]);
+    try std.testing.expect(!l.find(1, "root").?.glide[1].active);
+    try std.testing.expectEqual(10, short[8].rect.y - short[0].rect.y);
+    pane.scroll_follow.?.target = "a";
+    _ = arranged(&l, arena.allocator(), &all);
+    try std.testing.expect(l.find(1, "root").?.glide[1].active);
+    try std.testing.expectEqual(270, l.find(1, "root").?.scroll[1]);
+    try std.testing.expectEqual(110, l.find(1, "root").?.glide[1].to);
+    pane.width = 150;
+    const slim = arranged(&l, arena.allocator(), &all);
+    try std.testing.expectEqual(110, l.find(1, "root").?.scroll[1]);
+    try std.testing.expect(!l.find(1, "root").?.glide[1].active);
+    try std.testing.expectEqual(10, slim[4].rect.y - slim[0].rect.y);
+}
+
 test "a hovered page or tile lights only the play button of the tile under the pointer" {
     var all: [6]Node = undefined;
     const ends = [_]u32{ 6, 6, 4, 4, 6, 6 };
