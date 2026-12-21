@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Bintis@Xiryn
 // SPDX-License-Identifier: MIT
 const std = @import("std");
+const builtin = @import("builtin");
+const loop = @import("loop");
 const hash = std.hash.Wyhash.hash;
 const Allocator = std.mem.Allocator;
 const types = @import("../types.zig");
@@ -20,6 +22,7 @@ pub const History = history.History;
 pub const selection = @import("selection.zig");
 pub const Selection = selection.Selection;
 
+pub const look_ms: u64 = if (builtin.os.tag == .windows) 0 else 1;
 pub const Rect = units.Rect;
 pub const Node = types.Node;
 pub const Box = layout.Box;
@@ -91,6 +94,8 @@ pub const Interact = struct {
     dirty: [2]Rect = @splat(.{}),
     asked: std.StringHashMapUnmanaged(bool) = .empty,
     arrival: bool = false,
+    look_timer: ?loop.Timer = null,
+    look_held: bool = false,
     input_ns: u64 = 0,
     point: [2]f32 = .{ 0, 0 },
     hover: ?Ref = null,
@@ -137,6 +142,7 @@ pub const Interact = struct {
     pub fn close(i: *Interact) void {
         if (i.drag.hold) |timer| i.win.events.removeTimer(timer);
         if (i.touch.timer) |timer| i.win.events.removeTimer(timer);
+        if (i.look_timer) |timer| i.win.events.removeTimer(timer);
         const rs = .{ &i.hover, &i.press, &i.released, &i.focus_ref, &i.lens };
         i.assign(&i.drag.gesture, 0, null);
         const held = .{ &i.drag.source, &i.drag.drop, &i.touch.from };
@@ -296,6 +302,8 @@ pub const Interact = struct {
     pub const cycle = kbd.cycle;
 
     pub fn takeArrival(i: *Interact) bool {
+        if (i.look_held and !i.waiting) i.assign(&i.released, 0, null);
+        i.look_held = false;
         defer i.arrival = false;
         return i.arrival;
     }
@@ -337,7 +345,7 @@ pub const Interact = struct {
                 grows = list[up].style.focus_width != null;
             }
         }
-        if (grows) i.redraw() else i.touchRef(i.focus_ref orelse next);
+        if (grows) i.redraw() else if (i.down) i.touchRef(i.focus_ref orelse next) else i.repaint();
         if (i.focus_ref) |r| i.gpa.free(r.id);
         i.focus_ref = next;
         ted.enter(i);
@@ -378,6 +386,22 @@ pub const Interact = struct {
 
     pub fn touchRef(i: *Interact, ref: ?Ref) void {
         if (ref == null) return;
+        i.arrival = true;
+        if (i.look_held) return;
+        const timer = i.look_timer orelse
+            (i.win.events.addTimer(.init(i, showLook)) catch return i.win.requestFrame(0));
+        i.look_timer = timer;
+        i.look_held = true;
+        i.win.events.arm(timer, look_ms);
+    }
+
+    fn showLook(i: *Interact) void {
+        if (!i.look_held) return;
+        i.look_held = false;
+        i.win.requestFrame(0);
+    }
+
+    pub fn repaint(i: *Interact) void {
         i.arrival = true;
         i.win.requestFrame(0);
     }
@@ -480,7 +504,8 @@ pub const Interact = struct {
         const opens = ev == .press and (node.widget == .choice or node.widget == .menu);
         const quiet = !out.handled and !out.changed and !out.pending;
         if (sc.handler != null and !opens and quiet) return;
-        if (sc.handler == null or out.changed) i.redraw() else i.touchRef(i.released);
+        i.touchRef(i.released);
+        if (sc.handler == null or out.changed) i.redraw();
         i.sink.outcome(i.sink.context, sc.id, node, out);
     }
 
@@ -620,19 +645,27 @@ test "a pointer focus draws no focus ring and a key focus does" {
 
 test "a picture arrival or a changed control state asks for one paint without a layout pass" {
     var name = "go".*;
-    var events: @import("loop").Loop = try .init(std.testing.allocator, .{});
+    var clock: loop.ManualClock = .{};
+    var events: loop.Loop = try .init(std.testing.allocator, .{ .clock = .{ .manual = &clock } });
     defer events.deinit();
     var win = try fixtures.idleWindow(&events);
-    var i: Interact = undefined;
-    i.win = &win;
-    i.stale = false;
-    i.arrival = false;
+    var i = fixtures.interact(std.testing.allocator, .{ .win = &win });
     i.touchRef(null);
     try std.testing.expect(!i.takeArrival() and !win.frame_wanted);
-    i.touchRef(.{ .scene = 7, .id = &name });
-    try std.testing.expect(!i.stale and win.frame_wanted);
-    try std.testing.expect(i.takeArrival());
-    try std.testing.expect(!i.takeArrival());
+    const go: Ref = .{ .scene = 7, .id = &name };
+    for ([_]bool{ false, true }) |drawn| {
+        i.touchRef(go);
+        try std.testing.expect(i.arrival and !i.stale and !win.frame_wanted);
+        if (drawn) try std.testing.expect(i.takeArrival() and !i.takeArrival());
+        clock.advance(look_ms * std.time.ns_per_ms);
+        i.touchRef(if (drawn) null else go);
+        try events.turn(0);
+        try std.testing.expectEqual(!drawn, win.frame_wanted);
+        try std.testing.expectEqual(!drawn, i.takeArrival());
+        win.frame_wanted = false;
+    }
+    i.repaint();
+    try std.testing.expect(!i.stale and win.frame_wanted and i.takeArrival());
 }
 
 test "a popup that takes the focus inside a focus width box asks for a layout pass" {
