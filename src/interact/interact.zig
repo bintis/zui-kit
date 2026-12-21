@@ -219,12 +219,13 @@ pub const Interact = struct {
                 const built = if (node.end > n + 1) sc.list[node.end - 1].row + 1 else 0;
                 const head = if (built != 0) sc.list[n + 1].row else 0;
                 const covered = built != 0 and head <= rows.first and rows.end <= built;
+                const held = got[0] <= rows.first and rows.end <= got[0] + got[1];
                 const resting = slot.found_existing and moved == 0 and old.rows.top != rows.top;
                 const near = covered and !resting and (moved == 0 or (head <= lo and hi <= built));
                 if (slot.found_existing) {
                     const same = std.meta.eql(old.rows, rows);
                     const laid = old.laid.first == rows.first and old.laid.end == rows.end;
-                    if (covered and !laid) {
+                    if ((covered or held) and !laid) {
                         handler.mark_dirty(handler.context);
                         i.redraw();
                     }

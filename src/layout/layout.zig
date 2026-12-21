@@ -1001,8 +1001,9 @@ pub const Ctx = struct {
             e.glide[a].go(now, motion.glide, to, !jump);
         }
         if (resized) if (s.scroll_follow) |f| {
-            const told = .{ n.id, cw, ch, f.target orelse "none", e.paused, goal, e.scroll[a] };
-            std.log.info("follow {s} {d}x{d} row {s} paused {} goal {?d} at {d}", told);
+            const row = f.target orelse "none";
+            const told = .{ n.id, cw, ch, row, e.rows, e.paused, goal, e.scroll[a] };
+            std.log.info("follow {s} {d}x{d} row {s} rows {any} paused {} goal {?d} at {d}", told);
         };
         e.view = .{ cw, ch };
         e.tags = .{ tagOf(c.scene, n.id, 1), tagOf(c.scene, n.id, 2) };
@@ -1417,10 +1418,14 @@ pub const Ctx = struct {
             const lead_pad = if (a == 0) pad[3] else pad[0];
             const off = scroll[a] - lead_pad - space[0][a];
             const variable = n.widget.window_list.variable_height and fl.geo.cols == 1 and !across;
-            const r = if (variable)
+            var r = if (variable)
                 e.heights.visible(span[0] + off, span[1] + off)
             else
                 list.visible(fl.geo, span[0] + off, span[1] + off);
+            if (fl.geo.cols == 1 and !across and !variable) for (c.kids(i), fl.frames) |kid, f| {
+                if (f.y + f.h <= span[0] + off or f.y >= span[1] + off) continue;
+                r = .{ @min(r[0], c.all[kid].row), @max(r[1], c.all[kid].row + 1) };
+            };
             const full = !scrolling and fl.geo.total <= 64;
             const eye = next.clip;
             const lag = if (!scrolling or e.glide[a].active) 0 else e.scroll[a] - scroll[a];
