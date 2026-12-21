@@ -988,19 +988,20 @@ pub const Ctx = struct {
                 if (h != 0) e.follow = h;
                 goal = sp[0] - (size - sp[1]) * f.@"align";
             };
+            const told = .{ n.id, cw, ch, fl.extent, goal orelse -1 };
+            if (e.view[a] != size) std.log.info("follow {s} {d}x{d} extent {d} goal {d}", told);
         };
-        e.view = .{ cw, ch };
         current(e, now);
         for (0..2) |ax| e.scroll[ax] = std.math.clamp(e.scroll[ax], 0, limit[ax]);
         if (goal) |g| {
             const to = std.math.clamp(c.l.snap(g), 0, limit[a]);
-            if (c.l.reduced) {
-                e.scroll[a] = to;
-            } else {
-                if (!e.glide[a].active) e.glide[a].to = e.scroll[a];
-                e.glide[a].go(now, motion.glide, to, true);
-            }
+            const jump = c.l.reduced or e.view[a] != size;
+            if (jump) e.scroll[a] = to;
+            if (jump) e.drift = true;
+            if (!e.glide[a].active) e.glide[a].to = e.scroll[a];
+            e.glide[a].go(now, motion.glide, to, !jump);
         }
+        e.view = .{ cw, ch };
         e.tags = .{ tagOf(c.scene, n.id, 1), tagOf(c.scene, n.id, 2) };
         var pinned = false;
         for (c.kids(i)) |kid| pinned = pinned or c.all[kid].style.sticky != null;
