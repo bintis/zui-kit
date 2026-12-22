@@ -655,8 +655,8 @@ fn deliver(win: *Window) void {
     if (win.frame_wanted and win.draw_now and win.sent_valid) {
         win.frame_wanted = false;
         win.draw_now = false;
-        win.frames.timed = true;
         win.emitFrame();
+        win.frames.timed = true;
     }
 }
 
@@ -837,9 +837,9 @@ fn frameDone(data: ?*anyopaque, callback: ?*c.struct_wl_callback, _: u32) callco
         if (own) at.done_ns = units.clock(.MONOTONIC);
     };
     win.frame_callback = null;
-    win.draw_now = false;
+    win.draw_now = win.frame_wanted;
     win.frames.vsync_ns = win.events.now();
-    win.frames.timed = false;
+    win.frames.timed = !win.frame_wanted;
     if (win.first_ns != 0) std.log.scoped(.window).info(
         "first commit at {d} ns, frame callback {d} us later",
         .{ win.first_ns, (units.clock(.MONOTONIC) -| win.first_ns) / std.time.ns_per_us },
@@ -847,10 +847,6 @@ fn frameDone(data: ?*anyopaque, callback: ?*c.struct_wl_callback, _: u32) callco
     win.first_ns = 0;
     win.mapped = true;
     if (win.focused) win.focus_settled = true;
-    if (win.frame_wanted) {
-        win.frame_wanted = false;
-        win.emitFrame();
-    }
 }
 
 const frame_listener = listener(c.struct_wl_callback_listener, .{ .done = &frameDone });
