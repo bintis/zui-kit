@@ -358,22 +358,26 @@ fn viewOf(found: Opened, flags: c_int) ?[]u8 {
     return @as([*]u8, @ptrCast(address))[0..found.size];
 }
 
+pub fn isHeld(bytes: []const u8) bool {
+    if (@import("builtin").os.tag != .linux) return true;
+    const page = std.heap.pageSize();
+    const first = std.mem.alignBackward(usize, @intFromPtr(bytes.ptr), page);
+    const size = @intFromPtr(bytes.ptr) + bytes.len - first;
+    var states: [1024]u8 = @splat(1);
+    _ = std.os.linux.mincore(@ptrFromInt(first), @min(size, states.len * page), &states);
+    for (states) |state| if (state & 1 == 0) return false;
+    return true;
+}
+
 pub fn isResident(gpa: Allocator, path: []const u8) bool {
     if (@import("builtin").os.tag != .linux) return true;
-    const linux = std.os.linux;
     const found = opened(gpa, path) orelse return true;
     defer _ = close(found.descriptor);
     const whole = viewOf(found, 2) orelse return true;
     defer unmap(whole);
-    var states: [1024]u8 = undefined;
-    const page = std.heap.pageSize();
-    const checked = @min(whole.len, states.len * page);
-    if (linux.mincore(whole.ptr, checked, &states) != 0) return true;
-    for (states[0 .. (checked + page - 1) / page]) |state| if (state & 1 == 0) {
-        _ = linux.madvise(whole.ptr, whole.len, linux.MADV.WILLNEED);
-        return false;
-    };
-    return true;
+    if (isHeld(whole)) return true;
+    _ = std.os.linux.madvise(whole.ptr, whole.len, std.os.linux.MADV.WILLNEED);
+    return false;
 }
 
 fn readTexture(file: anytype, size: usize) ?Image {

@@ -29,20 +29,6 @@ const wait_ns = 250 * std.time.ns_per_ms;
 const ready_bytes = 2 << 20;
 const picture_bytes = pictures.edge * pictures.edge * 4;
 
-const Later = struct {
-    gpa: std.mem.Allocator,
-    events: *loop.Loop,
-    data: loop.WakerRef,
-    timer: loop.Timer,
-
-    fn fire(l: *Later) void {
-        l.events.removeTimer(l.timer);
-        l.data.wake();
-        l.data.release();
-        l.gpa.destroy(l);
-    }
-};
-
 pub const Queue = struct {
     gpa: std.mem.Allocator,
     limit: usize = 256,
@@ -56,7 +42,7 @@ pub const Queue = struct {
     pipelines: ?[]u8 = null,
     paint: u32 = 0,
     uploading: std.atomic.Value(usize) = .init(0),
-    again_ns: u64 = 0,
+    later: ?loop.Timer = null,
 
     pub fn push(q: *Queue, to: loop.WakerRef, url: []const u8, skip: usize) !?Ask {
         return q.pushFullRes(to, url, skip, false);
@@ -179,17 +165,13 @@ pub const Queue = struct {
 
     fn wakeLater(q: *Queue) bool {
         const events = q.events.?;
-        if (events.now() < q.again_ns) return true;
-        const later = q.gpa.create(Later) catch return false;
-        const timer = events.addTimer(.init(later, Later.fire)) catch {
-            q.gpa.destroy(later);
-            return false;
-        };
-        later.* = .{ .gpa = q.gpa, .events = events, .data = q.data.?, .timer = timer };
-        q.data.?.retain();
-        events.arm(timer, 1);
-        q.again_ns = events.now() + std.time.ns_per_ms;
+        if (q.later == null) q.later = events.addTimer(.init(q, rouse)) catch return false;
+        events.arm(q.later.?, 1);
         return true;
+    }
+
+    fn rouse(q: *Queue) void {
+        q.data.?.wake();
     }
 
     pub fn free(q: *Queue, ask: Ask) void {
@@ -324,7 +306,6 @@ test "a cover whose file is not in memory lets the next cover go first and then 
     try std.testing.expectEqualStrings(cold, q.items.items[0].url);
     for (0..2000) |_| if (q.items.items.len != 0) try data.turn(10);
     try std.testing.expectEqual(@as(usize, 2), q.done.items.len);
-    while (data.waitMs() >= 0) try data.turn(10);
 }
 
 test "the queue keeps the picture asks of 160 visible cards at 4K" {
