@@ -72,6 +72,57 @@ pub const Sink = struct {
     picture: *const fn (*anyopaque, scene: u32, url: []const u8) bool,
 };
 
+pub const Moves = struct {
+    at_ns: u64 = 0,
+    from_ns: u64 = 0,
+    cpu_ns: u64 = 0,
+    faults: u64 = 0,
+    sent_ms: u32 = 0,
+    inputs: u32 = 0,
+    frames: u32 = 0,
+    late: u32 = 0,
+    missed: u32 = 0,
+    starved: bool = false,
+    first: [5]u64 = @splat(0),
+    worst: [5]u64 = @splat(0),
+
+    pub fn start(m: *Moves, sent_ms: ?u32) void {
+        const now_ns = units.clock(.MONOTONIC);
+        if (m.inputs == 0) m.at_ns = now_ns;
+        m.inputs += 1;
+        if (m.starved) return;
+        const now_ms: u32 = @truncate(now_ns / std.time.ns_per_ms);
+        m.from_ns, m.sent_ms = .{ now_ns, now_ms -% (sent_ms orelse now_ms) };
+        m.cpu_ns, m.faults = .{ units.clock(.THREAD_CPUTIME_ID), units.faults(.thread) };
+    }
+
+    pub fn drew(m: *Moves, ns: u64) void {
+        if (m.from_ns == 0) return;
+        const took = [5]u64{
+            (units.clock(.MONOTONIC) -| m.from_ns) / std.time.ns_per_us,
+            (ns -| m.from_ns) / std.time.ns_per_us,
+            (units.clock(.THREAD_CPUTIME_ID) -| m.cpu_ns) / std.time.ns_per_us,
+            units.faults(.thread) -| m.faults,
+            m.sent_ms,
+        };
+        if (m.frames == 0) m.first = took;
+        if (took[0] > m.worst[0]) m.worst = took;
+        m.late += @intFromBool(took[0] > 3000);
+        m.frames += 1;
+        m.from_ns, m.starved = .{ 0, false };
+    }
+
+    pub fn tell(m: *Moves) void {
+        const log = std.log.scoped(.app);
+        if (m.frames != 0) log.info("moves at {d} ns: {d} inputs, {d} frames, {d} over 3000 us, " ++
+            "{d} tries with no image; commit us, frame start us, cpu us, faults, sent ms ago: " ++
+            "first {any}, slowest {any}", .{
+            m.at_ns, m.inputs, m.frames, m.late, m.missed, m.first, m.worst,
+        });
+        m.* = .{};
+    }
+};
+
 pub const Ref = struct { scene: u32, id: []u8 };
 pub const Hit = struct { s: usize, n: u32 };
 const Spot = struct { frame: u32 = types.none, at: [2]f32 = .{ 0, 0 }, sway: f32 = 0 };
@@ -1028,4 +1079,21 @@ test "a covered list asks one more frame when its rows move and sends its top ro
 test {
     _ = selection;
     _ = history;
+}
+
+test "the time of a move with no image counts from the first try, a move with no frame does not" {
+    var m: Moves = .{};
+    m.start(null);
+    m.from_ns = 1;
+    m.start(null);
+    try std.testing.expect(m.from_ns > 1);
+    m.starved = true;
+    m.from_ns = 1;
+    m.start(null);
+    try std.testing.expectEqual(@as(u64, 1), m.from_ns);
+    m.drew(1);
+    try std.testing.expect(!m.starved and m.frames == 1 and m.inputs == 3 and m.late == 1);
+    try std.testing.expectEqual(m.first, m.worst);
+    m.drew(1);
+    try std.testing.expectEqual(@as(u32, 1), m.frames);
 }
