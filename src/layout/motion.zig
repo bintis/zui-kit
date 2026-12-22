@@ -55,6 +55,43 @@ pub const Track = struct {
     }
 };
 
+const Quad = struct {
+    transition: types.Transition = linear,
+    at: [4]f64 = @splat(-std.math.inf(f64)),
+    from: [4]f64 = @splat(0),
+    to: [4]f64 = @splat(0),
+    velocity: [4]f64 = @splat(0),
+    active: [4]bool = @splat(false),
+
+    fn track(q: *const Quad, k: usize) Track {
+        return .{
+            .transition = if (q.at[k] == -std.math.inf(f64)) linear else q.transition,
+            .at = q.at[k],
+            .from = q.from[k],
+            .to = q.to[k],
+            .velocity = q.velocity[k],
+            .active = q.active[k],
+        };
+    }
+
+    fn get(q: *Quad, k: usize, now: f64) Sample {
+        if (!q.active[k]) return .{ .value = q.to[k], .done = true };
+        var t = q.track(k);
+        defer q.active[k] = t.active;
+        return t.get(now);
+    }
+
+    fn go(q: *Quad, k: usize, now: f64, transition: ?types.Transition, to: f64, on: bool) void {
+        const s = q.get(k, now);
+        q.transition = transition orelse q.transition;
+        q.at[k] = now;
+        q.from[k] = s.value;
+        q.to[k] = to;
+        q.velocity[k] = s.velocity;
+        q.active[k] = on;
+    }
+};
+
 pub const Pose = struct {
     rect: Rect,
     translation: [2]f32,
@@ -100,9 +137,10 @@ pub const State = struct {
     exiting: bool = false,
     hovered: bool = false,
     cpu: bool = false,
+    seen: u32 = 0,
     sent: Look = .{},
-    layout: [4]Track = @splat(.{}),
-    presence: [4]Track = @splat(.{}),
+    layout: Quad = .{},
+    presence: Quad = .{},
     opacity: Track = .{},
     hover: Track = .{},
     line_key: f64 = std.math.nan(f64),
@@ -115,14 +153,11 @@ pub const State = struct {
         const hovered = when.hovered;
         var fresh: u8 = 0;
         const goal = [4]f64{ target.x, target.y, target.w, target.h };
-        for (&s.layout, goal, 0..) |*t, g, k| {
-            if (!s.ready) {
-                t.* = .{ .to = g };
-            } else if (t.to != g) {
-                t.go(now, m.layout orelse linear, g, m.layout != null and !reduced);
-                fresh |= if (k < 2) by_place else by_size;
-            }
-        }
+        if (!s.ready) s.layout = .{ .to = goal };
+        for (goal, 0..) |g, k| if (s.layout.to[k] != g) {
+            s.layout.go(k, now, m.layout, g, m.layout != null and !reduced);
+            fresh |= if (k < 2) by_place else by_size;
+        };
         if (!s.ready or m.exiting != s.exiting) {
             fresh |= by_presence;
             const entry = if (m.exiting) m.exit else m.enter;
@@ -142,16 +177,20 @@ pub const State = struct {
                 }
             }
             if (s.ready) {
-                for (&s.presence, &from) |*t, *f| f.* = t.get(now).value;
+                for (&from, 0..) |*f, k| f.* = s.presence.get(k, now).value;
                 lo = s.opacity.get(now).value;
             }
             const on = entry != null and !reduced;
             const tr = if (entry) |e| e.transition else linear;
             const delay = if (entry) |e| e.delay_ms else 0;
             const start = now + delay;
-            for (&s.presence, from, to) |*t, f, g| {
-                t.* = .{ .transition = tr, .at = start, .from = f, .to = g, .active = on };
-            }
+            s.presence = .{
+                .transition = tr,
+                .at = @splat(start),
+                .from = from,
+                .to = to,
+                .active = @splat(on),
+            };
             const control: [4]f64 = switch (tr) {
                 .cubic => |cu| cu.control,
                 else => css_ease,
@@ -165,15 +204,13 @@ pub const State = struct {
         var active: u8 = 0;
         var cur: [4]f64 = undefined;
         var pres: [4]f64 = undefined;
-        for (&s.layout, &cur, 0..) |*t, *v, k| {
-            const q = t.get(now);
-            v.* = q.value;
+        for (&cur, &pres, 0..) |*at, *shown, k| {
+            const q = s.layout.get(k, now);
+            at.* = q.value;
             if (!q.done) active |= if (k < 2) by_place else by_size;
-        }
-        for (&s.presence, &pres) |*t, *v| {
-            const q = t.get(now);
-            v.* = q.value;
-            if (!q.done) active |= by_presence;
+            const p = s.presence.get(k, now);
+            shown.* = p.value;
+            if (!p.done) active |= by_presence;
         }
         const oq = s.opacity.get(now);
         if (!oq.done) active |= by_presence;
@@ -266,25 +303,13 @@ pub const State = struct {
         now: f64,
         reduced: bool,
     ) Pose {
-        var copy: State = .{
-            .ready = s.ready,
-            .exiting = s.exiting,
-            .hovered = s.hovered,
-            .cpu = s.cpu,
-            .sent = s.sent,
-            .layout = s.layout,
-            .presence = s.presence,
-            .opacity = s.opacity,
-            .hover = s.hover,
-            .line_key = s.line_key,
-            .line_at = s.line_at,
-            .looped = s.looped,
-        };
+        var copy = s.*;
+        const goal = s.layout.to;
         const target: Rect = .{
-            .x = @floatCast(s.layout[0].to),
-            .y = @floatCast(s.layout[1].to),
-            .w = @floatCast(s.layout[2].to),
-            .h = @floatCast(s.layout[3].to),
+            .x = @floatCast(goal[0]),
+            .y = @floatCast(goal[1]),
+            .w = @floatCast(goal[2]),
+            .h = @floatCast(goal[3]),
         };
         const when: Moment = .{ .now = now, .reduced = reduced, .hovered = s.hovered };
         return copy.step(m, style, target, when);
@@ -318,8 +343,8 @@ pub const State = struct {
             .at = s.line_at,
         };
         const tracks: [2]Track = switch (active) {
-            by_place => .{ s.layout[0], s.layout[0] },
-            by_presence => .{ s.presence[0], s.opacity },
+            by_place => @splat(s.layout.track(0)),
+            by_presence => .{ s.presence.track(0), s.opacity },
             by_line => .{ line, line },
             else => .{ s.hover, s.hover },
         };

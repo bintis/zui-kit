@@ -770,11 +770,11 @@ test "a point is tested at the place where a hover lift draws the tile" {
         l.scenes.deinit(l.gpa);
     }
     try l.scenes.put(l.gpa, 1, .{});
-    try l.scenes.getPtr(1).?.map.put(l.gpa, hash(0, "tile"), .{ .motion = .{
+    try l.scenes.getPtr(1).?.moves.put(l.gpa, hash(0, "tile"), .{
         .ready = true,
         .hovered = true,
         .hover = .{ .at = 1e14, .to = 1, .active = true },
-    } });
+    });
     const scenes = [_]Scene{.{ .id = 1, .list = &list, .boxes = &boxes, .frames = &frames }};
     const i = fixtures.interact(std.testing.allocator, .{ .layout = &l, .scenes = &scenes });
     try std.testing.expectEqual(@as(u32, 1), i.hit(.{ 50, 25 }).?.n);

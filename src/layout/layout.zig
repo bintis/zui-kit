@@ -109,7 +109,6 @@ pub const Entry = struct {
     pace: [2]f32 = .{ 0, 0 },
     tags: [2]u32 = .{ 0, 0 },
     drift: bool = false,
-    motion: motion.State = .{},
     pitch: f32 = 0,
     room: f32 = 0,
     cols: u64 = 0,
@@ -123,6 +122,7 @@ pub const Entry = struct {
 
 const Scene = struct {
     map: std.HashMapUnmanaged(u64, Entry, units.Hashed, 80) = .empty,
+    moves: std.HashMapUnmanaged(u64, motion.State, units.Hashed, 80) = .empty,
     frames: std.ArrayList(Frame) = .empty,
     kept: std.HashMapUnmanaged(u64, Kept, units.Hashed, 80) = .empty,
     tick: u32 = 0,
@@ -163,6 +163,15 @@ const Kept = struct {
     texts: []const u64,
     data: []u64,
 };
+
+fn drop(gpa: Allocator, held: anytype) void {
+    switch (@TypeOf(held)) {
+        *Entry => held.heights.deinit(gpa),
+        *Kept => gpa.free(held.data),
+        else => {},
+    }
+}
+
 const Pass = struct {
     shift: [2]f32 = .{ 0, 0 },
     space: [2]f32 = .{ 0, 0 },
@@ -304,6 +313,7 @@ pub const Ctx = struct {
     fit: [5]f32,
     hover: u32,
     spare: Entry = .{},
+    still: motion.State = .{},
     sheet: ?f32 = null,
     sheet_bottom: f32 = 0,
 
@@ -323,6 +333,13 @@ pub const Ctx = struct {
         return got.value_ptr;
     }
 
+    fn moveOf(c: *Ctx, i: u32) *motion.State {
+        const got = c.sc.moves.getOrPut(c.l.gpa, hash(0, c.all[i].id)) catch return &c.still;
+        if (!got.found_existing) got.value_ptr.* = .{};
+        got.value_ptr.seen = c.sc.tick;
+        return got.value_ptr;
+    }
+
     fn enter(c: *Ctx, f: Frame) u32 {
         c.sc.frames.append(c.l.gpa, f) catch return f.parent;
         return @intCast(c.sc.frames.items.len - 1);
@@ -335,12 +352,11 @@ pub const Ctx = struct {
 
     fn launch(
         c: *Ctx,
-        e: *Entry,
+        s: *motion.State,
         m: *const types.Motion,
         poses: [2]motion.Pose,
         sink: motion.Sink,
     ) void {
-        const s = &e.motion;
         const given = if (m.exiting) m.exit else m.enter;
         const begun = if (given) |way|
             way.transition == .spring and s.opacity.at == c.now + way.delay_ms
@@ -1351,9 +1367,10 @@ pub const Ctx = struct {
         const grows = !beside and !at_pointer;
         const share: ?[2]f32 = if (grows) .{ host.w / @max(1, w), host.h / h } else null;
         const opened: types.Motion = .{ .enter = opens(c.l.table, share) };
-        const pose = e.motion.step(&opened, n.style, panel, still);
-        const goal = e.motion.view(&opened, n.style, motion.far_ms, c.l.reduced);
-        c.launch(e, &opened, .{ pose, goal }, sink);
+        const s = c.moveOf(i);
+        const pose = s.step(&opened, n.style, panel, still);
+        const goal = s.view(&opened, n.style, motion.far_ms, c.l.reduced);
+        c.launch(s, &opened, .{ pose, goal }, sink);
         const from_left = beside and !turned;
         const edge_x = if (up) x + w / 2 else if (from_left) x else x + w;
         const across = if (grows and c.l.table == .liquid)
@@ -1461,7 +1478,7 @@ pub const Ctx = struct {
         var own = pass.frame;
         var local = pass.local;
         if (s.motion) |m| {
-            const e = c.entry(i);
+            const e = c.moveOf(i);
             var spot = target;
             spot.x += pass.space[0];
             spot.y += pass.space[1];
@@ -1469,8 +1486,8 @@ pub const Ctx = struct {
             const bare = revealed and !c.l.touch.hover;
             const hot = bare or c.hovered(i, if (m.hover) |h| h.ancestor else false);
             const when: motion.Moment = .{ .now = c.now, .reduced = c.l.reduced, .hovered = hot };
-            const pose = e.motion.step(m, s, spot, when);
-            const goal = e.motion.view(m, s, motion.far_ms, c.l.reduced);
+            const pose = e.step(m, s, spot, when);
+            const goal = e.view(m, s, motion.far_ms, c.l.reduced);
             const sink = c.sinkOf(n);
             c.launch(e, m, .{ pose, goal }, sink);
             move = goal.translation;
@@ -1479,7 +1496,7 @@ pub const Ctx = struct {
             const still_zero = pose.opacity <= 0.001 and pose.active == 0;
             live = !(m.exiting and still_zero);
             if (still_zero and m.exit == null) hidden = true;
-            if (m.exiting and pose.active != 0) c.l.due = @min(c.l.due, e.motion.opacity.at);
+            if (m.exiting and pose.active != 0) c.l.due = @min(c.l.due, e.opacity.at);
             frame = c.enter(.{
                 .tag = sink.tags[0],
                 .parent = frame,
@@ -1544,7 +1561,7 @@ pub const Ctx = struct {
             .least = if (controls.pressable(n, least)) least else 0,
             .sheet = i == 0 and c.sheet != null,
         };
-        if (s.motion != null and !c.boxes[i].shown) c.entry(i).motion.sent = .{};
+        if (s.motion != null and !c.boxes[i].shown) c.moveOf(i).sent = .{};
         if (c.kids(i).len == 0 and n.widget != .window_list) return;
         const pad = c.padOf(i);
         const px = pad[1] + pad[3];
@@ -1685,12 +1702,11 @@ pub const Layout = struct {
     }
 
     pub fn release(l: *Layout, sc: *Scene) void {
-        var it = sc.map.valueIterator();
-        while (it.next()) |e| e.heights.deinit(l.gpa);
-        var rows_kept = sc.kept.valueIterator();
-        while (rows_kept.next()) |held| l.gpa.free(held.data);
-        sc.kept.deinit(l.gpa);
-        sc.map.deinit(l.gpa);
+        inline for (.{ &sc.map, &sc.moves, &sc.kept }) |map| {
+            var it = map.valueIterator();
+            while (it.next()) |held| drop(l.gpa, held);
+            map.deinit(l.gpa);
+        }
         sc.frames.deinit(l.gpa);
     }
 
@@ -1707,13 +1723,15 @@ pub const Layout = struct {
     }
 
     pub fn drift(l: *const Layout, scene: u32, f: Frame, node: *const Node, now_ns: u64) [2]f32 {
-        const e = l.find(scene, node.id) orelse return .{ 0, 0 };
         const now = @as(f64, @floatFromInt(now_ns)) / 1e6;
+        const sc = l.scenes.getPtr(scene) orelse return .{ 0, 0 };
         if (f.motion) if (node.style.motion) |m| {
-            const goal = e.motion.view(m, node.style, motion.far_ms, l.reduced);
-            return motion.lookOf(e.motion.view(m, node.style, now, l.reduced), goal).move;
+            const s = sc.moves.getPtr(hash(0, node.id)) orelse return .{ 0, 0 };
+            const goal = s.view(m, node.style, motion.far_ms, l.reduced);
+            return motion.lookOf(s.view(m, node.style, now, l.reduced), goal).move;
         };
         if (!f.scroll) return .{ 0, 0 };
+        const e = l.find(scene, node.id) orelse return .{ 0, 0 };
         var out = e.base;
         for (0..2) |a| {
             var glide = e.glide[a];
@@ -1866,6 +1884,12 @@ pub const Layout = struct {
         if (!got.found_existing) got.value_ptr.* = .{};
         const sc = got.value_ptr;
         sc.tick +%= 1;
+        if (!got.found_existing) {
+            var moving: u32 = 0;
+            for (task.list) |*node| moving += @intFromBool(node.style.motion != null);
+            sc.moves.ensureTotalCapacity(l.gpa, moving) catch return boxes;
+            sc.frames.ensureTotalCapacityPrecise(l.gpa, 2 * moving) catch return boxes;
+        }
         const start = arena.alloc(u32, n + 1) catch return boxes;
         const flat = arena.alloc(u32, n) catch return boxes;
         const dmemo = arena.alloc(Memo, n) catch return boxes;
@@ -1937,29 +1961,26 @@ pub const Layout = struct {
         const area = task.area;
         const whole: Pass = .{ .clip = area, .local = area, .cull = area, .sight = area };
         c.place(0, boxes[0].rect, whole);
-        const before = sc.map.count();
-        var keys = sc.map.iterator();
-        while (keys.next()) |kv| if (kv.value_ptr.seen != sc.tick) {
-            kv.value_ptr.heights.deinit(l.gpa);
-            sc.map.removeByPtr(kv.key_ptr);
-        };
-        if (sc.map.count() != before) sc.map.rehash(units.Hashed{});
-        const held = sc.kept.count();
-        var kept = sc.kept.iterator();
-        while (kept.next()) |kv| if (kv.value_ptr.seen != sc.tick) {
-            l.gpa.free(kv.value_ptr.data);
-            sc.kept.removeByPtr(kv.key_ptr);
-        };
-        if (sc.kept.count() != held) sc.kept.rehash(units.Hashed{});
+        inline for (.{ &sc.map, &sc.moves, &sc.kept }) |map| {
+            const before = map.count();
+            var held = map.iterator();
+            while (held.next()) |kv| if (kv.value_ptr.seen != sc.tick) {
+                drop(l.gpa, kv.value_ptr);
+                map.removeByPtr(kv.key_ptr);
+            };
+            if (map.count() != before) map.rehash(units.Hashed{});
+        }
         return boxes;
     }
 
     pub fn rest(l: *Layout) void {
         var scenes = l.scenes.valueIterator();
-        while (scenes.next()) |sc| if (sc.map.count() * 4 < sc.map.capacity()) {
-            const kept = sc.map.cloneContext(l.gpa, units.Hashed{}) catch continue;
-            sc.map.deinit(l.gpa);
-            sc.map = kept;
+        while (scenes.next()) |sc| inline for (.{ &sc.map, &sc.moves }) |map| {
+            const roomy = map.count() * 4 < map.capacity();
+            if (roomy) if (map.cloneContext(l.gpa, units.Hashed{})) |kept| {
+                map.deinit(l.gpa);
+                map.* = kept;
+            } else |_| {};
         };
     }
 };
