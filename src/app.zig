@@ -971,7 +971,8 @@ pub const Driver = struct {
             const blank = !d.painter.shown.drawn and !d.stale and !d.interact.arrival;
             const waited_ns = ns -| d.interact.input_ns;
             const fresh = waited_ns < 4 * blank_frame_ms * std.time.ns_per_ms;
-            if (blank and fresh and d.fed_ns != d.interact.input_ns) {
+            const lost = blank and d.painter.canvas.target.changed();
+            if (lost and fresh and d.fed_ns != d.interact.input_ns) {
                 d.moves.missed += 1;
                 d.moves.starved = d.moves.from_ns != 0;
                 d.window.draw_now = true;
@@ -1086,19 +1087,26 @@ pub const Driver = struct {
         if (d.closing or !d.ready or d.hidden or d.detached) return;
         const q = d.decoder orelse return;
         var urls: [8][]const u8 = undefined;
+        var taken: usize = 0;
         var count: usize = 0;
         const wref = loop.WakerRef.from(d.wake);
-        while (count < urls.len) : (count += 1) {
+        while (taken < urls.len) : (taken += 1) {
             d.decode_late = d.uploadsFull(q);
             if (d.decode_late) break;
             const ask = q.take(&q.done, wref) orelse break;
+            const image = ask.image orelse {
+                log.info("cover {s}: the file gives no picture", .{ask.url});
+                q.free(ask);
+                continue;
+            };
             ask.to.release();
             urls[count] = ask.url;
-            if (ask.image) |image| d.painter.pictureAdopt(ask.url, image) catch {};
+            count += 1;
+            d.painter.pictureAdopt(ask.url, image) catch {};
         }
-        if (count == urls.len) d.wake.wake();
+        if (taken == urls.len) d.wake.wake();
         if (d.decode_late) d.window.requestFrame(blank_frame_ms);
-        if (count == 0) return;
+        if (taken == 0) return;
         d.armRelease();
         if (q.data) |data| data.wake();
         d.interact.arrived(urls[0..count]);
@@ -1461,14 +1469,15 @@ test "a press draws at once in the frame gap, frames wait, a press closes an ove
     touch.drag.local = true;
     d.frame(edge_ns + std.time.ns_per_min);
     try std.testing.expect(d.pacer.at_ns > edge_ns);
-    for ([_]u64{ never, touch.input_ns }) |fed_ns| {
+    for ([_]u64{ never, touch.input_ns, never }, [_]bool{ true, true, false }) |fed_ns, whole| {
+        painter.canvas.target.whole = whole;
         d.fed_ns = fed_ns;
         d.due_ns = never;
         d.stale = false;
         touch.arrival = false;
         painter.shown = .{ .drawn = false, .more = true, .instances = 0, .draws = 0 };
         d.settle(false, touch.input_ns, touch.input_ns);
-        try std.testing.expectEqual(fed_ns == never, d.due_ns != never);
+        try std.testing.expectEqual(whole and fed_ns == never, d.due_ns != never);
     }
     touch.stale = false;
     touch.arrival = false;
@@ -1682,7 +1691,7 @@ test "a tooltip shows its text after the pointer rests and hides when the pointe
     );
 }
 
-test "timed merges host wake with tooltip timer and purgeDecode drops queued asks" {
+test "timed merges host wakes, purgeDecode drops asks, a cover with no picture is asked once" {
     const gpa = std.testing.allocator;
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
@@ -1708,7 +1717,7 @@ test "timed merges host wake with tooltip timer and purgeDecode drops queued ask
     var stub: StubHost = .{};
     var painter: paint.Painter = .{
         .gpa = gpa,
-        .canvas = undefined,
+        .canvas = try fixtures.canvas(a, .{ .width = 1, .height = 1, .scale = 1 }),
         .scene = undefined,
         .arena = .init(a),
         .trace = false,
@@ -1747,6 +1756,12 @@ test "timed merges host wake with tooltip timer and purgeDecode drops queued ask
     d.purgeDecode();
     try std.testing.expectEqual(@as(usize, 0), q.items.items.len);
     try std.testing.expect(!touch.asked.contains("/images/one.png"));
+    try std.testing.expect(try q.push(wref, "/images/bad.png", 0) == null);
+    try touch.asked.put(gpa, try gpa.dupe(u8, "/images/bad.png"), false);
+    try q.done.append(gpa, q.take(&q.items, null).?);
+    d.decodeStep(.{});
+    try std.testing.expectEqual(@as(usize, 0), q.done.items.len);
+    try std.testing.expect(touch.asked.contains("/images/bad.png"));
 }
 
 test "hideWindow, showWindow, and applyDisplay update visibility, pacing, and backdrop" {
