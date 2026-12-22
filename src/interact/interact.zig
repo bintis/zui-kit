@@ -190,6 +190,7 @@ pub const Interact = struct {
     title_h: f32 = 0,
     drag: ptr.Drag = .{},
     passing: bool = false,
+    hopped: bool = false,
     touch: tch.State = .{},
     ed: ted.Edit = .{},
     sel: selection.Selection = .{},
@@ -303,6 +304,9 @@ pub const Interact = struct {
                 const old = slot.value_ptr;
                 const was = if (slot.found_existing) old.laid.first else rows.first;
                 const moved = @max(was, rows.first) - @min(was, rows.first);
+                const lead_ns = i.layout.lead_ns;
+                const fast = i.gap_ns <= lead_ns + lead_ns / 2;
+                i.hopped = i.hopped or (fast and 2 * moved >= rows.end - rows.first);
                 const held = got[0] <= rows.first and rows.end <= got[0] + got[1];
                 const past = i.drag.axis != null and !held;
                 const lead = if (past) 8 else 16 + @min(moved, (rows.end - rows.first) / 2);
@@ -425,6 +429,7 @@ pub const Interact = struct {
 
     pub fn show(i: *Interact) bool {
         i.painter.show();
+        dmg.owe(i);
         return i.painter.drawn();
     }
 
@@ -1108,6 +1113,13 @@ test "a covered list asks one more frame when its rows move and sends its top ro
     mock.rows = null;
     i.setScenes(&scenes);
     try std.testing.expectEqual(null, mock.rows);
+    for ([_]u64{ std.math.maxInt(u64), 0 }, [_]u64{ 27, 40 }) |gap_ns, first| {
+        try std.testing.expect(!i.hopped);
+        i.gap_ns = gap_ns;
+        map.getPtr(hash(0, "list")).?.rows = .{ .first = first, .end = first + 13 };
+        i.setScenes(&scenes);
+    }
+    try std.testing.expect(i.hopped);
 }
 
 test {

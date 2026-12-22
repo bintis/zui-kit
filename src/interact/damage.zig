@@ -83,6 +83,17 @@ fn missing(i: *root.Interact, scene: u32, node: *const Node) void {
     if (absent) missing(i, scene, node);
 }
 
+fn asks(i: *root.Interact, sc: root.Scene) void {
+    const past = i.passing and i.drag.axis != null and onScene(i.press, sc.id);
+    if (past or i.hopped or sc.boxes.len == 0) return;
+    for (sc.list, sc.boxes) |*node, *box| if (box.shown and !box.hidden) missing(i, sc.id, node);
+}
+
+pub fn owe(i: *root.Interact) void {
+    if (!i.hopped or !i.painter.drawn()) return;
+    i.hopped, i.arrival = .{ false, true };
+}
+
 fn above(frames: []const layout.Frame, from: u32, frame: u32) bool {
     var at = from;
     while (at != none) : (at = frames[at].parent) if (at == frame) return true;
@@ -232,7 +243,6 @@ fn walk(i: *root.Interact, sc: root.Scene, lo: i32, hi: i32) void {
     const pressed = if (onScene(ref, sc.id)) i.findRef(ref) else null;
     const any_state = has_hover or pressed != null or has_focus;
     const flat = i.painter.look.material == .flat;
-    const past = i.passing and i.drag.axis != null and onScene(i.press, sc.id);
     while (true) {
         var next: ?i32 = null;
         var header: ?usize = null;
@@ -256,7 +266,6 @@ fn walk(i: *root.Interact, sc: root.Scene, lo: i32, hi: i32) void {
                 const now: controls.State = if (any_state) i.stateOf(sc.id, node.id) else .{};
                 if (!now.pressed and !now.ring) continue;
             }
-            if (!past) missing(i, sc.id, node);
             const fade: [4]f32 = if (node.style.paint) |p| fadeLengths(p, box.rect) else @splat(0);
             const widest = @reduce(.Max, @as(@Vector(4, f32), fade));
             const blur = if (node.style.paint) |p| p.blur * i.painter.blur_scale else 0;
@@ -470,6 +479,7 @@ pub fn paintAll(i: *root.Interact) bool {
     defer p.scene = p.canvas.scene(0);
     if (!p.begin(dirty[a..b])) return false;
     const pages = i.scenes[0..root.pagesOf(i.scenes)];
+    for (if (alone) i.scenes[pages.len..] else i.scenes) |sc| asks(i, sc);
     for (i.scenes[pages.len..]) |sc| for (tiers) |tier| walk(i, sc, tier[0], tier[1]);
     if (alone) {
         if (p.present(i.layout.motions.items)) i.layout.motions.clearRetainingCapacity();
@@ -495,6 +505,7 @@ pub fn paintAll(i: *root.Interact) bool {
     if (p.present(i.layout.motions.items)) {
         i.layout.motions.clearRetainingCapacity();
     } else i.arrival = true;
+    owe(i);
     turnStage(i);
     if (!i.waiting) i.touchRef(i.released);
     if (i.painter.drawn() and !i.waiting) i.assign(&i.released, 0, null);
@@ -629,6 +640,10 @@ test "a small picture shows until the large one arrives, and the change damages 
     const boxes = [_]layout.Box{ fixtures.box(20, 30, 60, 60, 0), fixtures.box(90, 30, 9, 9, 0) };
     const scenes = [_]root.Scene{.{ .id = 1, .list = &list, .boxes = &boxes }};
     i.scenes = &scenes;
+    i.hopped = true;
+    asks(&i, scenes[0]);
+    try std.testing.expectEqual(0, host.count);
+    i.hopped = false;
     for ([_][]const u8{ "", small, large }) |arrived| {
         if (arrived.len != 0) {
             if (pictures.getPtr(small)) |old| old.seen = @splat(0);
@@ -646,6 +661,7 @@ test "a small picture shows until the large one arrives, and the change damages 
         }
         target.damaged = 0;
         try std.testing.expect(painter.begin(&.{}));
+        asks(&i, scenes[0]);
         for (tiers) |tier| for (i.scenes) |sc| walk(&i, sc, tier[0], tier[1]);
         painter.scene.end();
         try std.testing.expect(!painter.scene.failed);
