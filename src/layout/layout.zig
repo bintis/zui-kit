@@ -248,13 +248,11 @@ pub fn aim(e: *Entry, ax: usize, now: f64, dense: ?f32) void {
     if (!held) e.base[ax] = if (e.pinned) e.scroll[ax] else to;
     const low = @min(e.scroll[ax], e.base[ax]);
     const high = @max(e.scroll[ax], e.base[ax]);
-    if (glide.active and !e.pinned and lo <= low and high <= hi and hi <= limit) return;
     const full = dense orelse 0;
     const most = if (full > 0) @max(view / 4, room_nodes / full) else inf;
     const wide = if (e.jumped) view / 8 else @min(@max(0, room - (high - low)) / 2 + 1, most);
     const pad: f32 = if (e.pinned or !e.paused or limit <= 0) 0 else wide;
-    const lean = pad / 2 * std.math.sign(to - at);
-    e.reach[ax] = .{ @max(0, low - pad + lean), @min(limit, high + pad + lean) };
+    e.reach[ax] = .{ @max(0, low - pad), @min(limit, high + pad) };
 }
 
 pub fn opens(table: tokens.MotionTable, share: ?[2]f32) types.Entrance {
