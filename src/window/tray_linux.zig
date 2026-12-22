@@ -4,6 +4,7 @@ const std = @import("std");
 const loop_zig = @import("loop");
 const dbus = @import("dbus");
 const environ = @import("environ");
+const units = @import("../units.zig");
 const tray_zig = @import("tray.zig");
 const sni = @import("tray_sni.zig");
 
@@ -172,7 +173,7 @@ const Host = struct {
     registered: bool = false,
     closed: bool = false,
     revision: u32 = 1,
-    joined_ns: u64 = 0,
+    joined: [3]u64 = @splat(0),
     token: ?[]u8 = null,
     registering: ?dbus.Pending = null,
     report: bool = false,
@@ -253,13 +254,18 @@ const Host = struct {
         const body = message.body;
         if (body.len != 3 or body[0] != .string or body[1] != .string or body[2] != .string) return;
         if (body[2].string.len == 0) return;
-        if (std.mem.startsWith(u8, body[0].string, ":")) host.joined_ns = host.tray.loop.now();
+        if (std.mem.startsWith(u8, body[0].string, ":")) host.joined = host.counts();
         if (!std.mem.eql(u8, body[0].string, sni.watcher)) return;
         if (host.registering != null) {
             host.again = true;
             return;
         }
         host.register(false);
+    }
+
+    fn counts(host: *Host) [3]u64 {
+        const cpu = units.clock(.THREAD_CPUTIME_ID);
+        return .{ host.tray.loop.now(), cpu, units.faults(.thread) };
     }
 
     fn register(host: *Host, report: bool) void {
@@ -366,9 +372,15 @@ const Host = struct {
             },
             .activate => |at| {
                 call.reply(result.reply);
-                const joined_us = (tray.loop.now() -| host.joined_ns) / std.time.ns_per_us;
-                const line = "the caller joined the bus {d} us before the call";
-                std.log.scoped(.tray).info(line, .{joined_us});
+                const from, const to = .{ host.joined, host.counts() };
+                const line = "the caller joined the bus {d} us before the call: " ++
+                    "cpu {d} us, pages in {d} since then, answered {d} us after the wake";
+                std.log.scoped(.tray).info(line, .{
+                    (to[0] -| from[0]) / std.time.ns_per_us,
+                    (to[1] -| from[1]) / std.time.ns_per_us,
+                    to[2] -| from[2],
+                    (units.clock(.MONOTONIC) -| to[0]) / std.time.ns_per_us,
+                });
                 const text = host.token;
                 host.token = null;
                 defer if (text) |owned| tray.gpa.free(owned);
