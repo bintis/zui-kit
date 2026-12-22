@@ -126,7 +126,7 @@ pub fn rehearse(inter: *interact_module.Interact) void {
     if (target.current == null) readySwapchain(painter.canvas);
     target.whole = true;
     _ = inter.paint();
-    inter.window.presented(painter.shown.drawn);
+    inter.win.presented(painter.shown.drawn);
     if (target.begin()) |_| {} else |err| log.warn("no image in advance: {t}", .{err});
     target.settle();
     _ = target.trim(0);
