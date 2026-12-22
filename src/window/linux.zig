@@ -302,6 +302,12 @@ pub const Window = struct {
     }
 
     pub fn presented(win: *Window, committed: bool) void {
+        if (committed and win.presentation != null) {
+            const at = &win.commits[win.commit_at];
+            at.sent_ns = units.clock(.MONOTONIC);
+            at.input_ns = win.input_ns;
+            win.commit_at = (win.commit_at + 1) % win.commits.len;
+        }
         if (win.frame_pending) {
             win.frame_pending = false;
             if (!committed) {
@@ -310,12 +316,6 @@ pub const Window = struct {
             }
         }
         if (win.wl_surface == null) return;
-        if (committed and win.presentation != null) {
-            const at = &win.commits[win.commit_at];
-            at.sent_ns = units.clock(.MONOTONIC);
-            at.input_ns = win.input_ns;
-            win.commit_at = (win.commit_at + 1) % win.commits.len;
-        }
         if (committed) win.flush();
         if (c.wl_display_prepare_read(win.display) == 0) {
             c.wl_display_cancel_read(win.display);
