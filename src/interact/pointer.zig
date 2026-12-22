@@ -227,10 +227,11 @@ fn stepped(w: *const @FieldType(types.Widget, "range"), v: f64) f64 {
     return std.math.clamp(w.min + @round((v - w.min) / w.step) * w.step, w.min, w.max);
 }
 
-fn slide(sc: root.Scene, n: u32, v: f64) void {
+fn slide(i: *Interact, sc: root.Scene, n: u32, v: f64) void {
     @constCast(&sc.list[n].widget.range).value = v;
     const handler = sc.handler orelse return;
-    _ = handler.set_live(handler.context, .{ .range = .{ .node = &sc.list[n], .value = v } });
+    const live: root.LiveUpdate = .{ .range = .{ .node = &sc.list[n], .value = v } };
+    if (handler.set_live(handler.context, live)) i.redraw();
 }
 
 fn rangeAt(i: *Interact, arena: Allocator, h: Hit) void {
@@ -240,7 +241,7 @@ fn rangeAt(i: *Interact, arena: Allocator, h: Hit) void {
     const ratio: f64 = std.math.clamp((i.point[0] - tr.x) / @max(tr.w, 1), 0, 1);
     const spot = w.min + ratio * (w.max - w.min);
     if (spot == w.value) return;
-    slide(sc, h.n, spot);
+    slide(i, sc, h.n, spot);
     i.repaint();
     const v = stepped(&w, spot);
     if (v == stepped(&w, w.value)) return;
@@ -549,7 +550,7 @@ pub fn release(i: *Interact, arena: Allocator, p: window.Pointer) void {
             return i.redraw();
         }
         const v = stepped(&sc.list[at.n].widget.range, spot);
-        slide(sc, at.n, v);
+        slide(i, sc, at.n, v);
         _ = handler.finish_live(handler.context);
         const text = std.fmt.bufPrint(&buf, "{d}", .{v}) catch return;
         return i.send(arena, at.s, at.n, .edit, .{ .text = text });
