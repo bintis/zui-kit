@@ -172,6 +172,7 @@ const Host = struct {
     registered: bool = false,
     closed: bool = false,
     revision: u32 = 1,
+    joined_ns: u64 = 0,
     token: ?[]u8 = null,
     registering: ?dbus.Pending = null,
     report: bool = false,
@@ -251,7 +252,9 @@ const Host = struct {
         if (host.tray.host != host) return;
         const body = message.body;
         if (body.len != 3 or body[0] != .string or body[1] != .string or body[2] != .string) return;
-        if (!std.mem.eql(u8, body[0].string, sni.watcher) or body[2].string.len == 0) return;
+        if (body[2].string.len == 0) return;
+        if (std.mem.startsWith(u8, body[0].string, ":")) host.joined_ns = host.tray.loop.now();
+        if (!std.mem.eql(u8, body[0].string, sni.watcher)) return;
         if (host.registering != null) {
             host.again = true;
             return;
@@ -363,6 +366,9 @@ const Host = struct {
             },
             .activate => |at| {
                 call.reply(result.reply);
+                const joined_us = (tray.loop.now() -| host.joined_ns) / std.time.ns_per_us;
+                const line = "the caller joined the bus {d} us before the call";
+                std.log.scoped(.tray).info(line, .{joined_us});
                 const text = host.token;
                 host.token = null;
                 defer if (text) |owned| tray.gpa.free(owned);
