@@ -653,8 +653,6 @@ pub const Driver = struct {
                     return d.host.close(d.host.context, .failed);
                 };
                 const canvas = d.painter.canvas;
-                if (d.show_ns != 0)
-                    log.info("window shown: size {any}, before {any}", .{ size, canvas.size });
                 resizePainter(d.painter, size);
                 if (d.hidden and canvas.target.stale) readySwapchain(canvas);
                 d.interact.event(d.event_arena.allocator(), event);
@@ -1664,11 +1662,13 @@ test "hideWindow, showWindow, and applyDisplay update visibility, pacing, and ba
     if (@hasField(window.Window, "hidden")) {
         d.drawn = true;
         d.reported = true;
+        d.stale = false;
         try std.testing.expect(d.hideWindow());
         try std.testing.expect(!d.hideWindow());
         try std.testing.expect(d.hidden and win.hidden and !d.drawn and !d.reported);
         d.showWindow();
-        try std.testing.expect(!d.hidden and !win.hidden and d.stale);
+        try std.testing.expect(!d.hidden and !win.hidden and !d.stale);
+        try std.testing.expect(d.tipped and win.frame_wanted);
     }
 }
 
