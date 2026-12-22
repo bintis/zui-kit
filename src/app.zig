@@ -1272,6 +1272,7 @@ test "a press draws at once in the frame gap, frames wait, a press closes an ove
     try std.testing.expect(!d.stale and win.draw_now);
     const inside_gap_ns = d.pacer.at_ns;
     try std.testing.expect(touch.input_ns > inside_gap_ns);
+    try std.testing.expectEqual(touch.input_ns + interact_module.look_hold_ns, touch.hold_ns);
     touch.arrival = false;
     touch.stale = false;
     win.frame_wanted = false;

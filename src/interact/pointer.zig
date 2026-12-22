@@ -1583,8 +1583,6 @@ test "a press that sends an intent stays pressed and asks a frame before any ans
     try std.testing.expect(i.stateOf(1, "go").pressed);
     i.event(arena, .{ .press = .{ .x = 50, .y = 10, .button = 1 } });
     try std.testing.expect(!i.waiting);
-    i.event(arena, .{ .release = .{ .x = 50, .y = 10, .button = 1 } });
-    try std.testing.expect(i.waiting and i.hold_ns == i.input_ns + root.look_hold_ns);
 }
 
 test "a grid scroll that moves the rows under a hovered tile leaves no tile hovered" {
