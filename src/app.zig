@@ -14,6 +14,7 @@ const paint = @import("paint/paint.zig");
 const text_module = @import("text/text.zig");
 const fonts = @import("text/fonts.zig");
 const layout_module = @import("layout/layout.zig");
+const controls = @import("layout/controls.zig");
 const interact_module = @import("interact/interact.zig");
 const overlays = @import("overlays.zig");
 
@@ -289,6 +290,13 @@ pub const Driver = struct {
         };
         d.detached = false;
         d.requestFrame();
+    }
+
+    pub fn shapeAhead(d: *Driver, list: []const types.Node) void {
+        for (list) |*n| if (n.widget == .text and n.label.len != 0) {
+            if (d.text.shaped >= text_module.Text.shaped_most) return;
+            _ = d.text.measure(n.label, std.math.inf(f32), &controls.textStyle(n));
+        };
     }
 
     pub fn closeOverlay(d: *Driver) void {
