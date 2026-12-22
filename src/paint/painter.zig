@@ -826,15 +826,20 @@ pub const Painter = struct {
         return true;
     }
 
-    pub fn fitScene(p: *Painter) Allocator.Error!void {
+    pub fn fitScene(p: *Painter, quiet: bool) Allocator.Error!void {
         const s = p.scene;
+        const least: usize = if (quiet) keep_bytes / 4 else keep_bytes;
         inline for (@typeInfo(@TypeOf(s.now)).@"struct".field_names) |name| {
             const now = &@field(s.now, name);
             const before = &@field(s.before, name);
-            const room = @max(2 * now.items.len, keep_bytes / @sizeOf(@TypeOf(now.items[0])));
+            const room = @max(2 * now.items.len, least / @sizeOf(@TypeOf(now.items[0])));
             try fitList(s.gpa, before, room, false);
             try fitList(s.gpa, now, room, true);
         }
+        const spare = least / @sizeOf(@TypeOf(s.going.items[0]));
+        const eased_room = @max(2 * s.now.eased.items.len, spare);
+        try fitList(s.gpa, &s.passing, eased_room, false);
+        try fitList(s.gpa, &s.going, eased_room, true);
     }
 
     pub fn maskCreate(p: *Painter, width: u32, height: u32, colored: bool) ?u32 {
@@ -1058,7 +1063,7 @@ test "a rest after one build of a small page frees the blocks of a larger page" 
                 }
                 s.end();
             }
-            try painter.fitScene();
+            try painter.fitScene(false);
         }
         const made = counted.allocations + counted.resize_index - before;
         const frees = counted.deallocations - freed;
@@ -1075,6 +1080,16 @@ test "a rest after one build of a small page frees the blocks of a larger page" 
             try std.testing.expectEqualDeep(want.items, got.items);
         }
     }
+    for (0..2) |_| {
+        scene.begin();
+        scene.item(0, .{ .box = .{ .rect = .{ .w = 1, .h = 1 }, .fill = .{ .color = @splat(1) } } });
+        scene.end();
+        try painter.fitScene(false);
+    }
+    const held = counted.allocated_bytes - counted.freed_bytes;
+    try painter.fitScene(true);
+    try std.testing.expect(counted.allocated_bytes - counted.freed_bytes < held);
+    try std.testing.expectEqual(1, scene.now.items.items.len);
 }
 
 test "painter glass respects reduce_transparency, progressiveBlur, themeWave, and layeredSymbol" {
