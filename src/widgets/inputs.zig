@@ -10,13 +10,6 @@ const Allocator = std.mem.Allocator;
 const Rect = units.Rect;
 const Color = units.Color;
 
-fn snapClamp(val: f64, lo: f64, hi: f64, step: f64) f64 {
-    const clamped = std.math.clamp(val, lo, hi);
-    if (!(step > 0)) return clamped;
-    const steps = @round((clamped - lo) / step);
-    return std.math.clamp(lo + steps * step, lo, hi);
-}
-
 pub const ScrubArea = struct {
     value: f64 = 0,
     min: f64 = 0,
@@ -51,7 +44,7 @@ pub const ScrubArea = struct {
             const steps = @trunc(delta / eff);
             if (steps != 0) {
                 s.accum -= (steps * eff) / unit_step;
-                s.value = snapClamp(s.value + steps * eff, s.min, s.max, eff);
+                s.value = units.snapClamp(s.value + steps * eff, s.min, s.max, eff);
             }
         } else {
             s.accum = 0;
@@ -99,7 +92,7 @@ pub const Stepper = struct {
     pub fn stepBy(st: *Stepper, dir: i32, page: bool) f64 {
         const mult: f64 = if (page) st.page_mult else 1.0;
         const delta = @as(f64, @floatFromInt(dir)) * st.step * mult;
-        st.value = snapClamp(st.value + delta, st.min, st.max, st.step);
+        st.value = units.snapClamp(st.value + delta, st.min, st.max, st.step);
         return st.value;
     }
 
@@ -203,7 +196,7 @@ pub const RangeSlider = struct {
         if (rs.active == .none or track.w <= 0) return;
         const t = std.math.clamp(@as(f64, (x - track.x) / track.w), 0.0, 1.0);
         const raw = rs.min + t * (rs.max - rs.min);
-        const snapped = snapClamp(raw, rs.min, rs.max, rs.step);
+        const snapped = units.snapClamp(raw, rs.min, rs.max, rs.step);
         switch (rs.active) {
             .low => rs.low = @min(snapped, rs.high),
             .high => rs.high = @max(snapped, rs.low),
