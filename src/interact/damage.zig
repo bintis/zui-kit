@@ -61,13 +61,20 @@ pub fn again(i: *root.Interact) void {
 }
 
 pub fn arrive(i: *root.Interact, urls: []const []const u8) void {
-    for (urls) |wanted| i.forget(wanted);
+    var complete = false;
+    for (urls) |wanted| {
+        complete = complete or i.asked.contains(wanted);
+        i.forget(wanted);
+    }
     for (i.scenes) |sc| for (sc.list) |*node| {
         var shown = urlsOf(node);
-        while (shown.next()) |url| for (urls) |wanted| {
-            i.arrival = i.arrival or std.mem.eql(u8, url, wanted);
-        };
+        while (shown.next()) |url| {
+            complete = complete and (i.asked.get(url) orelse true);
+            for (urls) |wanted| i.arrival = i.arrival or std.mem.eql(u8, url, wanted);
+        }
     };
+    if (!i.arrival or !complete) return;
+    if (i.used and i.gap_ns == std.math.maxInt(u64)) i.win.draw_now = true;
 }
 
 fn missing(i: *root.Interact, scene: u32, node: *const Node) void {
@@ -707,6 +714,19 @@ test "an arrived picture asks for a new paint only when a node shows its url" {
     try std.testing.expect(!i.arrival);
     arrive(&i, &.{"/images/a.256"});
     try std.testing.expect(i.arrival);
+    var events: @import("loop").Loop = try .init(i.gpa, .{});
+    defer events.deinit();
+    var win = try fixtures.idleWindow(&events);
+    defer i.asked.deinit(i.gpa);
+    const urls = [_][]const u8{ "/images/a.256", "/images/b.256" };
+    for ([_]u64{ 0, std.math.maxInt(u64) }) |gap_ns| {
+        i.win, i.used, i.gap_ns = .{ &win, true, gap_ns };
+        for (urls) |url| try i.asked.put(i.gpa, try i.gpa.dupe(u8, url), false);
+        for (urls, [_]bool{ false, gap_ns != 0 }) |url, now| {
+            arrive(&i, &.{url});
+            try std.testing.expectEqual(now, win.draw_now);
+        }
+    }
 }
 
 test "a retry asks for a new paint for the urls which were asked while their file was absent" {
