@@ -138,6 +138,7 @@ pub const Window = struct {
     focus_settled: bool = false,
     x: f32 = 0,
     y: f32 = 0,
+    moved_ms: u32 = 0,
     mods: w.Modifiers = .{},
     axis: Axis = .{},
     token: ?*c.struct_xdg_activation_token_v1 = null,
@@ -1016,8 +1017,9 @@ fn pointerLeave(data: ?*anyopaque, _: ?*anyopaque, _: u32, _: ?*anyopaque) callc
     if (win.popup.hover_dismiss) win.popup.hover_dismiss = false else win.emit(.leave);
 }
 
-fn pointerMotion(data: ?*anyopaque, _: ?*anyopaque, _: u32, x: i32, y: i32) callconv(.c) void {
+fn pointerMotion(data: ?*anyopaque, _: ?*anyopaque, ms: u32, x: i32, y: i32) callconv(.c) void {
     const win = self(data);
+    win.moved_ms = ms;
     if (win.popup.hover_dismiss) return;
     win.x = fixed(x);
     win.y = fixed(y);
@@ -1053,8 +1055,9 @@ fn axisIndex(axis: u32) usize {
     return if (axis == 0) 1 else 0;
 }
 
-fn pointerAxis(data: ?*anyopaque, _: ?*anyopaque, _: u32, axis: u32, value: i32) callconv(.c) void {
+fn pointerAxis(data: ?*anyopaque, _: ?*anyopaque, t: u32, axis: u32, value: i32) callconv(.c) void {
     const win = self(data);
+    win.moved_ms = t;
     if (axis > 1 or value == 0) return;
     win.axis.delta[axisIndex(axis)] += fixed(value);
     win.axis.pending = true;
