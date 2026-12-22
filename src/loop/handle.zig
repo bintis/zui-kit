@@ -26,6 +26,10 @@ fn fnParam(comptime F: type, comptime idx: usize) type {
         info.params[idx].type.?;
 }
 
+fn same(comptime T: type, handle: anytype) T {
+    return .{ .index = handle.index, .generation = handle.generation };
+}
+
 pub const EventLoop = struct {
     ptr: *anyopaque,
     vtable: *const VTable,
@@ -59,10 +63,7 @@ pub const EventLoop = struct {
 
             fn toExtInterest(interest: Interest) ExtInterest {
                 return switch (interest) {
-                    .none => .none,
-                    .read => .read,
-                    .write => .write,
-                    .read_write => .read_write,
+                    inline else => |tag| @field(ExtInterest, @tagName(tag)),
                 };
             }
 
@@ -90,19 +91,17 @@ pub const EventLoop = struct {
                     error.InvalidDescriptor => return error.InvalidDescriptor,
                     error.OutOfMemory => return error.OutOfMemory,
                 };
-                slot.source = .{ .index = src.index, .generation = src.generation };
+                slot.source = same(Source, src);
             }
 
             fn setInterestImpl(raw: *anyopaque, source: Source, interest: Interest) void {
                 const self: *L = @ptrCast(@alignCast(raw));
-                const ext: ExtSource = .{ .index = source.index, .generation = source.generation };
-                self.setInterest(ext, toExtInterest(interest));
+                self.setInterest(same(ExtSource, source), toExtInterest(interest));
             }
 
             fn unwatchImpl(raw: *anyopaque, source: Source) void {
                 const self: *L = @ptrCast(@alignCast(raw));
-                const ext: ExtSource = .{ .index = source.index, .generation = source.generation };
-                self.unwatch(ext);
+                self.unwatch(same(ExtSource, source));
             }
 
             fn addTimerImpl(raw: *anyopaque, cb: Callback) AddTimerError!Timer {
@@ -112,31 +111,27 @@ pub const EventLoop = struct {
                     error.TimersFull => return error.TimersFull,
                     error.OutOfMemory => return error.OutOfMemory,
                 };
-                return .{ .index = t.index, .generation = t.generation };
+                return same(Timer, t);
             }
 
             fn armImpl(raw: *anyopaque, timer: Timer, delay_ms: u64) void {
                 const self: *L = @ptrCast(@alignCast(raw));
-                const ext: ExtTimer = .{ .index = timer.index, .generation = timer.generation };
-                self.arm(ext, delay_ms);
+                self.arm(same(ExtTimer, timer), delay_ms);
             }
 
             fn armAtImpl(raw: *anyopaque, timer: Timer, due_ns: u64) void {
                 const self: *L = @ptrCast(@alignCast(raw));
-                const ext: ExtTimer = .{ .index = timer.index, .generation = timer.generation };
-                self.armAt(ext, due_ns);
+                self.armAt(same(ExtTimer, timer), due_ns);
             }
 
             fn disarmImpl(raw: *anyopaque, timer: Timer) void {
                 const self: *L = @ptrCast(@alignCast(raw));
-                const ext: ExtTimer = .{ .index = timer.index, .generation = timer.generation };
-                self.disarm(ext);
+                self.disarm(same(ExtTimer, timer));
             }
 
             fn removeTimerImpl(raw: *anyopaque, timer: Timer) void {
                 const self: *L = @ptrCast(@alignCast(raw));
-                const ext: ExtTimer = .{ .index = timer.index, .generation = timer.generation };
-                self.removeTimer(ext);
+                self.removeTimer(same(ExtTimer, timer));
             }
 
             fn nowImpl(raw: *anyopaque) u64 {
