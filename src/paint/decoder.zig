@@ -22,7 +22,13 @@ pub const Ask = struct {
     full_res: bool = false,
     paint: u32 = 0,
     asked_ns: u64 = 0,
+    hash: u64 = 0,
+    left: bool = false,
 };
+
+pub fn hashOf(url: []const u8) u64 {
+    return std.hash.Wyhash.hash(0, url);
+}
 
 const near = 4;
 const wait_ns = 250 * std.time.ns_per_ms;
@@ -66,6 +72,7 @@ pub const Queue = struct {
             .path = own_url[skip..],
             .full_res = full_res,
             .paint = q.paint,
+            .hash = hashOf(url),
         });
         to.retain();
         if (q.data) |waker| if (q.hasRoom(null)) waker.wake();
@@ -74,6 +81,20 @@ pub const Queue = struct {
             if (kept.to.same(to)) return q.items.orderedRemove(at);
         }
         unreachable;
+    }
+
+    pub fn follow(q: *Queue, to: loop.WakerRef, was: []const u64, now: []const u64) void {
+        while (!q.lock.tryLock()) std.atomic.spinLoopHint();
+        defer q.lock.unlock();
+        var back = false;
+        for (q.items.items) |*ask| {
+            if (!ask.to.same(to)) continue;
+            const shown = std.mem.findScalar(u64, now, ask.hash) != null;
+            if (!shown and std.mem.findScalar(u64, was, ask.hash) == null) continue;
+            back = back or (shown and ask.left);
+            ask.left = !shown;
+        }
+        if (back) if (q.data) |waker| waker.wake();
     }
 
     pub fn isFull(q: *const Queue, count: usize, bytes: usize) bool {
@@ -140,18 +161,34 @@ pub const Queue = struct {
         for (0..near) |skip| {
             if (skip != 0 and q.events.?.pending(q)) return null;
             while (!q.lock.tryLock()) std.atomic.spinLoopHint();
-            var at = q.items.items.len;
-            const last = if (at == 0) 0 else q.items.items[at - 1].paint;
-            while (at > 0 and q.items.items[at - 1].paint == last) at -= 1;
-            at += skip;
-            const none = at >= q.items.items.len or q.isFull(0, q.waiting(null));
-            const newest = if (none) null else q.items.orderedRemove(at);
+            const at = if (q.isFull(0, q.waiting(null))) null else q.nextAt(skip);
+            const newest = if (at) |index| q.items.orderedRemove(index) else null;
             q.lock.unlock();
             var ask = newest orelse return null;
             if (q.isReady(&ask) or !q.wakeLater()) return ask;
             while (!q.lock.tryLock()) std.atomic.spinLoopHint();
             defer q.lock.unlock();
-            q.items.insert(q.gpa, @min(at, q.items.items.len), ask) catch return ask;
+            q.items.insert(q.gpa, @min(at.?, q.items.items.len), ask) catch return ask;
+        }
+        return null;
+    }
+
+    fn nextAt(q: *const Queue, skip: usize) ?usize {
+        const items = q.items.items;
+        var first: ?usize = null;
+        var at = items.len;
+        while (at > 0) {
+            at -= 1;
+            if (items[at].left) continue;
+            if (first) |found| if (items[at].paint != items[found].paint) break;
+            first = at;
+        }
+        const start = first orelse return null;
+        var passed: usize = 0;
+        for (items[start..], start..) |ask, index| {
+            if (ask.left) continue;
+            if (passed == skip) return index;
+            passed += 1;
         }
         return null;
     }
@@ -221,6 +258,33 @@ test "the queue gives the asks in screen order and keeps one ask for a url" {
         try std.testing.expectEqualStrings(url, ask.url);
     }
     try std.testing.expect(q.take(&q.items, null) == null);
+}
+
+test "a cover that left the view waits until its card is shown again" {
+    const gpa = std.testing.allocator;
+    const me_raw = try loop.Waker.create(gpa);
+    defer me_raw.release();
+    const me = loop.WakerRef.from(me_raw);
+    var q: Queue = .{ .gpa = gpa };
+    defer {
+        while (q.take(&q.items, null)) |ask| q.free(ask);
+        q.items.deinit(gpa);
+    }
+    for ([_][]const u8{ "/a", "/b", "/unseen" }) |url| {
+        try std.testing.expect(try q.push(me, url, 0) == null);
+        q.paint += 1;
+    }
+    const a, const b = .{ hashOf("/a"), hashOf("/b") };
+    try std.testing.expectEqual(2, q.nextAt(0));
+    q.follow(me, &.{ a, b }, &.{b});
+    try std.testing.expectEqual(2, q.nextAt(0));
+    q.free(q.items.pop().?);
+    try std.testing.expectEqual(1, q.nextAt(0));
+    try std.testing.expectEqual(null, q.nextAt(1));
+    q.follow(me, &.{b}, &.{a});
+    try std.testing.expectEqual(0, q.nextAt(0));
+    q.follow(me, &.{a}, &.{});
+    try std.testing.expectEqual(null, q.nextAt(0));
 }
 
 test "a click is answered in the same render turn while the cover decode waits on the data loop" {
