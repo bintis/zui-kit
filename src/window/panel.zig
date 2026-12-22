@@ -148,6 +148,7 @@ fn getLayer(win: *L.Window, base: Surface, index: ?usize, role: Role, data: ?*an
 }
 
 pub fn place(boxes: []const [4]i32, at: [2]i32, width: u32) Place {
+    if (at[0] == 0 and at[1] == 0) return .{};
     const w: i32 = @intCast(width);
     for (boxes, 0..) |b, index| {
         if (at[0] < b[0] or at[1] < b[1] or at[0] >= b[0] + b[2] or at[1] >= b[1] + b[3]) continue;
@@ -251,6 +252,8 @@ test "the popup opens under the click, fully on the output of the click" {
     try expect(Place{ .output = 0, .left = 1458 }, place(&boxes, .{ 1638, 739 }, 360));
     try expect(Place{ .output = 1, .left = 1232 }, place(&boxes, .{ 3439, 737 }, 360));
     try expect(Place{ .output = 1, .left = 8 }, place(&boxes, .{ 1930, 10 }, 360));
+    try expect(Place{ .output = 0, .left = 8 }, place(&boxes, .{ 0, 10 }, 360));
+    try expect(Place{}, place(&boxes, .{ 0, 0 }, 360));
     try expect(Place{}, place(&boxes, .{ 5000, 10 }, 360));
     try expect(Place{}, place(&.{}, .{ 1638, 739 }, 360));
 }

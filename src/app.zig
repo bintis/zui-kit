@@ -119,6 +119,22 @@ pub fn readySwapchain(canvas: *zui.Canvas) void {
     _ = target.trim(0);
 }
 
+pub fn rehearse(painter: *paint.Painter) void {
+    const canvas = painter.canvas;
+    const target = canvas.target;
+    readySwapchain(canvas);
+    const surface = target.surface;
+    target.surface = null;
+    _ = painter.present(&.{});
+    target.surface = surface;
+    if (target.canvas.handle != null) canvas.draw(painter.cleared, &painter.shown) catch |err|
+        log.warn("no frame in advance: {t}", .{err});
+    target.settle();
+    _ = target.trim(0);
+    painter.scene.begin();
+    painter.scene.end();
+}
+
 pub fn resizePainter(painter: *paint.Painter, size: window.Size) void {
     painter.resize(size);
     const target = painter.canvas.target;
