@@ -173,6 +173,8 @@ pub const Driver = struct {
     keyboard: units.Rect = .{},
     due_ns: u64 = never,
     fed_ns: u64 = never,
+    tap_ns: u64 = never,
+    cost_ns: u64 = 0,
     moves: interact_module.Moves = .{},
     faults: u64 = 0,
     refitting: bool = false,
@@ -276,7 +278,10 @@ pub const Driver = struct {
         if (d.ready and !d.detached) {
             d.stale = true;
             if (d.hidden) return;
-            if (d.interact.waiting) d.window.draw_now = true;
+            const i = d.interact;
+            const end_ns = i.input_ns +| d.layout.lead_ns;
+            const tapped = d.tap_ns == i.input_ns and units.clock(.MONOTONIC) < end_ns;
+            if (i.waiting or (tapped and i.scenes.len != 0)) d.window.draw_now = true;
             d.window.requestFrame(0);
             d.armRelease();
         }
@@ -762,6 +767,8 @@ pub const Driver = struct {
             d.moves.start(if (@hasField(window.Window, "moved_ms")) d.window.moved_ms else null);
         }
         d.interact.event(arena, scaled);
+        const taps = event == .press or event == .release or event == .key;
+        if (taps) d.tap_ns = d.interact.input_ns;
         if (@hasField(window.Window, "frame_wanted")) {
             if (moved and !d.window.frame_wanted) d.moves = moves;
         }
@@ -806,16 +813,21 @@ pub const Driver = struct {
     pub fn frame(d: *Driver, ns: u64) void {
         if (d.hidden or d.detached or !d.ready) return d.window.presented(false);
         const style = d.host.style(d.host.context) orelse return d.window.presented(false);
-        if (d.interact.heldUntil()) |due_ns| {
+        if (d.interact.heldUntil()) |held_ns| {
+            const gated = @hasField(window.Window, "frames");
+            const at_ns: ?u64 = if (gated) d.window.frames.vsync_ns else null;
+            const last_ns = (at_ns orelse 0) +| d.layout.lead_ns -| 2 * d.cost_ns;
+            if (last_ns > units.clock(.MONOTONIC)) d.interact.hold_ns = @min(held_ns, last_ns);
             d.window.presented(false);
             d.window.draw_now = true;
-            d.due_ns = @min(d.due_ns, due_ns);
+            d.due_ns = @min(d.due_ns, d.interact.hold_ns);
             return d.events.armAt(d.change_timer, d.due_ns);
         }
         if (d.foldNs() orelse d.pacer.due(ns, d.interact.input_ns)) |wait_ns| {
             d.window.presented(false);
             return d.window.requestFrame(loop.ceilMs(wait_ns));
         }
+        d.due_ns = never;
         _ = units.meter.enter(.compose);
         defer _ = units.meter.enter(.event);
         const begun = units.meter.at_ns;
@@ -907,6 +919,7 @@ pub const Driver = struct {
         if (@hasField(window.Window, "input_ns")) d.window.input_ns = d.interact.input_ns;
         d.window.presented(d.painter.shown.drawn);
         if (d.painter.shown.drawn) {
+            d.cost_ns = units.clock(.MONOTONIC) -| ns;
             d.fed_ns = d.interact.input_ns;
             d.moves.drew(ns);
         }
@@ -1055,10 +1068,6 @@ pub const Driver = struct {
             .file_picker => |c| d.choose(scene, node, c.mode, c.save),
             else => {},
         };
-        const dialed = got.event == .edit and got.pending and node.widget == .range;
-        if (dialed and d.interact.hold_ns != 0) {
-            d.interact.waiting, d.interact.hold_ns = .{ true, d.interact.input_ns };
-        }
         if (d.host.outcome) |f| f(d.host.context, scene, node, got);
     }
 
@@ -1395,7 +1404,7 @@ test "a press draws at once in the frame gap, frames wait, a press closes an ove
     d.onEvent(.{ .release = .{ .x = 4, .y = 4, .button = 1 } });
     try std.testing.expect(!d.stale and win.draw_now);
     const inside_gap_ns = d.pacer.at_ns;
-    try std.testing.expect(touch.input_ns > inside_gap_ns);
+    try std.testing.expect(touch.input_ns > inside_gap_ns and d.tap_ns == touch.input_ns);
     try std.testing.expectEqual(touch.input_ns + interact_module.look_hold_ns, touch.hold_ns);
     touch.arrival = false;
     touch.stale = false;
@@ -1441,25 +1450,29 @@ test "a press draws at once in the frame gap, frames wait, a press closes an ove
     d.frame(touch.hold_ns);
     try std.testing.expect(win.draw_now and d.due_ns == touch.hold_ns);
     try std.testing.expectEqual(held_ns, d.pacer.at_ns);
+    lay.lead_ns = 30 * std.time.ns_per_min;
+    if (@hasField(window.Window, "frames")) {
+        const last_ns = units.clock(.MONOTONIC) + lay.lead_ns;
+        win.frames.vsync_ns = last_ns + 2 * d.cost_ns - lay.lead_ns;
+        d.frame(touch.hold_ns);
+        try std.testing.expect(touch.hold_ns == last_ns and d.due_ns == last_ns);
+    }
     touch.waiting = false;
     d.frame(touch.hold_ns);
-    try std.testing.expect(d.pacer.at_ns > held_ns);
+    try std.testing.expect(d.pacer.at_ns > held_ns and d.due_ns == never);
     win.frame_wanted = false;
     painter.shown.step_ns = 9 * std.time.ns_per_ms;
     d.settle(true, idle_ns, units.clock(.MONOTONIC));
     try std.testing.expect(win.frame_wanted);
-    for ([_]bool{ false, true }) |waiting| {
+    lay.lead_ns = std.time.ns_per_hour;
+    touch.scenes = &.{.{ .id = 1, .list = &.{}, .boxes = &.{} }};
+    for ([_]bool{ false, true, false }, [_]u64{ never, never, touch.input_ns }) |waiting, tap_ns| {
         win.draw_now = false;
-        touch.waiting = waiting;
+        touch.waiting, d.tap_ns = .{ waiting, tap_ns };
         d.requestFrame();
-        try std.testing.expectEqual(waiting, win.draw_now);
+        try std.testing.expectEqual(waiting or tap_ns != never, win.draw_now);
     }
-    const dial = fixtures.node("dial", fixtures.slider(), &fixtures.plain);
-    for ([_]u64{ 0, 9 }) |hold_ns| {
-        touch.waiting, touch.hold_ns = .{ false, hold_ns };
-        Driver.onOutcome(&d, 1, &dial, .{ .event = .edit, .pending = true });
-        try std.testing.expect(touch.waiting == (hold_ns != 0) and touch.heldUntil() == null);
-    }
+    touch.scenes = &.{};
     const drawn_ns = d.pacer.at_ns;
     d.stale = false;
     touch.arrival = false;

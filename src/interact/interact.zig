@@ -367,7 +367,7 @@ pub const Interact = struct {
                 const calm = !i.stale;
                 lost = ptr.scroll(i, s);
                 const slid = !i.layout.stale and i.layout.motions.items.len == 0;
-                if (calm and slid and i.stale) i.stale, i.unhovered = .{ false, true };
+                if (calm and slid and i.stale) i.stale, i.unhovered, i.gap_ns = .{ false, true, 0 };
             },
             .files => |paths| ptr.files(i, arena, paths),
             .key => |k| kbd.key(i, arena, k),
