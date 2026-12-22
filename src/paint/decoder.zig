@@ -23,8 +23,6 @@ pub const Ask = struct {
     paint: u32 = 0,
 };
 
-const ready_bytes = 2 << 20;
-
 pub const Queue = struct {
     gpa: std.mem.Allocator,
     limit: usize = 256,
@@ -62,22 +60,12 @@ pub const Queue = struct {
             .paint = q.paint,
         });
         to.retain();
-        if (q.data) |waker| if (q.hasRoom(null)) waker.wake();
+        if (q.data) |waker| if (q.done.items.len < q.ready) waker.wake();
         if (q.items.items.len <= q.limit) return null;
         for (q.items.items, 0..) |kept, at| {
             if (kept.to.same(to)) return q.items.orderedRemove(at);
         }
         unreachable;
-    }
-
-    pub fn isFull(q: *const Queue, count: usize, bytes: usize) bool {
-        return count >= q.ready or bytes >= ready_bytes;
-    }
-
-    fn hasRoom(q: *const Queue, next: ?pictures.Image) bool {
-        var bytes: usize = if (next) |image| image.data.len else 0;
-        for (q.done.items) |ask| bytes += if (ask.image) |image| image.data.len else 0;
-        return !q.isFull(q.done.items.len, bytes);
     }
 
     pub fn take(q: *Queue, list: *std.ArrayList(Ask), to: ?loop.WakerRef) ?Ask {
@@ -119,7 +107,7 @@ pub const Queue = struct {
             pictures.fromFile(q.gpa, got.path);
         while (!q.lock.tryLock()) std.atomic.spinLoopHint();
         defer q.lock.unlock();
-        if (q.items.items.len != 0 and q.hasRoom(got.image)) q.data.?.wake();
+        if (q.items.items.len != 0 and q.done.items.len < q.ready) q.data.?.wake();
         if (got.to.alone()) return q.free(got);
         q.done.append(q.gpa, got) catch return q.free(got);
         got.to.wake();
@@ -268,31 +256,6 @@ test "decoded pictures that wait for the render turn stop at the ready limit" {
     for (0..8) |_| try data.turn(0);
     try std.testing.expectEqual(q.ready + 1, q.done.items.len);
     try std.testing.expectEqual(@as(usize, 6) - q.ready - 2, q.items.items.len);
-}
-
-test "two decoded pictures of 512 px leave no room for a third" {
-    const gpa = std.testing.allocator;
-    const me_raw = try loop.Waker.create(gpa);
-    defer me_raw.release();
-    const me = loop.WakerRef.from(me_raw);
-    const pixels = try gpa.alloc(u8, 512 * 512 * 4);
-    defer gpa.free(pixels);
-    var q: Queue = .{ .gpa = gpa };
-    defer {
-        while (q.take(&q.done, null)) |ask| q.free(ask);
-        q.done.deinit(gpa);
-    }
-    var image: pictures.Image = .{ .width = 512, .height = 512, .data = pixels };
-    image.borrowed = true;
-    try std.testing.expect(q.hasRoom(image));
-    for (0..2) |_| {
-        try std.testing.expect(q.hasRoom(null));
-        const url = try gpa.dupe(u8, "/a");
-        errdefer gpa.free(url);
-        try q.done.append(gpa, .{ .to = me, .url = url, .path = url, .image = image });
-        me.retain();
-    }
-    try std.testing.expect(!q.hasRoom(null));
 }
 
 test {
