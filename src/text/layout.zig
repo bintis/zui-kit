@@ -31,6 +31,7 @@ pub const Text = struct {
     painter: *paint.Painter,
     turn: u16 = 1,
     shaped: u16 = 0,
+    foreseen: ?u16 = null,
     ahead: bool = false,
     revision: u32 = 0,
     pub const shaped_most = 96;
@@ -103,6 +104,10 @@ pub const Text = struct {
             const before = map.count();
             var it = map.iterator();
             while (it.next()) |entry| if (t.turn -% entry.value_ptr.*.seen > age) {
+                if (entry.value_ptr.*.seen == t.foreseen) {
+                    if (entry.value_ptr.*.source) |s| t.see(s);
+                    continue;
+                }
                 entry.value_ptr.*.destroy(t.gpa);
                 map.removeByPtr(entry.key_ptr);
             };
@@ -113,6 +118,7 @@ pub const Text = struct {
     pub fn trim(t: *Text, hidden: bool) void {
         const loaded = t.fonts.makeWanted();
         t.revision +%= @intFromBool(loaded);
+        t.foreseen = null;
         for ([_]*Held{ &t.layouts, &t.shapes }) |map| {
             var held = map.valueIterator();
             while (held.next()) |l| {
@@ -170,9 +176,12 @@ pub const Text = struct {
     }
 
     pub fn touch(t: *Text, base: u64) void {
-        const held = t.layouts.get(looseKey(base)) orelse return;
-        held.seen = t.turn;
-        if (held.source) |s| s.seen = t.turn;
+        t.see(t.layouts.get(looseKey(base)) orelse return);
+    }
+
+    fn see(t: *const Text, held: *Layout) void {
+        if (@as(i16, @bitCast(t.turn -% held.seen)) > 0) held.seen = t.turn;
+        if (held.source) |s| t.see(s);
     }
 
     fn layout(t: *Text, bytes: []const u8, limit: f32, block: f32, style: *const Style) ?*Layout {
@@ -196,8 +205,7 @@ pub const Text = struct {
         if (near) |held| if (start) {
             const along = if (flat or style.wrap) held.width else held.height;
             if (along <= limit + 0.0625 and (roomy or held.height <= block)) {
-                held.seen = t.turn;
-                if (held.source) |s| s.seen = t.turn;
+                t.see(held);
                 return held;
             }
         };
@@ -205,8 +213,7 @@ pub const Text = struct {
         const key = (free ^ @as(u32, @bitCast(block))) *% 0xC2B2AE3D27D4EB4F;
         for ([_]u64{ free, key }) |at| if (t.layouts.get(at)) |held| {
             if (at != key and !roomy and held.height > block) continue;
-            held.seen = t.turn;
-            if (held.source) |s| s.seen = t.turn;
+            t.see(held);
             return held;
         };
         const was = units.meter.enter(.shape);
@@ -223,13 +230,14 @@ pub const Text = struct {
             const paragraph = shaped orelse return null;
             const kept = lines.keep(t.gpa, &paragraph) catch return null;
             kept.early = t.fonts.wanted_n != 0;
+            kept.seen = t.turn;
             t.shapes.put(t.gpa, base, kept) catch {
                 kept.destroy(t.gpa);
                 return null;
             };
             break :fresh kept;
         };
-        source.seen = t.turn;
+        t.see(source);
         const kept_runs = &source.paragraph.?;
         const building = lines.build(t.gpa, arena, kept_runs, bytes, style, limit, block);
         const built = building catch return null;
@@ -339,7 +347,7 @@ test "a rest trim of a shown window gives the mapped font pages back" {
     try std.testing.expectEqual(@as(u8, 0), data[0]);
 }
 
-test "a rest trim keeps the layouts of the last frame at each rest and drops the others" {
+test "a rest trim keeps the layouts of the last frame and drops the foreseen and older ones" {
     const gpa = std.testing.allocator;
     const t = try Text.open(gpa, undefined);
     defer t.close();
@@ -355,6 +363,16 @@ test "a rest trim keeps the layouts of the last frame at each rest and drops the
     try std.testing.expectEqual(@as(u32, 1), t.layouts.count());
     t.turn +%= 1;
     t.trimLayouts(1);
+    try std.testing.expectEqual(@as(u32, 1), t.layouts.count());
+    t.foreseen = t.turn -% 1;
+    t.see(t.layouts.get(0).?);
+    try std.testing.expectEqual(t.turn, t.layouts.get(0).?.seen);
+    t.turn -%= 1;
+    t.see(t.layouts.get(0).?);
+    t.turn +%= 1;
+    try std.testing.expectEqual(t.turn, t.layouts.get(0).?.seen);
+    t.layouts.get(0).?.seen = t.foreseen.?;
+    t.trimLayouts(0);
     try std.testing.expectEqual(@as(u32, 1), t.layouts.count());
     t.trim(false);
     try std.testing.expectEqual(@as(u32, 0), t.layouts.count());
