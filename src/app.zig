@@ -1308,10 +1308,6 @@ test "a press draws at once in the frame gap, frames wait, a press closes an ove
     touch.arrival = false;
     d.frame(idle_ns);
     try std.testing.expectEqual(idle_ns - d.pacer.gap_ns, d.pacer.at_ns);
-    win.frame_wanted = false;
-    painter.shown.step_ns = 9 * std.time.ns_per_ms;
-    d.settle(true, idle_ns, units.clock(.MONOTONIC));
-    try std.testing.expect(win.frame_wanted);
     const held_ns = d.pacer.at_ns;
     touch.arrival = false;
     touch.waiting = true;
@@ -1323,6 +1319,10 @@ test "a press draws at once in the frame gap, frames wait, a press closes an ove
     touch.waiting = false;
     d.frame(touch.hold_ns);
     try std.testing.expect(d.pacer.at_ns > held_ns);
+    win.frame_wanted = false;
+    painter.shown.step_ns = 9 * std.time.ns_per_ms;
+    d.settle(true, idle_ns, units.clock(.MONOTONIC));
+    try std.testing.expect(win.frame_wanted);
 }
 
 test "a rest after new input waits one rest delay, starts at the first step and does no work" {
