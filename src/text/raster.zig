@@ -11,7 +11,7 @@ const Allocator = std.mem.Allocator;
 const log = std.log.scoped(.text);
 const Box = outlines.Box;
 
-pub const capacity = 256;
+pub const capacity = 512;
 const batch = 4;
 pub const free: u32 = 0;
 const posted: u32 = 1;

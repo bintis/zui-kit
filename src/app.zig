@@ -172,6 +172,7 @@ pub const Driver = struct {
     keyboard: units.Rect = .{},
     due_ns: u64 = never,
     fed_ns: u64 = never,
+    sent: [3]u64 = @splat(0),
     moves: interact_module.Moves = .{},
     faults: u64 = 0,
     refitting: bool = false,
@@ -902,6 +903,7 @@ pub const Driver = struct {
         if (d.painter.shown.drawn) {
             d.fed_ns = d.interact.input_ns;
             d.moves.drew(ns);
+            if (d.sent[0] == 0) d.noteSent();
         }
         defer if (d.painter.shown.drawn and !d.reported) {
             d.drawn = true;
@@ -985,6 +987,16 @@ pub const Driver = struct {
         d.moves.from_ns, d.moves.starved = .{ 0, false };
         if (d.release_timer) |t|
             if (going) d.events.disarm(t) else d.events.arm(t, release_ms);
+    }
+
+    fn noteSent(d: *Driver) void {
+        const cpu_ns = units.clock(.THREAD_CPUTIME_ID);
+        d.sent = .{ units.clock(.MONOTONIC), cpu_ns, d.text.atlas.spent };
+        if (@hasField(window.Window, "frames")) d.window.frames.seen_ns = 0;
+    }
+
+    pub fn seenNs(d: *const Driver) u64 {
+        return if (@hasField(window.Window, "frames")) d.window.frames.seen_ns else 0;
     }
 
     fn openModules(d: *Driver) paint.Error!void {

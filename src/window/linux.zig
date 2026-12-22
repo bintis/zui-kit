@@ -840,6 +840,7 @@ fn frameDone(data: ?*anyopaque, callback: ?*c.struct_wl_callback, _: u32) callco
     win.frame_callback = null;
     win.draw_now = win.frame_wanted;
     win.frames.vsync_ns = win.events.now();
+    if (win.frames.seen_ns == 0) win.frames.seen_ns = win.events.now();
     win.frames.timed = !win.frame_wanted;
     if (win.first_ns != 0) std.log.scoped(.window).info(
         "first commit at {d} ns, frame callback {d} us later",
