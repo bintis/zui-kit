@@ -34,7 +34,6 @@ const Push = struct { tag: zui.Tag = 0, group: zui.Group };
 const Op = union(enum) { item: struct { tag: zui.Tag, value: zui.Item }, push: Push, pop };
 const Level = struct {
     pending: zui.Group = .{},
-    dirty: bool = false,
     pushed: u32 = 0,
     scale: @Vector(2, f32) = .{ 1, 1 },
     offset: @Vector(2, f32) = .{ 0, 0 },
@@ -61,6 +60,7 @@ pub const Painter = struct {
     shown: zui.Frame = .{ .drawn = false, .more = false, .instances = 0, .draws = 0 },
     due_ns: u64 = std.math.maxInt(u64),
     levels: [depth_limit]Level = @splat(.{}),
+    loose: u64 = 0,
     lost: u32 = 0,
     dirty: bool = false,
     backdrop: f32 = 1,
@@ -121,6 +121,7 @@ pub const Painter = struct {
         p.top = 0;
         p.depth = 0;
         p.levels[0] = .{};
+        p.loose = 0;
         p.lost = 0;
         p.dirty = false;
         p.due_ns = std.math.maxInt(u64);
@@ -264,12 +265,11 @@ pub const Painter = struct {
     }
 
     fn settle(p: *Painter) void {
-        for (p.levels[0 .. p.top + 1]) |*level| {
-            if (!level.dirty) continue;
+        while (p.loose != 0) : (p.loose &= p.loose - 1) {
+            const level = &p.levels[@ctz(p.loose)];
             p.put(.{ .push = .{ .group = level.pending } });
             level.pushed += 1;
             level.pending = .{};
-            level.dirty = false;
         }
     }
 
@@ -294,21 +294,21 @@ pub const Painter = struct {
 
     fn release(p: *Painter) void {
         const level = &p.levels[p.top];
-        level.pending = .{};
-        level.dirty = false;
+        const bit = @as(u64, 1) << @intCast(p.top);
+        if (p.loose & bit != 0) level.pending = .{};
+        p.loose &= ~bit;
         while (level.pushed > 0) : (level.pushed -= 1) p.put(.pop);
     }
 
     pub fn save(p: *Painter) void {
         if (p.top + 1 >= p.levels.len) return;
-        const from = p.levels[p.top];
+        const from = &p.levels[p.top];
         p.top += 1;
-        p.levels[p.top] = .{
-            .scale = from.scale,
-            .offset = from.offset,
-            .view = from.view,
-            .home = from.home,
-        };
+        const level = &p.levels[p.top];
+        level.scale = from.scale;
+        level.offset = from.offset;
+        level.view = from.view;
+        level.home = from.home;
     }
 
     pub fn restore(p: *Painter) void {
@@ -324,7 +324,7 @@ pub const Painter = struct {
             p.settle();
         }
         level.pending.transform = .{ scale[0], 0, 0, scale[1], offset[0], offset[1] };
-        level.dirty = true;
+        p.loose |= @as(u64, 1) << @intCast(p.top);
         if (!p.trace) return;
         level.offset += level.scale * @as(@Vector(2, f32), offset);
         level.scale *= @as(@Vector(2, f32), scale);
@@ -334,7 +334,7 @@ pub const Painter = struct {
         const level = &p.levels[p.top];
         if (level.pending.clip != null) p.settle();
         level.pending.clip = .{ .rect = rect, .radius = radius };
-        level.dirty = true;
+        p.loose |= @as(u64, 1) << @intCast(p.top);
         if (p.trace) level.view = seen(level.*, rect);
     }
 
@@ -342,7 +342,7 @@ pub const Painter = struct {
         if (alpha >= 1) return;
         const level = &p.levels[p.top];
         level.pending.alpha *= std.math.clamp(alpha, 0, 1);
-        level.dirty = true;
+        p.loose |= @as(u64, 1) << @intCast(p.top);
     }
 
     pub fn layerBegin(p: *Painter, rect: Rect, radius: f32, tone: [2]f32) void {
@@ -908,7 +908,8 @@ pub const Painter = struct {
     }
 
     pub fn masks(p: *Painter, mask: u32, quads: []const paint.Quad, color: Color) void {
-        const out = p.arena.allocator().dupe(zui.Quad, quads) catch return p.fail();
+        const arena = p.arena.allocator();
+        const out = if (p.depth == 0) quads else arena.dupe(zui.Quad, quads) catch return p.fail();
         p.emit(.{ .glyphs = .{ .page = mask, .quads = out, .color = color } });
     }
 };
