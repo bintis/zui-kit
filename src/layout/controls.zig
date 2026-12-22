@@ -446,7 +446,7 @@ pub fn draw(
     const ease = if (grown or (wet and pt.thumb)) null else pt.ease;
     const pace = if (state.pressed and ease != null) motion.linear else ease;
     const eased = ease != null;
-    const tag = controlEaseTag(scene, n.id, r, pt.thumb);
+    const tag = if (eased) controlEaseTag(scene, n.id, r, pt.thumb) else 0;
     defer p.eased(0, null);
     if (!n.enabled) p.opacity(pt.disabled_alpha orelse tokens.opacity.disabled);
     if (wet) if (pt.thumb and liquid.segment(p, scene, list, boxes, at)) return;
@@ -590,7 +590,7 @@ pub fn draw(
     if (label) {
         var ts = textStyle(n);
         ts.color = tone;
-        texts.draw(n.label, textRect(n, box), &ts);
+        texts.drawAs(box.text, n.label, textRect(n, box), &ts);
     }
 }
 
