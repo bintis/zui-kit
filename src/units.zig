@@ -50,6 +50,7 @@ pub const FrameGate = struct {
     go_cpu_ns: u64 = 0,
     begun_ns: u64 = 0,
     shown_ns: u64 = 0,
+    seen_ns: u64 = 0,
 
     pub const Step = enum { idle, wait, draw };
 
