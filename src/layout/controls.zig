@@ -72,6 +72,15 @@ fn field(n: *const Node) bool {
     return n.widget == .text_input or n.widget == .text_area;
 }
 
+pub fn labelled(n: *const Node) bool {
+    const drawn = switch (n.widget) {
+        .text => return n.label.len > 0,
+        .button, .item, .toggle, .range, .choice, .menu, .file_picker => true,
+        else => field(n),
+    };
+    return drawn and n.label.len > 0 and !paintOf(n).hide_label;
+}
+
 pub fn textStyle(n: *const Node) text.Style {
     const s = n.style;
     const p = paintOf(n);
@@ -510,12 +519,8 @@ pub fn draw(
     }
     const ring: Rect = .{ .x = r.x - 1, .y = r.y - 1, .w = r.w + 2, .h = r.h + 2 };
     const wider = rad + @as(@Vector(4, f32), @splat(1));
-    var label = n.label.len > 0;
     switch (n.widget) {
-        .image => |im| {
-            label = false;
-            _ = p.picture(im.url, r, pt.image_fit, rad, im.opacity, im.flip_y);
-        },
+        .image => |im| _ = p.picture(im.url, r, pt.image_fit, rad, im.opacity, im.flip_y),
         .toggle => |w| if (wet) {
             liquid.toggle(p, scene, n, switchTrack(n, r), w.checked, state.pressed);
         } else drawToggle(p, scene, n, r, w.checked, tag, pace),
@@ -561,7 +566,6 @@ pub fn draw(
             p.symbol(down, .{ .x = right, .y = middle, .w = side, .h = side }, ink);
         },
         .popup => |w| {
-            label = false;
             const round: @Vector(4, f32) = @splat(tokens.radius.xl);
             if (w.open and !poured and s.background[3] == 0) {
                 p.shadow(r, round, tokens.shadow.dark.float);
@@ -569,25 +573,13 @@ pub fn draw(
             }
             if (w.open and !poured and s.border == 0) p.outline(r, round, p.theme.border, 1);
         },
-        .text_input => |w| {
-            label = false;
-            editField(p, texts, n, box, state, edit, w.secret);
-        },
-        .text_area => {
-            label = false;
-            editField(p, texts, n, box, state, edit, false);
-        },
-        .custom => |w| {
-            label = false;
-            w.draw(w.context, p, texts, r, state);
-        },
-        .container, .window_list, .window_surface => label = false,
-        .surface, .gesture, .drag_region => label = false,
+        .text_input => |w| editField(p, texts, n, box, state, edit, w.secret),
+        .text_area => editField(p, texts, n, box, state, edit, false),
+        .custom => |w| w.draw(w.context, p, texts, r, state),
         else => {},
     }
     if (state.ring and !field(n)) p.outline(ring, wider, s.foreground, focus_line);
-    if (pt.hide_label and n.widget != .text) label = false;
-    if (label) {
+    if (labelled(n) and !field(n)) {
         var ts = textStyle(n);
         ts.color = tone;
         texts.drawAs(box.text, n.label, textRect(n, box), &ts);
@@ -617,6 +609,21 @@ test "a button text is centered and a text area text wraps from the top" {
     try std.testing.expect(!line.wrap);
     try std.testing.expect(line.vertical == .middle);
     try std.testing.expectEqual(types.TextAlign.start, line.alignment);
+}
+
+test "a label is drawn on a text and on a control that shows it, not on a surface" {
+    const bare: types.Style = .{ .paint = &.{ .hide_label = true } };
+    const cases = [_]struct { types.Widget, *const types.Style, bool }{
+        .{ .{ .button = "" }, &fixtures.plain, true },
+        .{ .{ .button = "" }, &bare, false },
+        .{ .{ .text = "" }, &bare, true },
+        .{ .{ .surface = "" }, &fixtures.plain, false },
+    };
+    for (cases) |case| {
+        var node = fixtures.node("", case[0], case[1]);
+        node.label = "Play";
+        try std.testing.expectEqual(case[2], labelled(&node));
+    }
 }
 
 test "a text field insets its text by the padding and the field margin" {

@@ -302,7 +302,7 @@ pub const Driver = struct {
         const composing = d.interact.scenes.len == 0;
         if (!composing) d.layout.prepare(list);
         d.text.foreseen = if (composing) null else d.text.turn;
-        for (list) |*n| if (n.widget == .text and n.label.len != 0) {
+        for (list) |*n| if (controls.labelled(n)) {
             if (composing and d.text.shaped >= text_module.Text.shaped_most) return;
             _ = d.text.measure(n.label, std.math.inf(f32), &controls.textStyle(n));
         };
