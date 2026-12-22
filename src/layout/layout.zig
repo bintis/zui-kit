@@ -129,6 +129,7 @@ const Scene = struct {
     frames: std.ArrayList(Frame) = .empty,
     kept: std.HashMapUnmanaged(u64, Kept, units.Hashed, 80) = .empty,
     tick: u32 = 0,
+    wide: u32 = 0,
     hover: u32 = types.none,
     focus: u32 = types.none,
 };
@@ -1989,11 +1990,10 @@ pub const Layout = struct {
     pub fn rest(l: *Layout) void {
         l.spare.clearAndFree(l.gpa);
         var scenes = l.scenes.valueIterator();
-        while (scenes.next()) |sc| inline for (.{ &sc.map, &sc.moves }) |map| {
-            const roomy = map.count() * 4 < map.capacity();
-            if (roomy) if (map.cloneContext(l.gpa, units.Hashed{})) |kept| {
+        while (scenes.next()) |sc| inline for (.{ &sc.map, &sc.moves, &sc.kept }) |map| {
+            if (map.count() * 4 < map.capacity()) if (map.cloneContext(l.gpa, units.Hashed{})) |m| {
                 map.deinit(l.gpa);
-                map.* = kept;
+                map.* = m;
             } else |_| {};
         };
     }

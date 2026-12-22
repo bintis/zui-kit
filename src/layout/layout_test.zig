@@ -386,6 +386,8 @@ test "a list at rest gets rows past its view once and its first wheel step needs
     _ = arranged(&l, arena.allocator(), &all);
     const opened = l.rows(1, "list").?;
     try std.testing.expect(l.widen(true) and l.stale);
+    l.stale = false;
+    try std.testing.expect(!l.widen(true) and !l.stale);
     _ = arranged(&l, arena.allocator(), &all);
     l.stale = false;
     try std.testing.expect(l.rows(1, "list").?.end > opened.end);

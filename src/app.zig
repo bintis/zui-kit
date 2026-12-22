@@ -1055,6 +1055,10 @@ pub const Driver = struct {
             .file_picker => |c| d.choose(scene, node, c.mode, c.save),
             else => {},
         };
+        const dialed = got.event == .edit and got.pending and node.widget == .range;
+        if (dialed and d.interact.hold_ns != 0) {
+            d.interact.waiting, d.interact.hold_ns = .{ true, d.interact.input_ns };
+        }
         if (d.host.outcome) |f| f(d.host.context, scene, node, got);
     }
 
@@ -1449,6 +1453,12 @@ test "a press draws at once in the frame gap, frames wait, a press closes an ove
         touch.waiting = waiting;
         d.requestFrame();
         try std.testing.expectEqual(waiting, win.draw_now);
+    }
+    const dial = fixtures.node("dial", fixtures.slider(), &fixtures.plain);
+    for ([_]u64{ 0, 9 }) |hold_ns| {
+        touch.waiting, touch.hold_ns = .{ false, hold_ns };
+        Driver.onOutcome(&d, 1, &dial, .{ .event = .edit, .pending = true });
+        try std.testing.expect(touch.waiting == (hold_ns != 0) and touch.heldUntil() == null);
     }
     const drawn_ns = d.pacer.at_ns;
     d.stale = false;

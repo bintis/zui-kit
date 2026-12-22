@@ -227,6 +227,7 @@ pub fn widen(l: *layout.Layout, again: bool) bool {
     var short = false;
     var scenes = l.scenes.valueIterator();
     while (scenes.next()) |sc| {
+        if (sc.wide == sc.tick) continue;
         var entries = sc.map.valueIterator();
         while (entries.next()) |e| {
             const fixed = e.seen != sc.tick or e.pinned or e.target != null;
@@ -237,6 +238,7 @@ pub fn widen(l: *layout.Layout, again: bool) bool {
             const lo, const hi = e.reach[1];
             if (lo <= @max(0, at - step) and hi >= @min(e.limit[1], at + step)) continue;
             e.rested, e.jumped = .{ true, false };
+            sc.wide = sc.tick;
             short = true;
         }
     }
