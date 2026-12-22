@@ -127,6 +127,17 @@ fn scrolls(node: *const Node) bool {
     return node.style.scroll_x or node.style.scroll_y or node.widget == .popup;
 }
 
+fn bare(node: *const Node, box: *const layout.Box) bool {
+    const s = node.style;
+    const empty = switch (node.widget) {
+        .container, .surface, .gesture, .drag_region => true,
+        .text => node.label.len == 0,
+        else => false,
+    };
+    const blank = s.paint == null and !(s.border > 0) and !(s.background[3] > 0);
+    return empty and blank and !box.sheet and box.own == box.frame;
+}
+
 fn onScene(ref: ?root.Ref, id: u32) bool {
     return if (ref) |r| r.scene == id else false;
 }
@@ -220,9 +231,11 @@ fn walk(i: *root.Interact, sc: root.Scene, lo: i32, hi: i32) void {
     const ref = if (held and onScene(i.press, sc.id)) i.press else i.released;
     const pressed = if (onScene(ref, sc.id)) i.findRef(ref) else null;
     const any_state = has_hover or pressed != null or has_focus;
+    const flat = i.painter.look.material == .flat;
     while (true) {
         var next: ?i32 = null;
         var header: ?usize = null;
+        var bars: [2]usize = .{ 0, 0 };
         var stack: Stack = .{};
         for (sc.list, sc.boxes, 0..) |*node, *box, n| {
             if (header) |at| if (n >= sc.list[at].end) {
@@ -254,6 +267,11 @@ fn walk(i: *root.Interact, sc: root.Scene, lo: i32, hi: i32) void {
                 continue;
             }
             reach(i, sc, &stack, n, box.frame);
+            if (scrolls(node)) bars = .{ if (bars[1] == 0) n else bars[0], n + 1 };
+            if (flat and bare(node, box)) {
+                const now: controls.State = if (any_state) i.stateOf(sc.id, node.id) else .{};
+                if (!now.pressed and !now.ring) continue;
+            }
             missing(i, sc.id, node);
             const fade: [4]f32 = if (node.style.paint) |p| fadeLengths(p, box.rect) else @splat(0);
             const widest = @reduce(.Max, @as(@Vector(4, f32), fade));
@@ -307,7 +325,8 @@ fn walk(i: *root.Interact, sc: root.Scene, lo: i32, hi: i32) void {
             if (node.widget == .window_list and node.widget.window_list.columns.len > 0) header = n;
         }
         if (header) |at| heads(i, sc, &stack, sc.list.len, at);
-        for (sc.list, sc.boxes, 0..) |*node, *box, n| {
+        const lo_bar, const hi_bar = bars;
+        for (sc.list[lo_bar..hi_bar], sc.boxes[lo_bar..hi_bar], lo_bar..) |*node, *box, n| {
             if (box.shown and !box.hidden and box.layer == layer and scrolls(node)) {
                 drawBar(i, sc, &stack, n);
             }
@@ -461,9 +480,16 @@ pub fn paintAll(i: *root.Interact) bool {
     const a: usize = @intFromBool(!(dirty[0].w > 0) and dirty[1].w > 0);
     const b: usize = a + @intFromBool(dirty[0].w > 0) + @intFromBool(dirty[1].w > 0);
     if (!i.painter.begin(dirty[a..b])) return false;
+    var tops: [32]i32 = @splat(std.math.maxInt(i32));
+    for (i.scenes[0..@min(i.scenes.len, tops.len)], 0..) |sc, s| {
+        tops[s] = std.math.minInt(i32);
+        for (sc.boxes) |*box| if (box.shown and !box.hidden) {
+            tops[s] = @max(tops[s], box.layer);
+        };
+    }
     for (tiers, 0..) |tier, k| for (i.scenes, 0..) |sc, s| {
         scrimOf(i, k, s);
-        walk(i, sc, tier[0], tier[1]);
+        if (s >= tops.len or tops[s] >= tier[0]) walk(i, sc, tier[0], tier[1]);
     };
     dragLine(i);
     if (i.painter.present(i.layout.motions.items)) {
