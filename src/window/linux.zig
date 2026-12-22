@@ -796,8 +796,8 @@ fn commitShown(
     seq_lo: u32,
     flags: u32,
 ) callconv(.c) void {
-    const sec = @as(u64, sec_hi) << 32 | sec_lo;
-    const seq = @as(u64, seq_hi) << 32 | seq_lo;
+    const sec = (@as(u64, sec_hi) << 32) | sec_lo;
+    const seq = (@as(u64, seq_hi) << 32) | seq_lo;
     writeShown(self(data), feedback, .{ sec * std.time.ns_per_s + nsec, refresh, seq, flags });
 }
 
