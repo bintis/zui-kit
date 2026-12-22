@@ -178,7 +178,10 @@ pub const Window = struct {
         if (options.panel) {
             win.popup.at = options.at;
             win.popup.namespace = try gpa.dupe(u8, options.panel_namespace);
-            if (options.hidden) _ = panel.locate(win) else try panel.create(win);
+            if (!options.hidden) try panel.aim(win) else {
+                _ = panel.locate(win);
+                try panel.create(win, null);
+            }
         } else win.attachToplevel(options.title, options.app_id, .{
             .resizable = options.resizable,
             .decorations = options.decorations,
@@ -194,7 +197,7 @@ pub const Window = struct {
             _ = c.wp_fractional_scale_v1_add_listener(win.fractional, &fractional_listener, win);
             win.viewport = c.wp_viewporter_get_viewport(win.viewporter, win.wl_surface);
         }
-        if (win.focusSurface()) |s| c.wl_surface_commit(s);
+        c.wl_surface_commit(win.wl_surface);
         if (c.wl_display_roundtrip(display) < 0) return error.Unavailable;
         win.timer = events.addTimer(.init(win, deliver)) catch return error.Unavailable;
         const fd = c.wl_display_get_fd(display);
@@ -266,11 +269,11 @@ pub const Window = struct {
         if (win.wl_surface == null) return;
         win.kick();
         win.focus_settled = false;
-        if (win.panel_mode) panel.unmap(win) else win.attachToplevel(win.title, win.app_id, .{
+        if (!win.panel_mode) win.attachToplevel(win.title, win.app_id, .{
             .resizable = win.resizable,
             .decorations = win.decorations,
             .fullscreen = win.fullscreen_requested,
-        });
+        }) else panel.create(win, win.popup.output) catch {};
         win.flush();
         keyboard.lost(win);
     }
@@ -278,8 +281,7 @@ pub const Window = struct {
     pub fn show(win: *Window) void {
         if (!win.hidden or win.dead) return;
         if (win.panel_mode) {
-            panel.create(win) catch return;
-            c.wl_surface_commit(win.popup.parent);
+            panel.aim(win) catch return;
             win.flush();
         }
         win.hidden = false;
@@ -319,7 +321,16 @@ pub const Window = struct {
             }
         }
         if (win.wl_surface == null) return;
-        if (committed) win.flush();
+        if (committed) {
+            if (win.hidden) {
+                c.wl_surface_attach(win.wl_surface, null, 0, 0);
+                c.wl_surface_commit(win.wl_surface);
+            } else if (win.panel_mode and !win.popup.drawn) {
+                win.popup.drawn = true;
+                panel.sync(win);
+            }
+            win.flush();
+        }
         if (c.wl_display_prepare_read(win.display) == 0) {
             c.wl_display_cancel_read(win.display);
         } else win.kick();
@@ -673,6 +684,7 @@ fn global(win: *Window, registry: Registry, id: u32, iface: Name, version: u32) 
         o.* = .{ .id = id };
         bind(&o.proxy, registry, id, &c.wl_output_interface, @min(version, 2));
         _ = c.wl_output_add_listener(o.proxy, &output_listener, o);
+        if (win.hidden) panel.unmap(win);
     }
 }
 

@@ -122,16 +122,12 @@ pub fn readySwapchain(canvas: *zui.Canvas) void {
 
 pub fn rehearse(inter: *interact_module.Interact) void {
     const painter = inter.painter;
-    const canvas = painter.canvas;
-    const target = canvas.target;
-    if (target.current == null) readySwapchain(canvas);
-    const surface = target.surface;
-    target.surface = null;
+    const target = painter.canvas.target;
+    if (target.current == null) readySwapchain(painter.canvas);
     target.whole = true;
     _ = inter.paint();
-    target.surface = surface;
-    if (target.canvas.handle != null) canvas.draw(painter.cleared, &painter.shown) catch |err|
-        log.warn("no frame in advance: {t}", .{err});
+    inter.window.presented(painter.shown.drawn);
+    if (target.begin()) |_| {} else |err| log.warn("no image in advance: {t}", .{err});
     target.settle();
     _ = target.trim(0);
     painter.scene.begin();
