@@ -1178,11 +1178,6 @@ pub const Ctx = struct {
             e.glide[a].go(c.now, motion.glide, to, !jump);
             current(e, now);
         }
-        if (resized) if (s.scroll_follow) |f| {
-            const row = f.target orelse "none";
-            const told = .{ n.id, cw, ch, row, e.rows, e.paused, goal, e.scroll[a] };
-            std.log.info("follow {s} {d}x{d} row {s} rows {any} paused {} goal {?d} at {d}", told);
-        };
         e.view = .{ cw, ch };
         e.tags = .{ tagOf(c.scene, n.id, 1), tagOf(c.scene, n.id, 2) };
         var pinned = false;
@@ -1246,9 +1241,6 @@ pub const Ctx = struct {
             }
         };
         var band_scroll: f32 = 0;
-        const traced = units.meter.on and shown != null and
-            c.all[i].widget.window_list.columns.len > 0;
-        var told: u32 = 0;
         for (k, fl.frames) |kid, f| {
             const row = c.all[kid].row;
             if (shown) |rows| {
@@ -1275,13 +1267,6 @@ pub const Ctx = struct {
             const x = org[0] + f.x - scr[0];
             c.place(kid, .{ .x = x, .y = org[1] + y, .w = f.w, .h = f.h }, held);
             if (shown != null) c.remember(kid);
-            if (traced and !in_band and told < 2) {
-                told += 1;
-                std.debug.print(
-                    "placed\tid={s}\tfirst={d}\tend={d}\tlift={d}\tscroll={d}\trow={d}\ty={d}\n",
-                    .{ c.all[i].id, shown.?.first, shown.?.end, lift, scr[1], row, org[1] + y },
-                );
-            }
             const table = c.all[kid].widget == .window_list and !c.all[kid].style.row;
             const headed = table and c.all[kid].widget.window_list.columns.len > 0;
             if (headed) band_scroll = c.boxes[kid].scroll[1];

@@ -242,23 +242,6 @@ fn walk(i: *root.Interact, sc: root.Scene, lo: i32, hi: i32) void {
                 heads(i, sc, &stack, n, at);
                 header = null;
             };
-            if (units.meter.on and box.layer == layer and node.parent != none) {
-                const t_list = &sc.list[node.parent];
-                const t_box = sc.boxes[node.parent];
-                const t_head = t_list.widget == .window_list and !t_list.style.row and
-                    t_list.widget.window_list.columns.len > 0;
-                const t_pad = layout.padEdges(t_list.style)[0];
-                const t_end = t_box.rect.y + t_pad - t_box.scroll[1] + band;
-                if (t_head and @abs(box.rect.y - t_end) < @max(box.rect.h, 1)) std.debug.print(
-                    "headrow\tid={s}\tshown={d}\thidden={d}\tlayer={d}\ty={d}\th={d}" ++
-                        "\tband_end={d}\tlocal_y={d}\tlocal_h={d}\tframe={d}\n",
-                    .{
-                        node.id,     @intFromBool(box.shown), @intFromBool(box.hidden), box.layer,
-                        box.rect.y,  box.rect.h,              t_end,                    box.local.y,
-                        box.local.h, box.frame,
-                    },
-                );
-            }
             if (!box.shown or box.hidden) continue;
             if (box.layer != layer) {
                 const later = box.layer > layer and box.layer < hi;
