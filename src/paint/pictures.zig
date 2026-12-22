@@ -333,17 +333,47 @@ fn map(gpa: Allocator, path: []const u8) ?Mapped {
         const view = k32.MapViewOfFile(mapping, 4, 0, 0, 0) orelse return null;
         return .{ .whole = view[0..@intCast(size)] };
     }
+    const found = opened(gpa, path) orelse return null;
+    defer _ = close(found.descriptor);
+    if (readTexture(found.descriptor, found.size)) |image| return .{ .read = image };
+    return .{ .whole = viewOf(found, map_flags) orelse return null };
+}
+
+const Opened = struct { descriptor: c_int, size: usize };
+
+fn opened(gpa: Allocator, path: []const u8) ?Opened {
     const name = gpa.dupeSentinel(u8, path, 0) catch return null;
     defer gpa.free(name);
     const descriptor = open(name, 0o2000000);
     if (descriptor < 0) return null;
-    defer _ = close(descriptor);
     const size = lseek(descriptor, 0, 2);
-    if (size < 1) return null;
-    if (readTexture(descriptor, @intCast(size))) |image| return .{ .read = image };
-    const address = mmap(null, @intCast(size), 1, map_flags, descriptor, 0) orelse return null;
+    if (size > 0) return .{ .descriptor = descriptor, .size = @intCast(size) };
+    _ = close(descriptor);
+    return null;
+}
+
+fn viewOf(found: Opened, flags: c_int) ?[]u8 {
+    const address = mmap(null, found.size, 1, flags, found.descriptor, 0) orelse return null;
     if (@intFromPtr(address) == std.math.maxInt(usize)) return null;
-    return .{ .whole = @as([*]const u8, @ptrCast(address))[0..@intCast(size)] };
+    return @as([*]u8, @ptrCast(address))[0..found.size];
+}
+
+pub fn isResident(gpa: Allocator, path: []const u8) bool {
+    if (@import("builtin").os.tag != .linux) return true;
+    const linux = std.os.linux;
+    const found = opened(gpa, path) orelse return true;
+    defer _ = close(found.descriptor);
+    const whole = viewOf(found, 2) orelse return true;
+    defer unmap(whole);
+    var states: [1024]u8 = undefined;
+    const page = std.heap.pageSize();
+    const checked = @min(whole.len, states.len * page);
+    if (linux.mincore(whole.ptr, checked, &states) != 0) return true;
+    for (states[0 .. (checked + page - 1) / page]) |state| if (state & 1 == 0) {
+        _ = linux.madvise(whole.ptr, whole.len, linux.MADV.WILLNEED);
+        return false;
+    };
+    return true;
 }
 
 fn readTexture(file: anytype, size: usize) ?Image {

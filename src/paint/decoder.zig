@@ -21,10 +21,27 @@ pub const Ask = struct {
     image: ?pictures.Image = null,
     full_res: bool = false,
     paint: u32 = 0,
+    asked_ns: u64 = 0,
 };
 
+const near = 4;
+const wait_ns = 250 * std.time.ns_per_ms;
 const ready_bytes = 2 << 20;
 const picture_bytes = pictures.edge * pictures.edge * 4;
+
+const Later = struct {
+    gpa: std.mem.Allocator,
+    events: *loop.Loop,
+    data: loop.WakerRef,
+    timer: loop.Timer,
+
+    fn fire(l: *Later) void {
+        l.events.removeTimer(l.timer);
+        l.data.wake();
+        l.data.release();
+        l.gpa.destroy(l);
+    }
+};
 
 pub const Queue = struct {
     gpa: std.mem.Allocator,
@@ -39,6 +56,7 @@ pub const Queue = struct {
     pipelines: ?[]u8 = null,
     paint: u32 = 0,
     uploading: std.atomic.Value(usize) = .init(0),
+    again_ns: u64 = 0,
 
     pub fn push(q: *Queue, to: loop.WakerRef, url: []const u8, skip: usize) !?Ask {
         return q.pushFullRes(to, url, skip, false);
@@ -119,14 +137,7 @@ pub const Queue = struct {
         q.lock.unlock();
         if (pipelines) |bytes| zui.pipeline_cache.store(bytes);
         if (q.glyphs.serve(q.gpa, q.events, q)) return q.data.?.wake();
-        while (!q.lock.tryLock()) std.atomic.spinLoopHint();
-        var at = q.items.items.len;
-        const last = if (at == 0) 0 else q.items.items[at - 1].paint;
-        while (at > 0 and q.items.items[at - 1].paint == last) at -= 1;
-        const none = q.items.items.len == 0 or q.isFull(0, q.waiting(null));
-        const newest = if (none) null else q.items.orderedRemove(at);
-        q.lock.unlock();
-        var got = newest orelse return;
+        var got = q.pick() orelse return;
         got.image = if (got.full_res)
             pictures.fromFileFullRes(q.gpa, got.path)
         else
@@ -137,6 +148,48 @@ pub const Queue = struct {
         if (got.to.alone()) return q.free(got);
         q.done.append(q.gpa, got) catch return q.free(got);
         got.to.wake();
+    }
+
+    fn pick(q: *Queue) ?Ask {
+        for (0..near) |skip| {
+            if (skip != 0 and q.events.?.pending(q)) return null;
+            while (!q.lock.tryLock()) std.atomic.spinLoopHint();
+            var at = q.items.items.len;
+            const last = if (at == 0) 0 else q.items.items[at - 1].paint;
+            while (at > 0 and q.items.items[at - 1].paint == last) at -= 1;
+            at += skip;
+            const none = at >= q.items.items.len or q.isFull(0, q.waiting(null));
+            const newest = if (none) null else q.items.orderedRemove(at);
+            q.lock.unlock();
+            var ask = newest orelse return null;
+            if (q.isReady(&ask) or !q.wakeLater()) return ask;
+            while (!q.lock.tryLock()) std.atomic.spinLoopHint();
+            defer q.lock.unlock();
+            q.items.insert(q.gpa, @min(at, q.items.items.len), ask) catch return ask;
+        }
+        return null;
+    }
+
+    fn isReady(q: *Queue, ask: *Ask) bool {
+        const events = q.events orelse return true;
+        if (ask.asked_ns == 0) ask.asked_ns = events.now();
+        if (events.now() - ask.asked_ns > wait_ns) return true;
+        return pictures.isResident(q.gpa, ask.path);
+    }
+
+    fn wakeLater(q: *Queue) bool {
+        const events = q.events.?;
+        if (events.now() < q.again_ns) return true;
+        const later = q.gpa.create(Later) catch return false;
+        const timer = events.addTimer(.init(later, Later.fire)) catch {
+            q.gpa.destroy(later);
+            return false;
+        };
+        later.* = .{ .gpa = q.gpa, .events = events, .data = q.data.?, .timer = timer };
+        q.data.?.retain();
+        events.arm(timer, 1);
+        q.again_ns = events.now() + std.time.ns_per_ms;
+        return true;
     }
 
     pub fn free(q: *Queue, ask: Ask) void {
@@ -232,6 +285,46 @@ test "a click is answered in the same render turn while the cover decode waits o
     defer q.free(got);
     try std.testing.expectEqualStrings("/covers/a", got.url);
     try std.testing.expect(got.image == null);
+}
+
+test "a cover whose file is not in memory lets the next cover go first and then arrives" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const file = try tmp.dir.createFile(io, "cold", .{});
+    defer file.close(io);
+    try file.setLength(io, 1 << 20);
+    var buffer: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buffer[0..try tmp.dir.realPath(io, &buffer)];
+    const cold = try std.fs.path.join(gpa, &.{ root, "cold" });
+    defer gpa.free(cold);
+    const me_raw = try loop.Waker.create(gpa);
+    defer me_raw.release();
+    const me = loop.WakerRef.from(me_raw);
+    var data: loop.Loop = try .init(gpa, .{});
+    defer data.deinit();
+    const data_waker = try loop.Waker.create(gpa);
+    defer data_waker.release();
+    var q: Queue = .{ .gpa = gpa, .data = loop.WakerRef.from(data_waker), .events = &data };
+    defer {
+        for ([_]*std.ArrayList(Ask){ &q.items, &q.done }) |list| {
+            while (q.take(list, null)) |ask| q.free(ask);
+            list.deinit(q.gpa);
+        }
+    }
+    _ = try data.watch(data_waker.fd, .read, .init(&q, Queue.serve));
+    for ([_][]const u8{ cold, "/warm" }) |url| {
+        try std.testing.expect(try q.push(me, url, 0) == null);
+    }
+    try data.turn(0);
+    try std.testing.expectEqual(@as(usize, 1), q.done.items.len);
+    try std.testing.expectEqualStrings("/warm", q.done.items[0].url);
+    try std.testing.expectEqualStrings(cold, q.items.items[0].url);
+    for (0..2000) |_| if (q.items.items.len != 0) try data.turn(10);
+    try std.testing.expectEqual(@as(usize, 2), q.done.items.len);
+    while (data.waitMs() >= 0) try data.turn(10);
 }
 
 test "the queue keeps the picture asks of 160 visible cards at 4K" {
