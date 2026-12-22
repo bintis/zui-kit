@@ -560,8 +560,8 @@ pub const Window = struct {
     pub fn settle(win: *Window) void {
         if (!win.configured) return;
         const s = win.size();
-        const same = std.meta.eql(s, win.sent);
-        if (win.sent_valid and same) return;
+        const kept = std.meta.eql(s, win.sent);
+        if (win.sent_valid and kept) return;
         win.sent = s;
         win.sent_valid = true;
         if (win.viewport) |v| {
@@ -572,7 +572,7 @@ pub const Window = struct {
             c.xdg_surface_set_window_geometry(x, 0, 0, @intCast(s.width), @intCast(s.height));
         }
         if (win.panel_mode) panel.sync(win);
-        if (!same) win.emit(.{ .resize = s });
+        if (!kept) win.emit(.{ .resize = s });
     }
 };
 
