@@ -8,6 +8,7 @@ const Face = @import("fonts.zig").Face;
 const Layout = @import("lines.zig").Layout;
 const units = @import("../units.zig");
 const outlines = @import("outline.zig");
+const raster = @import("raster.zig");
 const Color = units.Color;
 
 const Allocator = std.mem.Allocator;
@@ -133,21 +134,26 @@ pub const Atlas = struct {
         return drawn_before;
     }
 
+    fn sized(a: *const Atlas, size: f32) u32 {
+        return @intFromFloat(size * a.painter.scale * 64 + 0.5);
+    }
+
     pub fn post(a: *Atlas, l: *const Layout, size: f32) void {
         const q = a.jobs orelse return;
-        const size26: u32 = @intFromFloat(size * a.painter.scale * 64 + 0.5);
+        const size26 = a.sized(size);
         for (l.glyphs) |g| {
-            const font = a.fonts.faces.items[g.face].outline orelse continue;
             const key = keyOf(g.face, g.id, size26);
             if (a.near[@intCast(key >> 54)][0] == key) continue;
+            const job = a.fonts.faces.items[g.face].job(g.id, size26) orelse continue;
             const entry = a.slots.getOrPut(a.gpa, key) catch |err| {
                 log.warn("glyph posts stop early: {t}", .{err});
                 break;
             };
             if (!entry.found_existing) entry.value_ptr.* = .{};
             const held = entry.value_ptr;
-            if (held.page != -1 or q.glyphs.holds(held.x, font, g.id, size26)) continue;
-            held.x = q.glyphs.post(q.gpa, font, g.id, size26) orelse break;
+            if (held.page != -1 or q.glyphs.holds(held.x, job.font.?, g.id, size26))
+                continue;
+            held.x = q.glyphs.post(q.gpa, job) orelse break;
         }
         q.glyphs.kick(q.data.?);
     }
@@ -163,7 +169,8 @@ pub const Atlas = struct {
         const was = units.meter.enter(.glyph);
         defer _ = units.meter.enter(was);
         a.fonts.inked = true;
-        if (face.outline) |font| if (a.jobs) |q| if (q.glyphs.take(hint, font, id, size, own)) |j| {
+        const job = face.job(id, size);
+        if (job) |w| if (a.jobs) |q| if (q.glyphs.take(hint, w.font.?, id, size, own)) |j| {
             if (j) |done| {
                 units.note("new_glyphs");
                 defer q.glyphs.finish(q.gpa, hint);
@@ -213,7 +220,7 @@ pub const Atlas = struct {
         const flags: i32 = if (face.color)
             0x110000
         else if (face.scalable)
-            (if (face.han) 0x1000A else 0x10008)
+            raster.loading(face.han)
         else
             0;
         if (c.FT_Load_Glyph(ft, id, flags) != 0) return .{ .page = -2 };
@@ -293,7 +300,7 @@ pub const Atlas = struct {
         const build = a.painter.scene.textures.builds[a.painter.scene.index];
         if (build != a.build) a.spent = 0;
         a.build = build;
-        const size26: u32 = @intFromFloat(size * scale * 64 + 0.5);
+        const size26 = a.sized(size);
         const glyphs = l.glyphs;
         const stamp = a.stamp ^ (@as(u64, size26) << 40);
         if (l.stamp != stamp or l.slots.len != glyphs.len) {
@@ -415,7 +422,6 @@ test "a full atlas keeps the glyph pages that the current frame draws" {
 
 test "the render thread leaves a glyph to its waiting or running job and rasters it not twice" {
     const gpa = std.testing.allocator;
-    const raster = @import("raster.zig");
     var f = try Fonts.init(gpa);
     defer f.deinit();
     const chain = f.chain(&.{}, 400, "zh-CN") orelse return error.SkipZigTest;
@@ -424,7 +430,7 @@ test "the render thread leaves a glyph to its waiting or running job and rasters
     const font = face.outline orelse return error.SkipZigTest;
     var q: paint.decoder.Queue = .{ .gpa = gpa };
     var a: Atlas = .{ .gpa = gpa, .painter = undefined, .fonts = &f, .jobs = &q };
-    const hint = q.glyphs.post(gpa, font, 1, 26 * 64).?;
+    const hint = q.glyphs.post(gpa, face.job(1, 26 * 64).?).?;
     try std.testing.expectEqual(@as(i16, -1), a.rasterize(face, 1, 26 * 64, hint, false).page);
     try std.testing.expect(q.glyphs.holds(hint, font, 1, 26 * 64));
     q.glyphs.states[hint - 1].store(raster.running, .release);
@@ -437,4 +443,47 @@ test "the render thread leaves a glyph to its waiting or running job and rasters
     try std.testing.expectEqual(@as(i16, -1), a.rasterize(face, 2, 26 * 64, 0, false).page);
     try std.testing.expectEqual(@as(usize, 0), a.pixels.items.len);
     q.glyphs.close(gpa);
+}
+
+test "a draw takes each glyph from the job of its text, makes none itself and keeps the look" {
+    const testing = std.testing;
+    const gpa = testing.allocator;
+    const loop = @import("loop");
+    const fixtures = @import("../fixtures.zig");
+    var heap: std.heap.ArenaAllocator = .init(gpa);
+    defer heap.deinit();
+    const sheet = try fixtures.canvas(heap.allocator(), .{ .width = 1, .height = 1, .scale = 1 });
+    var painter: paint.Painter = .{
+        .gpa = gpa,
+        .canvas = sheet,
+        .scene = sheet.scene(0),
+        .arena = .init(gpa),
+        .trace = false,
+        .depth = 1,
+    };
+    defer painter.arena.deinit();
+    const waker = try loop.Waker.create(gpa);
+    defer waker.release();
+    const was = units.meter.on;
+    defer units.meter.on = was;
+    units.meter.on = true;
+    var looks: [4][]const u8 = undefined;
+    for ([_]bool{ false, true }) |helped| {
+        const t = try @import("layout.zig").Text.open(gpa, &painter);
+        defer t.close();
+        var q: paint.decoder.Queue = .{ .gpa = gpa, .data = loop.WakerRef.from(waker) };
+        if (helped) t.atlas.jobs = &q;
+        for ([_][]const u8{ "B", "l", "u", "e" }, &looks) |letter, *look| {
+            if (t.measure(letter, 500, &.{})[0] == 0) return error.SkipZigTest;
+            _ = q.glyphs.serve(gpa, null, &q);
+            _ = units.takeWork();
+            t.draw(letter, .{ .w = 500, .h = 40 }, &.{});
+            const work = units.takeWork();
+            const own: u64 = @intFromBool(!helped);
+            try testing.expectEqual([2]u64{ 1, own }, [2]u64{ work.new_glyphs, work.own });
+            const made = sheet.atlas.textures.uploads.getLast().bytes;
+            if (helped) try testing.expectEqualSlices(u8, look.*, made);
+            if (!helped) look.* = try heap.allocator().dupe(u8, made);
+        }
+    }
 }

@@ -6,6 +6,7 @@ const stacks = @import("../tokens.zig").font;
 const units = @import("../units.zig");
 const zui = @import("zui");
 const packTag = @import("shape.zig").packTag;
+const Job = @import("raster.zig").Job;
 pub const windows = @import("builtin").os.tag == .windows;
 const page_advice = if (@import("builtin").abi.isAndroid())
     .{std.posix.MADV.RANDOM}
@@ -58,6 +59,19 @@ pub const Face = struct {
     strike: i32 = -1,
     fallback: bool = false,
     used: bool = false,
+
+    pub fn job(f: *const Face, id: u32, size: u32) ?Job {
+        if (f.outline) |font| return .{ .font = font, .id = id, .size = size };
+        if (f.data.len == 0 or f.color or !f.scalable) return null;
+        return .{
+            .font = f.hb,
+            .data = f.data,
+            .index = f.index,
+            .han = f.han,
+            .id = id,
+            .size = size,
+        };
+    }
 };
 
 pub const Entry = struct {
