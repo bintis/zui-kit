@@ -43,6 +43,7 @@ const Output = struct {
     proxy: ?*c.struct_wl_output = null,
     id: u32 = 0,
     scale: i32 = 1,
+    refresh_mhz: i32 = 0,
     entered: bool = false,
 };
 
@@ -288,6 +289,14 @@ pub const Window = struct {
 
     pub fn size(win: *const Window) w.Size {
         return .{ .width = win.width, .height = win.height, .scale = win.scale() };
+    }
+
+    pub fn periodNs(win: *const Window) u64 {
+        var mhz: i32 = 0;
+        for (win.outputs) |o| if (o.entered) {
+            mhz = @max(mhz, o.refresh_mhz);
+        };
+        return if (mhz > 0) std.time.ns_per_s * 1000 / @as(u64, @intCast(mhz)) else 0;
     }
 
     pub fn surface(win: *Window) w.Surface {
@@ -805,7 +814,22 @@ fn outputScale(data: ?*anyopaque, _: ?*anyopaque, value: i32) callconv(.c) void 
     if (value > 0 and value <= 8) o.scale = value;
 }
 
-const output_listener = listener(c.struct_wl_output_listener, .{ .scale = &outputScale });
+fn outputMode(
+    data: ?*anyopaque,
+    _: ?*anyopaque,
+    flags: u32,
+    _: i32,
+    _: i32,
+    refresh: i32,
+) callconv(.c) void {
+    const o: *Output = @ptrCast(@alignCast(data.?));
+    if (flags & c.WL_OUTPUT_MODE_CURRENT != 0) o.refresh_mhz = refresh;
+}
+
+const output_listener = listener(c.struct_wl_output_listener, .{
+    .scale = &outputScale,
+    .mode = &outputMode,
+});
 
 fn tokenDone(
     data: ?*anyopaque,
