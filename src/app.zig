@@ -234,6 +234,7 @@ pub const Driver = struct {
     pub fn requestFrame(d: *Driver) void {
         if (d.ready and !d.hidden and !d.detached) {
             d.stale = true;
+            if (d.interact.waiting) d.window.draw_now = true;
             d.window.requestFrame(0);
             d.armRelease();
         }
@@ -1306,6 +1307,12 @@ test "a press draws at once in the frame gap, frames wait, a press closes an ove
     painter.shown.step_ns = 9 * std.time.ns_per_ms;
     d.settle(true, idle_ns, units.clock(.MONOTONIC));
     try std.testing.expect(win.frame_wanted);
+    for ([_]bool{ false, true }) |waiting| {
+        win.draw_now = false;
+        touch.waiting = waiting;
+        d.requestFrame();
+        try std.testing.expectEqual(waiting, win.draw_now);
+    }
 }
 
 test "a rest after new input waits one rest delay, starts at the first step and does no work" {
@@ -1632,6 +1639,7 @@ test "a lifecycle phase reaches the host; insets and keyboard reach the layout i
         .trace = false,
     };
     var lay: layout_module.Layout = .{ .gpa = a, .texts = undefined };
+    var touch = fixtures.interact(a, .{ .win = &win });
     var stub: StubHost = .{};
     var d: Driver = .{
         .gpa = a,
@@ -1640,6 +1648,7 @@ test "a lifecycle phase reaches the host; insets and keyboard reach the layout i
         .window = &win,
         .painter = &painter,
         .layout = &lay,
+        .interact = &touch,
         .frame_arena = .init(a),
         .event_arena = .init(a),
         .overlay_arena = .init(a),
@@ -1727,6 +1736,7 @@ test "a lost surface detaches the canvas once; a ready surface attaches it once,
         .trace = false,
     };
     var lay: layout_module.Layout = .{ .gpa = a, .texts = undefined };
+    var touch = fixtures.interact(a, .{ .win = &win });
     var stub: StubHost = .{};
     var d: Driver = .{
         .gpa = a,
@@ -1735,6 +1745,7 @@ test "a lost surface detaches the canvas once; a ready surface attaches it once,
         .window = &win,
         .painter = &painter,
         .layout = &lay,
+        .interact = &touch,
         .frame_arena = .init(a),
         .event_arena = .init(a),
         .overlay_arena = .init(a),
