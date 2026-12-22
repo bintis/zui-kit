@@ -138,6 +138,7 @@ pub const Window = struct {
     focus_settled: bool = false,
     x: f32 = 0,
     y: f32 = 0,
+    moved_ms: u32 = 0,
     mods: w.Modifiers = .{},
     axis: Axis = .{},
     token: ?*c.struct_xdg_activation_token_v1 = null,
@@ -655,8 +656,8 @@ fn deliver(win: *Window) void {
     if (win.frame_wanted and win.draw_now and win.sent_valid) {
         win.frame_wanted = false;
         win.draw_now = false;
-        win.frames.timed = true;
         win.emitFrame();
+        win.frames.timed = true;
     }
 }
 
@@ -837,9 +838,9 @@ fn frameDone(data: ?*anyopaque, callback: ?*c.struct_wl_callback, _: u32) callco
         if (own) at.done_ns = units.clock(.MONOTONIC);
     };
     win.frame_callback = null;
-    win.draw_now = false;
+    win.draw_now = win.frame_wanted;
     win.frames.vsync_ns = win.events.now();
-    win.frames.timed = false;
+    win.frames.timed = !win.frame_wanted;
     if (win.first_ns != 0) std.log.scoped(.window).info(
         "first commit at {d} ns, frame callback {d} us later",
         .{ win.first_ns, (units.clock(.MONOTONIC) -| win.first_ns) / std.time.ns_per_us },
@@ -847,10 +848,6 @@ fn frameDone(data: ?*anyopaque, callback: ?*c.struct_wl_callback, _: u32) callco
     win.first_ns = 0;
     win.mapped = true;
     if (win.focused) win.focus_settled = true;
-    if (win.frame_wanted) {
-        win.frame_wanted = false;
-        win.emitFrame();
-    }
 }
 
 const frame_listener = listener(c.struct_wl_callback_listener, .{ .done = &frameDone });
@@ -1016,8 +1013,9 @@ fn pointerLeave(data: ?*anyopaque, _: ?*anyopaque, _: u32, _: ?*anyopaque) callc
     if (win.popup.hover_dismiss) win.popup.hover_dismiss = false else win.emit(.leave);
 }
 
-fn pointerMotion(data: ?*anyopaque, _: ?*anyopaque, _: u32, x: i32, y: i32) callconv(.c) void {
+fn pointerMotion(data: ?*anyopaque, _: ?*anyopaque, ms: u32, x: i32, y: i32) callconv(.c) void {
     const win = self(data);
+    win.moved_ms = ms;
     if (win.popup.hover_dismiss) return;
     win.x = fixed(x);
     win.y = fixed(y);
@@ -1053,8 +1051,9 @@ fn axisIndex(axis: u32) usize {
     return if (axis == 0) 1 else 0;
 }
 
-fn pointerAxis(data: ?*anyopaque, _: ?*anyopaque, _: u32, axis: u32, value: i32) callconv(.c) void {
+fn pointerAxis(data: ?*anyopaque, _: ?*anyopaque, t: u32, axis: u32, value: i32) callconv(.c) void {
     const win = self(data);
+    win.moved_ms = t;
     if (axis > 1 or value == 0) return;
     win.axis.delta[axisIndex(axis)] += fixed(value);
     win.axis.pending = true;

@@ -24,6 +24,7 @@ const log = std.log.scoped(.app);
 pub const arena_keep: std.heap.ArenaAllocator.ResetMode = .{ .retain_with_limit = 16 * 1024 };
 const release_ms = 30;
 const blank_frame_ms = 4;
+const retry_ns = 500 * std.time.ns_per_us;
 const quiet_ns = 2 * std.time.ns_per_s;
 const never = std.math.maxInt(u64);
 const fault_step = 256;
@@ -170,6 +171,8 @@ pub const Driver = struct {
     insets: [4]f32 = @splat(0),
     keyboard: units.Rect = .{},
     due_ns: u64 = never,
+    fed_ns: u64 = never,
+    moves: interact_module.Moves = .{},
     faults: u64 = 0,
     refitting: bool = false,
     rest_step: u8 = 0,
@@ -295,8 +298,11 @@ pub const Driver = struct {
     }
 
     pub fn shapeAhead(d: *Driver, list: []const types.Node) void {
+        const composing = d.interact.scenes.len == 0;
+        if (!composing) d.layout.prepare(list);
+        d.text.foreseen = if (composing) null else d.text.turn;
         for (list) |*n| if (n.widget == .text and n.label.len != 0) {
-            if (d.text.shaped >= text_module.Text.shaped_most) return;
+            if (composing and d.text.shaped >= text_module.Text.shaped_most) return;
             _ = d.text.measure(n.label, std.math.inf(f32), &controls.textStyle(n));
         };
     }
@@ -463,6 +469,7 @@ pub const Driver = struct {
         const faulted = if (d.trace) units.faults(.thread) else 0;
         switch (d.rest_step) {
             1 => {
+                d.moves.tell();
                 _ = d.event_arena.reset(arena_keep);
                 _ = d.painter.arena.reset(arena_keep);
                 _ = d.layout.scratch.reset(arena_keep);
@@ -743,7 +750,15 @@ pub const Driver = struct {
             d.window.draw_now = true;
             return;
         }
+        const moves = d.moves;
+        const moved = event == .scroll or (event == .motion and d.interact.down);
+        if (moved) {
+            d.moves.start(if (@hasField(window.Window, "moved_ms")) d.window.moved_ms else null);
+        }
         d.interact.event(arena, scaled);
+        if (@hasField(window.Window, "frame_wanted")) {
+            if (moved and !d.window.frame_wanted) d.moves = moves;
+        }
         if (d.interact.close_asked) return d.host.close(d.host.context, .requested);
         if (d.interact.key_left) {
             d.interact.key_left = false;
@@ -774,6 +789,14 @@ pub const Driver = struct {
         if (d.tipped) d.window.requestFrame(0);
     }
 
+    fn foldNs(d: *const Driver) ?u64 {
+        if (d.fed_ns != d.interact.input_ns or d.interact.drag.local) return null;
+        const period_ns = d.layout.lead_ns;
+        if (d.interact.gap_ns > period_ns + period_ns / 2) return null;
+        const left_ns = d.fed_ns +| period_ns -| units.clock(.MONOTONIC);
+        return if (left_ns > 0) left_ns else null;
+    }
+
     pub fn frame(d: *Driver, ns: u64) void {
         if (d.hidden or d.detached or !d.ready) return d.window.presented(false);
         const style = d.host.style(d.host.context) orelse return d.window.presented(false);
@@ -783,7 +806,7 @@ pub const Driver = struct {
             d.due_ns = @min(d.due_ns, due_ns);
             return d.events.armAt(d.change_timer, d.due_ns);
         }
-        if (d.pacer.due(ns, d.interact.input_ns)) |wait_ns| {
+        if (d.foldNs() orelse d.pacer.due(ns, d.interact.input_ns)) |wait_ns| {
             d.window.presented(false);
             return d.window.requestFrame(loop.ceilMs(wait_ns));
         }
@@ -876,6 +899,10 @@ pub const Driver = struct {
         _ = units.meter.enter(.submit);
         if (@hasField(window.Window, "input_ns")) d.window.input_ns = d.interact.input_ns;
         d.window.presented(d.painter.shown.drawn);
+        if (d.painter.shown.drawn) {
+            d.fed_ns = d.interact.input_ns;
+            d.moves.drew(ns);
+        }
         defer if (d.painter.shown.drawn and !d.reported) {
             d.drawn = true;
             d.reported = true;
@@ -941,9 +968,19 @@ pub const Driver = struct {
         if (again or d.retry()) {
             if (d.release_timer) |t| d.events.disarm(t);
             const blank = !d.painter.shown.drawn and !d.stale and !d.interact.arrival;
+            const waited_ns = ns -| d.interact.input_ns;
+            const fresh = waited_ns < 4 * blank_frame_ms * std.time.ns_per_ms;
+            if (blank and fresh and d.fed_ns != d.interact.input_ns) {
+                d.moves.missed += 1;
+                d.moves.starved = d.moves.from_ns != 0;
+                d.window.draw_now = true;
+                d.due_ns = @min(d.due_ns, units.clock(.MONOTONIC) + retry_ns);
+                return d.events.armAt(d.change_timer, d.due_ns);
+            }
             return d.window.requestFrame(if (blank) blank_frame_ms else 0);
         }
         if (!drawn) return d.window.requestFrame(1);
+        d.moves.from_ns, d.moves.starved = .{ 0, false };
         if (d.release_timer) |t|
             if (going) d.events.disarm(t) else d.events.arm(t, release_ms);
     }
@@ -1404,6 +1441,48 @@ test "a press draws at once in the frame gap, frames wait, a press closes an ove
         d.requestFrame();
         try std.testing.expectEqual(waiting, win.draw_now);
     }
+    const drawn_ns = d.pacer.at_ns;
+    d.stale = false;
+    touch.arrival = false;
+    touch.waiting = false;
+    touch.gap_ns = 0;
+    touch.input_ns = units.clock(.MONOTONIC);
+    d.fed_ns = touch.input_ns;
+    lay.lead_ns = std.time.ns_per_hour;
+    win.frame_wanted = false;
+    d.frame(drawn_ns + std.time.ns_per_min);
+    try std.testing.expect(win.frame_wanted and d.pacer.at_ns == drawn_ns);
+    touch.input_ns += 1;
+    d.frame(drawn_ns + std.time.ns_per_min);
+    try std.testing.expect(d.pacer.at_ns > drawn_ns);
+    const edge_ns = d.pacer.at_ns;
+    d.fed_ns = touch.input_ns;
+    touch.drag.local = true;
+    d.frame(edge_ns + std.time.ns_per_min);
+    try std.testing.expect(d.pacer.at_ns > edge_ns);
+    for ([_]u64{ never, touch.input_ns }) |fed_ns| {
+        d.fed_ns = fed_ns;
+        d.due_ns = never;
+        d.stale = false;
+        touch.arrival = false;
+        painter.shown = .{ .drawn = false, .more = true, .instances = 0, .draws = 0 };
+        d.settle(false, touch.input_ns, touch.input_ns);
+        try std.testing.expectEqual(fed_ns == never, d.due_ns != never);
+    }
+    touch.stale = false;
+    touch.arrival = false;
+    win.frame_wanted = false;
+    const still: window.Scroll = .{
+        .x = 4,
+        .y = 4,
+        .dx = 0,
+        .dy = 0,
+        .lines = @splat(0),
+        .wheel = true,
+        .modifiers = .{},
+    };
+    d.onEvent(.{ .scroll = still });
+    try std.testing.expect(d.moves.inputs == 0);
 }
 
 test "a rest after new input waits one rest delay, starts at the first step and does no work" {

@@ -566,13 +566,14 @@ pub fn release(i: *Interact, arena: Allocator, p: window.Pointer) void {
 }
 
 pub fn cancel(i: *Interact) void {
-    if (i.drag.swiping != null) {
-        if (i.findRef(i.drag.gesture)) |h| {
-            var state = std.heap.ArenaAllocator.init(i.gpa);
-            defer state.deinit();
-            report(i, state.allocator(), h, .cancel);
-        }
-    }
+    var state = std.heap.ArenaAllocator.init(i.gpa);
+    defer state.deinit();
+    if (i.drag.swiping != null) if (i.findRef(i.drag.gesture)) |h| {
+        report(i, state.allocator(), h, .cancel);
+    };
+    if (i.drag.local) if (i.findRef(i.press)) |h| {
+        i.send(state.allocator(), h.s, h.n, .drag, .{ .text = "cancel 0" });
+    };
     i.assign(&i.drag.gesture, 0, null);
     if (comptime glass) _ = letGo(i);
     i.down = false;

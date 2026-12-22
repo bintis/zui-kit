@@ -28,9 +28,21 @@ pub const RailSpec = struct {
     least: f32,
     most: f32,
     collapse_below: f32,
-    compact_width: f32,
-    default_width: f32,
     still_px: f32 = 3,
+};
+
+pub const sidebar_reach = .{ .least = 200, .most = 320 };
+pub const panel_reach = .{ .least = 260, .most = 440 };
+pub const sidebar: RailSpec = .{
+    .least = sidebar_reach.least,
+    .most = sidebar_reach.most,
+    .collapse_below = 140,
+};
+pub const side_panel: PanelSpec = .{
+    .least = panel_reach.least,
+    .most = panel_reach.most,
+    .close_below = 220,
+    .open_past = -60,
 };
 
 pub const RailOutcome = struct {
@@ -70,15 +82,14 @@ pub fn panel(
 
 pub fn rail(
     drag: *Drag,
-    current: ?f32,
+    current: f32,
     compact: bool,
     phase: Phase,
     dx: f32,
     spec: RailSpec,
 ) RailOutcome {
     if (phase == .start) {
-        const wide = current orelse spec.default_width;
-        drag.* = .{ .start_width = if (compact) spec.compact_width else wide, .moved = false };
+        drag.* = .{ .start_width = current };
         return .{ .commit = false };
     }
     drag.moved = drag.moved or @abs(dx) > spec.still_px;
@@ -131,19 +142,13 @@ test "panel splitter handles click toggle, open threshold, clamping, collapse, a
 }
 
 test "rail splitter toggles on click and collapses or clamps on drag" {
-    const spec: RailSpec = .{
-        .least = 200,
-        .most = 320,
-        .collapse_below = 140,
-        .compact_width = 64,
-        .default_width = 232,
-    };
+    const spec = sidebar;
     var drag: Drag = undefined;
     try std.testing.expect(!rail(&drag, 144, false, .start, 0, spec).commit);
     const click = rail(&drag, 144, false, .end, 1, spec);
     try std.testing.expect(click.commit and click.compact.? == true and click.width == null);
-    _ = rail(&drag, 144, true, .start, 0, spec);
-    const expand = rail(&drag, 144, true, .end, 0, spec);
+    _ = rail(&drag, 64, true, .start, 0, spec);
+    const expand = rail(&drag, 64, true, .end, 0, spec);
     try std.testing.expect(expand.commit and expand.compact.? == false);
     _ = rail(&drag, 144, false, .start, 0, spec);
     const grown = rail(&drag, 144, false, .end, 80, spec);

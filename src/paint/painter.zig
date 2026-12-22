@@ -123,6 +123,7 @@ pub const Painter = struct {
         _ = p.arena.reset(.retain_capacity);
         p.top = 0;
         p.depth = 0;
+        p.layers = @splat(.empty);
         p.levels[0] = .{};
         p.loose = 0;
         p.lost = 0;
@@ -358,7 +359,7 @@ pub const Painter = struct {
         p.bounds[p.depth] = rect;
         p.rounds[p.depth] = radius;
         p.tones[p.depth] = tone;
-        p.layers[p.depth] = .empty;
+        p.layers[p.depth].clearRetainingCapacity();
         p.depth += 1;
     }
 
@@ -677,13 +678,14 @@ pub const Painter = struct {
     pub fn pictureAdopt(p: *Painter, key: []const u8, image: pictures.Image) Allocator.Error!void {
         const was = units.meter.enter(.picture);
         defer _ = units.meter.enter(was);
-        return p.canvas.atlas.picture(key, .{
+        try p.canvas.atlas.picture(key, .{
             .format = .rgba8,
             .width = image.width,
             .height = image.height,
             .bytes = image.data,
             .owner = if (image.borrowed) null else pictures.pages,
         });
+        _ = p.canvas.pictureUse(key);
     }
 
     pub fn pictureAdoptFullRes(
@@ -788,6 +790,7 @@ pub const Painter = struct {
     pub fn pictureTrim(p: *Painter) void {
         const limits = p.canvas.atlas.textures.limits orelse return;
         p.canvas.pictureTrim(limits[0] + limits[1]);
+        p.canvas.target.send() catch |err| std.log.warn("the picture copies wait: {t}", .{err});
     }
 
     pub fn writeMemory(p: *Painter, w: *std.Io.Writer, due: bool) std.Io.Writer.Error!bool {
