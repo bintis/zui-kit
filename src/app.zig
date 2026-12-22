@@ -940,6 +940,7 @@ pub const Driver = struct {
         if (d.trace) d.traceMemory(false);
         const late = d.decode_late;
         if (d.decoder) |q| {
+            d.painter.follow(q, loop.WakerRef.from(d.wake));
             const full = d.uploadsFull(q);
             if (late and !full) d.wake.wake();
         }
