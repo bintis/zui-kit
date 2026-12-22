@@ -598,7 +598,7 @@ pub const Ctx = struct {
         const blank = n.widget == .text and n.label.len == 0 and inGrid(c.all, i);
         const str = if (blank) " " else n.label;
         const hidden = n.widget != .text and (n.style.paint orelse &plain).hide_label;
-        const draw = str.len > 0 and !sized and !hidden;
+        const draw = str.len > 0 and !sized and !hidden and n.widget != .image;
         const zero: [2]f32 = .{ 0, 0 };
         const tm = if (draw) c.dmemo[i].label orelse c.l.texts.measure(str, inf, &ts) else zero;
         c.dmemo[i].label = tm;
