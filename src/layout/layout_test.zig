@@ -371,6 +371,28 @@ test "a glide at 160 Hz has each visible row one frame before and a far jump ask
     }
 }
 
+test "a list at rest gets rows past its view once and its first wheel step needs no layout" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var l: Layout = .{ .gpa = std.testing.allocator, .texts = undefined };
+    defer dropScenes(&l);
+    const wrap: types.Style = .{ .width = 200, .height = 400, .scroll_y = true };
+    const wide: types.Style = .{ .full_width = true };
+    var all = [_]Node{
+        fixtures.node("wrap", .container, &wrap),
+        fixtures.node("list", .{ .window_list = list.flat(1000, 0) }, &wide),
+    };
+    adopt(&all);
+    _ = arranged(&l, arena.allocator(), &all);
+    const opened = l.rows(1, "list").?;
+    try std.testing.expect(l.widen(true) and l.stale);
+    _ = arranged(&l, arena.allocator(), &all);
+    l.stale = false;
+    try std.testing.expect(l.rows(1, "list").?.end > opened.end);
+    try std.testing.expect(!l.widen(true) and !l.stale);
+    try std.testing.expect(l.scrollBy(1, "wrap", .{ 0, 0 }, .{ 0, 1 }, 0) and !l.stale);
+}
+
 test "a scroll past the built rows asks for the new rows before the layout and not after it" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();

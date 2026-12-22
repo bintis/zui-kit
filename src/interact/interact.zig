@@ -164,6 +164,7 @@ pub const Interact = struct {
     rows: std.HashMapUnmanaged(u64, Rows, units.Hashed, 80) = .empty,
     stamp: u32 = 0,
     stale: bool = false,
+    unhovered: bool = false,
     dirty: [2]Rect = @splat(.{}),
     asked: std.StringHashMapUnmanaged(bool) = .empty,
     arrival: bool = false,
@@ -362,7 +363,12 @@ pub const Interact = struct {
                 i.tip = .{};
                 i.setHover(null);
             },
-            .scroll => |s| lost = ptr.scroll(i, s),
+            .scroll => |s| {
+                const calm = !i.stale;
+                lost = ptr.scroll(i, s);
+                const slid = !i.layout.stale and i.layout.motions.items.len == 0;
+                if (calm and slid and i.stale) i.stale, i.unhovered = .{ false, true };
+            },
             .files => |paths| ptr.files(i, arena, paths),
             .key => |k| kbd.key(i, arena, k),
             .focus => |on| {

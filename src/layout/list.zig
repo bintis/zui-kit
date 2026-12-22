@@ -209,6 +209,27 @@ pub fn foresee(l: *layout.Layout, now_ns: u64) bool {
     return changed;
 }
 
+pub fn widen(l: *layout.Layout, again: bool) bool {
+    var short = false;
+    var scenes = l.scenes.valueIterator();
+    while (scenes.next()) |sc| {
+        var entries = sc.map.valueIterator();
+        while (entries.next()) |e| {
+            const fixed = e.seen != sc.tick or e.pinned or e.target != null;
+            if (fixed or (e.rested and !again)) continue;
+            const glide = e.glide[1];
+            const at: f32 = if (glide.active) @floatCast(glide.to) else e.scroll[1];
+            const step = e.view[1] / 8;
+            const lo, const hi = e.reach[1];
+            if (lo <= @max(0, at - step) and hi >= @min(e.limit[1], at + step)) continue;
+            e.rested, e.jumped = .{ true, false };
+            short = true;
+        }
+    }
+    l.stale = l.stale or short;
+    return short;
+}
+
 test "the first layout of a grid gives per_row columns that fill the width" {
     const widths = [_]f32{ 1900, 1200 };
     const counts = [_]u32{ 8, 5, 12 };

@@ -172,6 +172,7 @@ pub const Driver = struct {
     keyboard: units.Rect = .{},
     due_ns: u64 = never,
     fed_ns: u64 = never,
+    wide_ns: u64 = never,
     moves: interact_module.Moves = .{},
     faults: u64 = 0,
     refitting: bool = false,
@@ -604,6 +605,11 @@ pub const Driver = struct {
             units.faults(.thread) -| release_flt,
         });
         if (d.interact.down) return d.armRelease();
+        const again = d.wide_ns != d.interact.input_ns;
+        if (!d.hidden and !d.detached and d.layout.widen(again)) {
+            d.wide_ns = d.interact.input_ns;
+            return d.interact.redraw();
+        }
         if (d.rest_step != 0) d.events.arm(d.rest_timer, release_ms);
         d.text.fonts.release();
         if (d.host.rest) |f| f(d.host.context);
@@ -832,6 +838,7 @@ pub const Driver = struct {
             d.interact.texts.turn +%= 1;
             d.stale = false;
             d.interact.stale = false;
+            d.interact.unhovered = false;
             d.layout.stale = false;
             d.layout.due = std.math.inf(f64);
             d.layout.busy = false;
@@ -944,7 +951,9 @@ pub const Driver = struct {
         const calm = (ns -| d.interact.input_ns) / std.time.ns_per_ms >= features.active.rest_ms;
         const pending = calm and d.interact.texts.shaped > text_module.Text.shaped_most;
         const due = d.layout.due * 1e6 <= @as(f64, @floatFromInt(ns)) and !d.painter.moving();
-        if (d.layout.busy or due) d.stale = true;
+        const left = d.interact.unhovered and d.painter.shown.drawn;
+        if (left) d.interact.unhovered = false;
+        if (d.layout.busy or due or left) d.stale = true;
         if (pending) d.interact.arrival = true;
         const again = d.stale or d.interact.arrival or d.painter.moving();
         const step_ns = d.painter.shown.step_ns +| ns;
