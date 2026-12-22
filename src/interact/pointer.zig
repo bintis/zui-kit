@@ -31,7 +31,6 @@ pub const Drag = struct {
     axis: ?u1 = null,
     grab: f32 = 0,
     local: bool = false,
-    level: bool = false,
     head: ?Head = null,
     width: f32 = 0,
     to: u32 = 0,
@@ -496,7 +495,6 @@ pub fn release(i: *Interact, arena: Allocator, p: window.Pointer) void {
         i.send(arena, h.s, h.n, .drag, .{ .text = ended });
     };
     i.drag.local = false;
-    i.drag.level = false;
     const landing: ?Landing = if (comptime glass) letGo(i) else null;
     const pressed = i.press;
     i.press = null;
@@ -763,8 +761,7 @@ pub fn motion(i: *Interact, arena: Allocator, p: window.Pointer) void {
     if (ted.drag(i)) return;
     if (i.findRef(i.press)) |h| {
         if (comptime glass) pull(i, h);
-        i.drag.level = isRange(&i.scenes[h.s].list[h.n]);
-        if (i.drag.level) return rangeAt(i, arena, h);
+        if (isRange(&i.scenes[h.s].list[h.n])) return rangeAt(i, arena, h);
     }
     dragMove(i, arena);
 }
@@ -1185,11 +1182,11 @@ test "a range drag follows the pointer, sends each step and the final step; a lo
     probe.sent = "";
     motion(i, arena, .{ .x = 90.2, .y = 15, .button = 1 });
     try std.testing.expectEqualStrings("", probe.sent);
-    try std.testing.expect(v.live.?.held and v.live.?.value > shown and i.drag.level);
+    try std.testing.expect(v.live.?.held and v.live.?.value > shown);
     try std.testing.expectEqual(v.live.?.value, list[0].widget.range.value);
     release(i, arena, .{ .x = 90.2, .y = 15, .button = 1 });
     try std.testing.expectEqualStrings("level", probe.sent);
-    try std.testing.expect(!v.live.?.held and !i.drag.level);
+    try std.testing.expect(!v.live.?.held);
     try std.testing.expectApproxEqAbs(@as(f64, 0.96), v.live.?.value, 1e-9);
     try std.testing.expectEqual(v.live.?.value, list[0].widget.range.value);
     const gone = try arena.dupe(root.Node, &list);

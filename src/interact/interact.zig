@@ -27,7 +27,6 @@ pub const Input = types.Input;
 pub const Error = Allocator.Error;
 
 pub const look_hold_ns: u64 = std.time.ns_per_ms;
-pub const echo_hold_ns: u64 = 6 * std.time.ns_per_ms;
 
 pub const LiveUpdate = union(enum) {
     range: struct { node: *const Node, value: f64 },
@@ -345,11 +344,6 @@ pub const Interact = struct {
 
     pub fn heldUntil(i: *const Interact) ?u64 {
         return if (i.waiting and units.clock(.MONOTONIC) < i.hold_ns) i.hold_ns else null;
-    }
-
-    pub fn echoUntil(i: *const Interact) ?u64 {
-        const due_ns = i.input_ns +| echo_hold_ns;
-        return if (i.down and i.drag.level and units.clock(.MONOTONIC) < due_ns) due_ns else null;
     }
 
     pub fn redraw(i: *Interact) void {

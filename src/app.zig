@@ -272,7 +272,6 @@ pub const Driver = struct {
         if (d.ready and !d.detached) {
             d.stale = true;
             if (d.hidden) return;
-            if (d.interact.echoUntil()) |due_ns| return d.wakeAt(due_ns);
             if (d.interact.waiting) d.window.draw_now = true;
             d.window.requestFrame(0);
             d.armRelease();
@@ -618,11 +617,6 @@ pub const Driver = struct {
         if (d.release_timer) |t| d.events.arm(t, release_ms);
     }
 
-    fn wakeAt(d: *Driver, due_ns: u64) void {
-        d.due_ns = @min(d.due_ns, due_ns);
-        d.events.armAt(d.change_timer, d.due_ns);
-    }
-
     fn waken(d: *Driver, now: i64) ?i64 {
         if (!d.ready) return null;
         const mono = units.clock(.MONOTONIC);
@@ -630,7 +624,6 @@ pub const Driver = struct {
         if (d.painter.due_ns <= mono) d.interact.arrival = true;
         if (d.painter.due_ns <= mono) d.painter.due_ns = never;
         if (d.due_ns == never) return null;
-        if (d.due_ns <= mono) d.due_ns = d.interact.echoUntil() orelse d.due_ns;
         if (d.due_ns > mono) return now + @as(i64, @intCast(loop.ceilMs(d.due_ns - mono)));
         d.due_ns = never;
         d.window.requestFrame(0);
@@ -787,7 +780,8 @@ pub const Driver = struct {
         if (d.interact.heldUntil()) |due_ns| {
             d.window.presented(false);
             d.window.draw_now = true;
-            return d.wakeAt(due_ns);
+            d.due_ns = @min(d.due_ns, due_ns);
+            return d.events.armAt(d.change_timer, d.due_ns);
         }
         if (d.pacer.due(ns, d.interact.input_ns)) |wait_ns| {
             d.window.presented(false);
@@ -1410,19 +1404,6 @@ test "a press draws at once in the frame gap, frames wait, a press closes an ove
         d.requestFrame();
         try std.testing.expectEqual(waiting, win.draw_now);
     }
-    touch.down = true;
-    touch.drag.level = true;
-    touch.input_ns = units.clock(.MONOTONIC) + std.time.ns_per_hour;
-    d.stale = false;
-    d.due_ns = never;
-    win.frame_wanted = false;
-    d.requestFrame();
-    try std.testing.expect(d.stale and !win.frame_wanted);
-    try std.testing.expectEqual(touch.input_ns + interact_module.echo_hold_ns, d.due_ns);
-    touch.input_ns = 0;
-    d.due_ns = 0;
-    d.timed();
-    try std.testing.expect(win.frame_wanted and d.due_ns == never);
 }
 
 test "a rest after new input waits one rest delay, starts at the first step and does no work" {
