@@ -280,9 +280,9 @@ pub const Driver = struct {
             d.stale = true;
             if (d.hidden) return;
             const i = d.interact;
-            const end_ns = i.input_ns +| d.layout.lead_ns;
-            const tapped = d.tap_ns == i.input_ns and units.clock(.MONOTONIC) < end_ns;
-            if (i.waiting or (tapped and i.scenes.len != 0)) d.window.draw_now = true;
+            const tapped = i.scenes.len != 0 and d.tap_ns == i.input_ns and
+                units.clock(.MONOTONIC) < i.input_ns +| d.layout.lead_ns;
+            if (i.waiting or tapped) d.window.draw_now = true;
             d.window.requestFrame(0);
             d.armRelease();
         }
