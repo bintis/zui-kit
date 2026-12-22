@@ -27,6 +27,7 @@ const release_ms = 30;
 const blank_frame_ms = 4;
 const retry_ns = 500 * std.time.ns_per_us;
 const quiet_ns = 2 * std.time.ns_per_s;
+const look_ns = 3 * std.time.ns_per_ms;
 const never = std.math.maxInt(u64);
 const fault_step = 256;
 pub const frame_keep: std.heap.ArenaAllocator.ResetMode = .{ .retain_with_limit = 256 * 1024 };
@@ -177,6 +178,7 @@ pub const Driver = struct {
     due_ns: u64 = never,
     fed_ns: u64 = never,
     sent: [3]u64 = @splat(0),
+    ends: [2]u64 = @splat(0),
     moves: interact_module.Moves = .{},
     faults: u64 = 0,
     refitting: bool = false,
@@ -815,14 +817,15 @@ pub const Driver = struct {
     pub fn frame(d: *Driver, ns: u64) void {
         if (d.hidden or d.detached or !d.ready) return d.window.presented(false);
         const style = d.host.style(d.host.context) orelse return d.window.presented(false);
-        if (d.interact.heldUntil()) |held_ns| {
-            const gated = @hasField(window.Window, "frames");
-            const at_ns: ?u64 = if (gated) d.window.frames.vsync_ns else null;
-            const last_ns = (at_ns orelse 0) +| d.layout.lead_ns -| 2 * d.cost_ns;
-            if (last_ns > units.clock(.MONOTONIC)) d.interact.hold_ns = @min(held_ns, last_ns);
+        const i = d.interact;
+        if (i.waiting and i.hold_ns != 0 and d.fed_ns != i.input_ns) {
+            const slot_ns = if (d.layout.lead_ns > 0) d.layout.lead_ns else look_ns;
+            i.hold_ns = i.input_ns +| (@min(slot_ns, look_ns) -| d.cost_ns);
+        }
+        if (i.heldUntil()) |held_ns| {
             d.window.presented(false);
             d.window.draw_now = true;
-            d.due_ns = @min(d.due_ns, d.interact.hold_ns);
+            d.due_ns = @min(d.due_ns, held_ns);
             return d.events.armAt(d.change_timer, d.due_ns);
         }
         if (d.foldNs() orelse d.pacer.due(ns, d.interact.input_ns)) |wait_ns| {
@@ -839,7 +842,11 @@ pub const Driver = struct {
         if (!d.interact.takeArrival() and !whole) return d.settle(d.interact.show(), begun, ns);
         if (d.decoder) |q| q.paint +%= 1;
         d.interact.texts.trimLayouts(384);
-        if (!whole) return d.settle(d.interact.paint(), begun, ns);
+        if (!whole) {
+            d.settle(d.interact.paint(), begun, ns);
+            if (d.painter.shown.drawn) d.cost_ns = units.clock(.MONOTONIC) -| ns;
+            return;
+        }
         var arena = d.frame_arena.allocator();
         const area = d.painter.area;
         const look = lookOf(&d.painter.stage, style.look);
@@ -900,6 +907,10 @@ pub const Driver = struct {
         }
         d.painter.theme = style.theme;
         d.painter.look = look;
+        if (d.sent[0] == 0) {
+            d.ends[0] = units.clock(.THREAD_CPUTIME_ID);
+            units.meter.submit_ns = 0;
+        }
         d.settle(d.interact.paint(), begun, ns);
         if (d.due_ns == never) d.timed();
     }
@@ -921,7 +932,6 @@ pub const Driver = struct {
         if (@hasField(window.Window, "input_ns")) d.window.input_ns = d.interact.input_ns;
         d.window.presented(d.painter.shown.drawn);
         if (d.painter.shown.drawn) {
-            d.cost_ns = units.clock(.MONOTONIC) -| ns;
             d.fed_ns = d.interact.input_ns;
             d.moves.drew(ns);
             if (d.sent[0] == 0) d.noteSent();
@@ -1016,6 +1026,7 @@ pub const Driver = struct {
     fn noteSent(d: *Driver) void {
         const cpu_ns = units.clock(.THREAD_CPUTIME_ID);
         d.sent = .{ units.clock(.MONOTONIC), cpu_ns, d.text.atlas.spent };
+        d.ends[1] = units.meter.submit_ns;
         if (@hasField(window.Window, "frames")) d.window.frames.seen_ns = 0;
     }
 
@@ -1354,20 +1365,19 @@ test "a press draws at once in the frame gap, frames wait, a press closes an ove
     const held_ns = d.pacer.at_ns;
     touch.arrival = false;
     touch.waiting = true;
-    touch.hold_ns = units.clock(.MONOTONIC) + std.time.ns_per_hour;
-    win.draw_now = false;
-    d.frame(touch.hold_ns);
-    try std.testing.expect(win.draw_now and d.due_ns == touch.hold_ns);
-    try std.testing.expectEqual(held_ns, d.pacer.at_ns);
-    lay.lead_ns = 30 * std.time.ns_per_min;
-    if (@hasField(window.Window, "frames")) {
-        const last_ns = units.clock(.MONOTONIC) + lay.lead_ns;
-        win.frames.vsync_ns = last_ns + 2 * d.cost_ns - lay.lead_ns;
-        d.frame(touch.hold_ns);
-        try std.testing.expect(touch.hold_ns == last_ns and d.due_ns == last_ns);
+    touch.input_ns = units.clock(.MONOTONIC) + std.time.ns_per_hour;
+    d.cost_ns = std.time.ns_per_ms;
+    const first_ns = touch.input_ns + look_ns - d.cost_ns;
+    for ([_]u64{ 0, std.time.ns_per_s, look_ns - 1 }, [_]u64{ 0, 0, 1 }) |period_ns, sooner_ns| {
+        lay.lead_ns, touch.hold_ns, d.due_ns = .{ period_ns, 1, never };
+        win.draw_now = false;
+        d.frame(touch.input_ns);
+        try std.testing.expect(win.draw_now and d.due_ns == first_ns - sooner_ns);
+        try std.testing.expectEqual(d.due_ns, touch.hold_ns);
+        try std.testing.expectEqual(held_ns, d.pacer.at_ns);
     }
     touch.waiting = false;
-    d.frame(touch.hold_ns);
+    d.frame(touch.hold_ns + std.time.ns_per_hour);
     try std.testing.expect(d.pacer.at_ns > held_ns and d.due_ns == never);
     win.frame_wanted = false;
     painter.shown.step_ns = 9 * std.time.ns_per_ms;

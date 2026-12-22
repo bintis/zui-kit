@@ -152,10 +152,14 @@ pub fn MeterOf(comptime Part: type) type {
         wall_at_ns: u64 = 0,
         spent: Spent = .initFill(0),
         wall: Spent = .initFill(0),
+        submit_ns: u64 = 0,
 
         pub const Spent = std.EnumArray(Part, u64);
 
         pub inline fn enter(m: *@This(), phase: Part) Part {
+            if (Part == Phase) if (phase == .submit and m.submit_ns == 0) {
+                m.submit_ns = clock(.THREAD_CPUTIME_ID);
+            };
             if (!m.on) return .event;
             const wall_ns = if (m.walled) clock(.MONOTONIC) else 0;
             return m.step(phase, clock(.THREAD_CPUTIME_ID), wall_ns);
