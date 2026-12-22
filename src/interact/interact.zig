@@ -221,7 +221,9 @@ pub const Interact = struct {
                 const covered = built != 0 and head <= rows.first and rows.end <= built;
                 const held = got[0] <= rows.first and rows.end <= got[0] + got[1];
                 const resting = slot.found_existing and moved == 0 and old.rows.top != rows.top;
-                const near = covered and !resting and (moved == 0 or (head <= lo and hi <= built));
+                const ample = got[0] <= rows.first -| 8 and
+                    @min(wl.total, rows.end +| 8) <= got[0] + got[1];
+                const near = !resting and (if (moved == 0) covered else ample);
                 if (slot.found_existing) {
                     const same = std.meta.eql(old.rows, rows);
                     const laid = old.laid.first == rows.first and old.laid.end == rows.end;
