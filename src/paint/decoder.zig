@@ -24,6 +24,7 @@ pub const Ask = struct {
 };
 
 const ready_bytes = 2 << 20;
+const picture_bytes = pictures.edge * pictures.edge * 4;
 
 pub const Queue = struct {
     gpa: std.mem.Allocator,
@@ -37,6 +38,7 @@ pub const Queue = struct {
     done: std.ArrayList(Ask) = .empty,
     pipelines: ?[]u8 = null,
     paint: u32 = 0,
+    uploading: std.atomic.Value(usize) = .init(0),
 
     pub fn push(q: *Queue, to: loop.WakerRef, url: []const u8, skip: usize) !?Ask {
         return q.pushFullRes(to, url, skip, false);
@@ -71,13 +73,24 @@ pub const Queue = struct {
     }
 
     pub fn isFull(q: *const Queue, count: usize, bytes: usize) bool {
-        return count >= q.ready or bytes >= ready_bytes;
+        return count >= q.ready or bytes > ready_bytes - picture_bytes;
+    }
+
+    fn waiting(q: *const Queue, next: ?pictures.Image) usize {
+        var bytes = q.uploading.load(.monotonic) + if (next) |image| image.data.len else 0;
+        for (q.done.items) |ask| bytes += if (ask.image) |image| image.data.len else 0;
+        return bytes;
     }
 
     fn hasRoom(q: *const Queue, next: ?pictures.Image) bool {
-        var bytes: usize = if (next) |image| image.data.len else 0;
-        for (q.done.items) |ask| bytes += if (ask.image) |image| image.data.len else 0;
-        return !q.isFull(q.done.items.len, bytes);
+        return !q.isFull(q.done.items.len, q.waiting(next));
+    }
+
+    pub fn tell(q: *Queue, held: *usize, bytes: usize) void {
+        const was = held.*;
+        held.* = bytes;
+        _ = q.uploading.fetchAdd(bytes -% was, .monotonic);
+        if (bytes < was) if (q.data) |waker| waker.wake();
     }
 
     pub fn take(q: *Queue, list: *std.ArrayList(Ask), to: ?loop.WakerRef) ?Ask {
@@ -110,7 +123,8 @@ pub const Queue = struct {
         var at = q.items.items.len;
         const last = if (at == 0) 0 else q.items.items[at - 1].paint;
         while (at > 0 and q.items.items[at - 1].paint == last) at -= 1;
-        const newest = if (q.items.items.len == 0) null else q.items.orderedRemove(at);
+        const none = q.items.items.len == 0 or q.isFull(0, q.waiting(null));
+        const newest = if (none) null else q.items.orderedRemove(at);
         q.lock.unlock();
         var got = newest orelse return;
         got.image = if (got.full_res)
@@ -285,6 +299,10 @@ test "two decoded pictures of 512 px leave no room for a third" {
     var image: pictures.Image = .{ .width = 512, .height = 512, .data = pixels };
     image.borrowed = true;
     try std.testing.expect(q.hasRoom(image));
+    var uploads: usize = 0;
+    q.tell(&uploads, 2 * pixels.len);
+    try std.testing.expect(!q.hasRoom(null));
+    q.tell(&uploads, 0);
     for (0..2) |_| {
         try std.testing.expect(q.hasRoom(null));
         const url = try gpa.dupe(u8, "/a");

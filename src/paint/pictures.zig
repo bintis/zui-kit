@@ -136,11 +136,14 @@ fn premultiply(dst: []u8, src: []const u8) void {
 fn reduce(image: Image, limit: u32) ?Image {
     const longest = @max(image.width, image.height);
     if (longest <= limit) return image;
-    defer image.release();
     const step = (longest + limit - 1) / limit;
     const width = @max(image.width / step, 1);
     const height = @max(image.height / step, 1);
-    const out = pages.alloc(u8, @as(usize, width) * height * 4) catch return null;
+    const len = @as(usize, width) * height * 4;
+    const out: []u8 = if (image.borrowed)
+        pages.alloc(u8, len) catch return null
+    else
+        @constCast(image.data);
     for (0..height) |y| for (0..width) |x| {
         const r_end = @min((y + 1) * step, image.height);
         const c_end = @min((x + 1) * step, image.width);
@@ -151,7 +154,11 @@ fn reduce(image: Image, limit: u32) ?Image {
         };
         for (out[(y * width + x) * 4 ..][0..4], sum) |*ch, t| ch.* = @intCast((t + n / 2) / n);
     };
-    return .{ .width = width, .height = height, .data = out };
+    const data = pages.realloc(out, len) catch {
+        pages.free(out);
+        return null;
+    };
+    return .{ .width = width, .height = height, .data = data };
 }
 
 fn pngDecoded(bytes: []const u8, limit: u32) ?Image {

@@ -154,6 +154,7 @@ pub const Driver = struct {
     wake_watcher: loop.Watcher = .{},
     decoder: ?*paint.decoder.Queue = null,
     decode_late: bool = false,
+    uploading: usize = 0,
     frame_arena: std.heap.ArenaAllocator,
     event_arena: std.heap.ArenaAllocator,
     overlay_arena: std.heap.ArenaAllocator,
@@ -255,6 +256,7 @@ pub const Driver = struct {
         const wref = loop.WakerRef.from(d.wake);
         d.wake.release();
         if (d.decoder) |q| {
+            q.tell(&d.uploading, 0);
             inline for (.{ &q.items, &q.done }) |list| {
                 while (q.take(list, wref)) |ask| q.free(ask);
             }
@@ -392,13 +394,16 @@ pub const Driver = struct {
             d.interact.forget(ask.url);
             q.free(ask);
         }
-        if (d.hidden) if (q.data) |data| data.wake();
+        if (!d.hidden) return;
+        q.tell(&d.uploading, 0);
+        if (q.data) |data| data.wake();
     }
 
-    fn uploadsFull(d: *const Driver, q: *const paint.decoder.Queue) bool {
+    fn uploadsFull(d: *Driver, q: *paint.decoder.Queue) bool {
         const uploads = d.painter.canvas.atlas.textures.uploads.items;
         var bytes: usize = 0;
         for (uploads) |upload| bytes += upload.bytes.len;
+        q.tell(&d.uploading, bytes);
         return q.isFull(uploads.len, bytes);
     }
 
@@ -895,7 +900,8 @@ pub const Driver = struct {
         if (d.trace) d.traceMemory(false);
         const late = d.decode_late;
         if (d.decoder) |q| {
-            if (late and !d.uploadsFull(q)) d.wake.wake();
+            const full = d.uploadsFull(q);
+            if (late and !full) d.wake.wake();
         }
         if (d.interact.texts.atlas.torn) d.interact.arrival = true;
         const calm = (ns -| d.interact.input_ns) / std.time.ns_per_ms >= features.active.rest_ms;
