@@ -462,20 +462,36 @@ pub fn paintAll(i: *root.Interact) bool {
     i.dirty = @splat(.{});
     const a: usize = @intFromBool(!(dirty[0].w > 0) and dirty[1].w > 0);
     const b: usize = a + @intFromBool(dirty[0].w > 0) + @intFromBool(dirty[1].w > 0);
-    if (!i.painter.begin(dirty[a..b])) return false;
+    const p = i.painter;
+    const alone = i.turn == .tip;
+    i.turn = if (alone) .owed else .whole;
+    p.scene = p.canvas.scene(1);
+    defer p.scene = p.canvas.scene(0);
+    if (!p.begin(dirty[a..b])) return false;
+    const pages = i.scenes[0..root.pagesOf(i.scenes)];
+    for (i.scenes[pages.len..]) |sc| for (tiers) |tier| walk(i, sc, tier[0], tier[1]);
+    if (alone) {
+        if (p.present(i.layout.motions.items)) i.layout.motions.clearRetainingCapacity();
+        i.arrival = true;
+        return p.drawn();
+    }
+    p.scene.end();
+    for (i.layout.motions.items) |m| p.animate(m) catch {};
+    p.scene = p.canvas.scene(0);
+    p.scene.begin();
     var tops: [32]i32 = @splat(std.math.maxInt(i32));
-    for (i.scenes[0..@min(i.scenes.len, tops.len)], 0..) |sc, s| {
+    for (pages[0..@min(pages.len, tops.len)], 0..) |sc, s| {
         tops[s] = std.math.minInt(i32);
         for (sc.boxes) |*box| if (box.shown and !box.hidden) {
             tops[s] = @max(tops[s], box.layer);
         };
     }
-    for (tiers, 0..) |tier, k| for (i.scenes, 0..) |sc, s| {
+    for (tiers, 0..) |tier, k| for (pages, 0..) |sc, s| {
         scrimOf(i, k, s);
         if (s >= tops.len or tops[s] >= tier[0]) walk(i, sc, tier[0], tier[1]);
     };
     dragLine(i);
-    if (i.painter.present(i.layout.motions.items)) {
+    if (p.present(i.layout.motions.items)) {
         i.layout.motions.clearRetainingCapacity();
     } else i.arrival = true;
     turnStage(i);

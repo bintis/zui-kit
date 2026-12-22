@@ -74,6 +74,13 @@ pub const Ref = struct { scene: u32, id: []u8 };
 pub const Hit = struct { s: usize, n: u32 };
 const Spot = struct { frame: u32 = types.none, at: [2]f32 = .{ 0, 0 }, sway: f32 = 0 };
 
+pub fn pagesOf(scenes: []const Scene) usize {
+    if (scenes.len == 0) return 0;
+    const last = scenes[scenes.len - 1].list;
+    const tipped = last.len != 0 and std.mem.eql(u8, last[0].id, "tooltip");
+    return scenes.len - @intFromBool(tipped);
+}
+
 fn swayOf(m: *const types.Motion) f32 {
     if (m.layout != null or m.timeline != null) return std.math.inf(f32);
     var far: f32 = 0;
@@ -99,6 +106,8 @@ pub const Interact = struct {
     layout: *layout.Layout,
     sink: Sink,
     scenes: []const Scene = &.{},
+    pages: usize = 0,
+    turn: enum { whole, tip, owed } = .whole,
     rows: std.HashMapUnmanaged(u64, Rows, units.Hashed, 80) = .empty,
     stamp: u32 = 0,
     stale: bool = false,
@@ -182,6 +191,10 @@ pub const Interact = struct {
     }
 
     pub fn setScenes(i: *Interact, scenes: []const Scene) void {
+        const pages = pagesOf(scenes);
+        const kept = pages != scenes.len and i.scenes.len != 0 and pages == i.pages;
+        i.turn = if (kept and i.turn != .owed) .tip else .whole;
+        i.pages = pages;
         i.scenes = scenes;
         i.wheel = null;
         if (i.tip.id != 0) i.tip.text = found: {
@@ -870,6 +883,24 @@ test "a press inside a clipped row of a list that slid on the GPU hits the contr
     try std.testing.expectEqual(@as(u32, 4), i.hit(.{ 15, 30 }).?.n);
     try std.testing.expectEqual(@as(u32, 3), i.hit(.{ 60, 30 }).?.n);
     try std.testing.expectEqual(@as(u32, 6), i.hit(.{ 15, 70 }).?.n);
+}
+
+test "a tip over kept pages is painted alone, then the pages get their paint" {
+    const list = [_]Node{fixtures.button("go")};
+    const tip = [_]Node{fixtures.node("tooltip", .container, &fixtures.plain)};
+    const boxes = [_]Box{fixtures.box(0, 0, 10, 10, 0)};
+    const scenes = [_]Scene{
+        .{ .id = 1, .list = &list, .boxes = &boxes },
+        .{ .id = 2, .list = &tip, .boxes = &boxes },
+    };
+    var i = fixtures.interact(std.testing.allocator, .{});
+    for ([_]usize{ 1, 2, 1, 0, 2 }, [_]bool{ false, true, false, false, false }) |count, alone| {
+        i.setScenes(scenes[0..count]);
+        try std.testing.expectEqual(alone, i.turn == .tip);
+    }
+    i.turn = .owed;
+    i.setScenes(&scenes);
+    try std.testing.expect(i.turn == .whole);
 }
 
 test "a covered list asks one more frame when its rows move and sends its top row at rest" {
