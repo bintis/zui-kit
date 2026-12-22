@@ -344,7 +344,8 @@ pub const Interact = struct {
         };
         if (urgent) {
             const at_ns = units.clock(.MONOTONIC);
-            i.gap_ns = if (e == .motion) at_ns -| i.input_ns else std.math.maxInt(u64);
+            const run = e == .motion or e == .scroll;
+            i.gap_ns = if (run) at_ns -| i.input_ns else std.math.maxInt(u64);
             i.input_ns = at_ns;
             i.win.draw_now = true;
         }
@@ -381,6 +382,8 @@ pub const Interact = struct {
             .frame, .close, .disconnected, .token, .appearance, .paste_image => {},
             .lifecycle, .surface, .insets, .keyboard => {},
         }
+        const glides = lost and e == .scroll and e.scroll.wheel and !i.layout.reduced;
+        if (glides) i.gap_ns = std.math.maxInt(u64);
         if (!lost or i.layout.pointed.key == 0) return;
         const menu = ptr.openPopup(i) orelse return;
         const sc = i.scenes[menu.s];
@@ -818,6 +821,33 @@ test "a popup that takes the focus inside a focus width box asks for a layout pa
     l.mark(&l.focus, 1, i.focused());
     _ = l.arrange(state.allocator(), task);
     try std.testing.expectEqual(3, l.scenes.getPtr(1).?.focus);
+}
+
+test "a wheel step with no glide keeps its input gap and a gliding step drops it" {
+    const page: types.Style = .{ .scroll_y = true };
+    const list = [_]Node{fixtures.node("list", .container, &page)};
+    const boxes = [_]Box{fixtures.box(0, 0, 100, 100, 0)};
+    var events: @import("loop").Loop = try .init(std.testing.allocator, .{});
+    defer events.deinit();
+    var win = try fixtures.idleWindow(&events);
+    var l: layout.Layout = .{ .gpa = std.testing.allocator, .texts = undefined };
+    defer {
+        var it = l.scenes.valueIterator();
+        while (it.next()) |sc| sc.map.deinit(l.gpa);
+        l.scenes.deinit(l.gpa);
+    }
+    try l.scenes.put(l.gpa, 1, .{});
+    const map = &l.scenes.getPtr(1).?.map;
+    try map.put(l.gpa, hash(0, "list"), .{ .limit = .{ 0, 200 }, .view = .{ 100, 100 } });
+    const scenes = [_]Scene{.{ .id = 1, .list = &list, .boxes = &boxes }};
+    var i = fixtures.interact(l.gpa, .{ .win = &win, .layout = &l, .scenes = &scenes });
+    const step: window.Scroll =
+        .{ .x = 5, .y = 5, .dx = 0, .dy = 1, .lines = .{ 0, 1 }, .wheel = true, .modifiers = .{} };
+    for ([_]bool{ true, false }) |still| {
+        l.reduced = still;
+        i.event(l.gpa, .{ .scroll = step });
+        try std.testing.expectEqual(still, i.gap_ns != std.math.maxInt(u64));
+    }
 }
 
 test "a point over a sliding list is tested at the place where the row is drawn" {
