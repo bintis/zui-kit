@@ -18,6 +18,7 @@ const Allocator = std.mem.Allocator;
 const Style = text.Style;
 const Rect = text.Rect;
 const Held = std.HashMapUnmanaged(u64, *Layout, units.Hashed, 80);
+const kept_turns = 4;
 
 pub const Text = struct {
     gpa: Allocator,
@@ -95,10 +96,11 @@ pub const Text = struct {
         for (t.atlas.pages.items) |*page| page.used = false;
         t.atlas.torn = false;
         if (t.layouts.count() <= most) return;
+        const age: u16 = if (most == 0) 0 else kept_turns;
         for ([_]*Held{ &t.layouts, &t.shapes }) |map| {
             const before = map.count();
             var it = map.iterator();
-            while (it.next()) |entry| if (entry.value_ptr.*.seen != t.turn) {
+            while (it.next()) |entry| if (t.turn -% entry.value_ptr.*.seen > age) {
                 entry.value_ptr.*.destroy(t.gpa);
                 map.removeByPtr(entry.key_ptr);
             };
@@ -190,9 +192,9 @@ pub const Text = struct {
         _ = t.scratch.reset(.retain_capacity);
         const arena = t.scratch.allocator();
         const source = t.shapes.get(base) orelse fresh: {
-            units.note("shapes");
             t.shaped +|= @intFromBool(t.ahead or t.shaped < shaped_most);
             if (t.ahead and t.shaped > shaped_most) return null;
+            units.note("shapes");
             if (!std.unicode.utf8ValidateSlice(bytes)) return null;
             const shaped = shape.shape(&t.fonts, t.buffer, arena, bytes, style) catch return null;
             const paragraph = shaped orelse return null;
@@ -326,6 +328,20 @@ test "a rest trim keeps the layouts of the last frame at each rest and drops the
     try std.testing.expectEqual(@as(u32, 1), t.layouts.count());
     t.trim(false);
     try std.testing.expectEqual(@as(u32, 0), t.layouts.count());
+}
+
+test "a trim over the cap keeps the layouts of the last turns" {
+    const gpa = std.testing.allocator;
+    const t = try Text.open(gpa, undefined);
+    defer t.close();
+    for ([_]u16{ 0, kept_turns, kept_turns + 1 }, 0..) |age, key| {
+        const held = try gpa.create(Layout);
+        held.* = .{ .seen = t.turn -% age };
+        try t.layouts.put(gpa, key, held);
+    }
+    t.trimLayouts(1);
+    try std.testing.expectEqual(@as(u32, 2), t.layouts.count());
+    try std.testing.expect(t.layouts.get(2) == null);
 }
 
 test "a hidden rest trim keeps the layouts of the last frame without their atlas slots" {
