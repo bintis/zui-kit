@@ -122,6 +122,7 @@ pub fn create(win: *L.Window, output: ?usize) error{Unavailable}!void {
     }
     p.parent = c.wl_compositor_create_surface(win.compositor);
     p.child = c.wl_subcompositor_get_subsurface(win.subcompositor, win.wl_surface, p.parent);
+    c.wl_subsurface_set_sync(p.child);
     if (c.wl_compositor_create_region(win.compositor)) |region| {
         c.wl_surface_set_input_region(win.wl_surface, region);
         c.wl_region_destroy(region);
