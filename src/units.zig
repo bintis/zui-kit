@@ -249,7 +249,7 @@ pub fn faults(scope: enum { process, thread }) u64 {
     var usage: linux.rusage = undefined;
     const who: i32 = if (scope == .process) linux.rusage.SELF else linux.rusage.THREAD;
     const rc = linux.getrusage(who, &usage);
-    return if (linux.errno(rc) == .SUCCESS) @intCast(usage.minflt) else 0;
+    return if (linux.errno(rc) == .SUCCESS) @intCast(usage.minflt + usage.majflt) else 0;
 }
 pub const pages: std.mem.Allocator = if (builtin.os.tag == .linux and @sizeOf(usize) == 8)
     .{ .ptr = undefined, .vtable = &Reserve.vtable }
