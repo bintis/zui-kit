@@ -222,23 +222,26 @@ fn letGo(i: *Interact) ?Landing {
     return .{ .on = if (sc.list[n].active) null else .{ .s = h.s, .n = n } };
 }
 
+fn slide(i: *Interact, sc: root.Scene, n: u32, v: f64) void {
+    @constCast(&sc.list[n].widget.range).value = v;
+    const handler = sc.handler orelse return;
+    const live: root.LiveUpdate = .{ .range = .{ .node = &sc.list[n], .value = v } };
+    if (handler.set_live(handler.context, live)) i.redraw();
+}
+
 fn rangeAt(i: *Interact, arena: Allocator, h: Hit) void {
     const sc = i.scenes[h.s];
     const w = sc.list[h.n].widget.range;
     const tr = controls.track(&sc.list[h.n], &sc.boxes[h.n]);
     const ratio: f64 = std.math.clamp((i.point[0] - tr.x) / @max(tr.w, 1), 0, 1);
-    var v = w.min + ratio * (w.max - w.min);
-    if (w.step > 0) {
-        v = std.math.clamp(w.min + @round((v - w.min) / w.step) * w.step, w.min, w.max);
-    }
-    if (v == w.value) return;
+    const spot = w.min + ratio * (w.max - w.min);
+    if (spot == w.value) return;
+    slide(i, sc, h.n, spot);
+    i.repaint();
+    const v = units.snapClamp(spot, w.min, w.max, w.step);
+    if (v == units.snapClamp(w.value, w.min, w.max, w.step)) return;
     var buf: [32]u8 = undefined;
     const text = std.fmt.bufPrint(&buf, "{d}", .{v}) catch return;
-    @constCast(&sc.list[h.n].widget.range).value = v;
-    if (sc.handler) |handler| {
-        _ = handler.set_live(handler.context, .{ .range = .{ .node = &sc.list[h.n], .value = v } });
-    }
-    i.repaint();
     i.send(arena, h.s, h.n, .edit, .{ .text = text });
 }
 
@@ -536,11 +539,17 @@ pub fn release(i: *Interact, arena: Allocator, p: window.Pointer) void {
     };
     var buf: [64]u8 = undefined;
     const head = i.drag.head orelse {
-        const w = live orelse return;
-        const text = std.fmt.bufPrint(&buf, "{d}", .{w}) catch return;
-        if (isRange(&sc.list[at.n])) return i.send(arena, at.s, at.n, .edit, .{ .text = text });
-        handler.clear_live(handler.context);
-        return i.redraw();
+        const spot = live orelse return;
+        if (!isRange(&sc.list[at.n])) {
+            handler.clear_live(handler.context);
+            return i.redraw();
+        }
+        const w = sc.list[at.n].widget.range;
+        const v = units.snapClamp(spot, w.min, w.max, w.step);
+        slide(i, sc, at.n, v);
+        _ = handler.finish_live(handler.context);
+        const text = std.fmt.bufPrint(&buf, "{d}", .{v}) catch return;
+        return i.send(arena, at.s, at.n, .edit, .{ .text = text });
     };
     const from = head.slot;
     const to = i.drag.to;
@@ -1120,7 +1129,7 @@ test "a header cell takes a press on its body or its right edge, a drag gives mo
     try std.testing.expectEqualStrings("", i.tip.text);
 }
 
-test "a range drag sends each step and the final value; a gone or disabled knob drops it" {
+test "a range drag follows the pointer, sends each step and the final step; a lost knob drops it" {
     const gpa = std.testing.allocator;
     var state = std.heap.ArenaAllocator.init(gpa);
     defer state.deinit();
@@ -1168,12 +1177,15 @@ test "a range drag sends each step and the final value; a gone or disabled knob 
     try std.testing.expectEqual(shown, v.live.?.value);
     try std.testing.expectEqualStrings("level", probe.sent);
     probe.sent = "";
-    motion(i, arena, .{ .x = 90, .y = 15, .button = 1 });
+    motion(i, arena, .{ .x = 90.2, .y = 15, .button = 1 });
     try std.testing.expectEqualStrings("", probe.sent);
-    try std.testing.expect(v.live.?.held);
-    release(i, arena, .{ .x = 90, .y = 15, .button = 1 });
+    try std.testing.expect(v.live.?.held and v.live.?.value > shown);
+    try std.testing.expectEqual(v.live.?.value, list[0].widget.range.value);
+    release(i, arena, .{ .x = 90.2, .y = 15, .button = 1 });
     try std.testing.expectEqualStrings("level", probe.sent);
-    try std.testing.expect(!v.live.?.held and v.live.?.value == shown);
+    try std.testing.expect(!v.live.?.held);
+    try std.testing.expectApproxEqAbs(@as(f64, 0.96), v.live.?.value, 1e-9);
+    try std.testing.expectEqual(v.live.?.value, list[0].widget.range.value);
     const gone = try arena.dupe(root.Node, &list);
     const lost: root.Scene = .{ .id = 1, .handler = v.handler(), .list = gone, .boxes = &boxes };
     const swapped = [_]root.Scene{lost};

@@ -781,7 +781,7 @@ pub const Driver = struct {
             d.window.presented(false);
             d.window.draw_now = true;
             d.due_ns = @min(d.due_ns, due_ns);
-            return d.events.armAt(d.change_timer, due_ns);
+            return d.events.armAt(d.change_timer, d.due_ns);
         }
         if (d.pacer.due(ns, d.interact.input_ns)) |wait_ns| {
             d.window.presented(false);
