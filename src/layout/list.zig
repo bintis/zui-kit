@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 const std = @import("std");
 const types = @import("../types.zig");
+const units = @import("../units.zig");
 const layout = @import("layout.zig");
 const log = std.log.scoped(.layout);
 const list = @This();
@@ -156,6 +157,32 @@ pub fn visible(g: Geometry, from: f32, to: f32) [2]u64 {
     const first: u64 = @intFromFloat(@min(@floor(@max(0, from) / g.pitch), max_r));
     const last: u64 = @intFromFloat(@min(@ceil(@max(0, to) / g.pitch), max_r));
     return .{ @min(first *| g.cols, g.total), @min(last *| g.cols, g.total) };
+}
+
+pub fn cover(
+    g: Geometry,
+    extent: f32,
+    held: [2]u64,
+    frames: []const units.Rect,
+    top: f32,
+    sight: units.Rect,
+    eye: units.Rect,
+) f32 {
+    const lo = @max(0, sight.y - top);
+    const hi = @min(extent, sight.y + sight.h - top);
+    if (hi <= lo or !(g.pitch > 0)) return 0;
+    const cut: f32 = if (held[0] % g.cols == 0) 0 else g.pitch;
+    const from: f32 = if (held[0] == 0) 0 else frames[0].y + cut;
+    const tail = frames[frames.len - 1];
+    const full: f32 = if (held[1] % g.cols == 0) @max(tail.h, g.pitch) else 0;
+    const to = if (held[1] >= g.total) extent else tail.y + full;
+    const down = from <= lo;
+    if (down == (hi <= to)) return 0;
+    const bands = @ceil((if (down) hi - to else from - lo) / g.pitch);
+    const spare = @floor((if (down) lo - from else to - hi) / g.pitch);
+    const here = if (down) sight.y + sight.h > eye.y + eye.h else sight.y < eye.y;
+    const shift = g.pitch * (if (here) bands else @min(bands, spare));
+    return if (down) shift else -shift;
 }
 
 pub fn foresee(l: *layout.Layout, now_ns: u64) bool {

@@ -250,8 +250,8 @@ pub fn aim(e: *Entry, ax: usize, now: f64, dense: ?f32) void {
     const high = @max(e.scroll[ax], e.base[ax]);
     const full = dense orelse 0;
     const most = if (full > 0) @max(view / 4, room_nodes / full) else inf;
-    const wide = if (e.jumped) view / 8 else @min(@max(0, room - (high - low)) / 2 + 1, most);
-    const pad: f32 = if (e.pinned or !e.paused or limit <= 0) 0 else wide;
+    const wide = @min(@max(0, room - (high - low)) / 2 + 1, most);
+    const pad: f32 = if (e.pinned or e.jumped or !e.paused or limit <= 0) 0 else wide;
     e.reach[ax] = .{ @max(0, low - pad), @min(limit, high + pad) };
 }
 
@@ -1239,24 +1239,27 @@ pub const Ctx = struct {
         return e.base;
     }
 
+    fn lifted(c: *Ctx, i: u32, fl: Flow, rows: Rows, top: f32, pass: Pass) f32 {
+        const k = c.kids(i);
+        const s = c.all[i].style;
+        if (k.len == 0 or (s.row and !s.wrap)) return 0;
+        const held = [2]u64{ c.all[k[0]].row, c.all[k[k.len - 1]].row + 1 };
+        if (held[0] <= rows.first and rows.end <= held[1]) return 0;
+        return list.cover(fl.geo, fl.extent, held, fl.frames, top, pass.sight, pass.clip);
+    }
+
     fn placeKids(c: *Ctx, i: u32, fl: Flow, org: [2]f32, scr: [2]f32, ch: f32, pass: Pass) void {
         const k = c.kids(i);
         const shown = if (c.all[i].widget == .window_list) c.entry(i).rows else null;
-        var lift: f32 = 0;
-        if (shown) |rows| if (k.len != 0) {
-            const first = c.all[k[0]].row;
-            const last = c.all[k[k.len - 1]].row;
-            if (last < rows.first or first >= rows.end) {
-                const middle = (rows.first + rows.end) / 2 -| (last - first) / 2;
-                lift = list.start(fl.geo, middle) - list.start(fl.geo, first);
-            }
-        };
+        const top = org[1] - scr[1] + pass.shift[1];
+        const lift: f32 = if (shown) |rows| c.lifted(i, fl, rows, top, pass) else 0;
         var band_scroll: f32 = 0;
         for (k, fl.frames) |kid, f| {
             const row = c.all[kid].row;
             if (shown) |rows| {
                 const outside = row + fl.geo.cols < rows.first or row >= rows.end + fl.geo.cols;
-                if (row >= fl.geo.total or (lift == 0 and outside)) continue;
+                const beyond = f.y + lift < 0 or f.y + lift >= fl.extent;
+                if (row >= fl.geo.total or (if (lift == 0) outside else beyond)) continue;
             }
             const in_band = absolute(c.all[kid].style) and f.y + f.h <= head_band;
             var y = f.y + lift - scr[1] - if (in_band) band_scroll else 0;
@@ -1778,8 +1781,7 @@ pub const Layout = struct {
         for (0..2) |a| {
             if (e.glide[a].active) target[a] = @floatCast(e.glide[a].to);
             inside = inside and target[a] >= e.reach[a][0] and target[a] <= e.reach[a][1];
-            const out = @max(e.reach[a][0] - target[a], target[a] - e.reach[a][1]);
-            far = far or out > room_views * e.view[a];
+            far = far or 4 * @abs(target[a] - before[a]) > e.view[a];
         }
         if (e.target) |span| {
             const at = span[0] - target[e.axis];
@@ -1825,12 +1827,15 @@ pub const Layout = struct {
         const e = l.find(scene, id) orelse return;
         current(e, @as(f64, @floatFromInt(now_ns)) / 1e6);
         const before = e.scroll;
+        var moved = false;
         for (0..2) |a| {
-            e.scroll[a] = std.math.clamp(l.snap(offset[a]), 0, e.limit[a]);
+            const to = std.math.clamp(l.snap(offset[a]), 0, e.limit[a]);
+            moved = moved or e.glide[a].active or to != e.scroll[a];
+            e.scroll[a] = to;
             e.glide[a].active = false;
         }
         e.paused = true;
-        l.follow(e, before, now_ns, false);
+        if (moved) l.follow(e, before, now_ns, false);
     }
 
     pub fn locate(l: *Layout, scene: u32, id: []const u8) void {

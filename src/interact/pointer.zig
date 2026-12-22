@@ -242,7 +242,7 @@ fn rangeAt(i: *Interact, arena: Allocator, h: Hit) void {
     i.send(arena, h.s, h.n, .edit, .{ .text = text });
 }
 
-fn barAt(i: *Interact, h: Hit, pressed: bool) void {
+pub fn barAt(i: *Interact, h: Hit, pressed: bool, slack: f32) void {
     const sc = i.scenes[h.s];
     const box = &sc.boxes[h.n];
     const a: usize = i.drag.axis orelse return;
@@ -253,10 +253,11 @@ fn barAt(i: *Interact, h: Hit, pressed: bool) void {
     const at = laid(i, h)[a] - if (a == 1) box.rect.y else box.rect.x;
     const lo = at - pace * to[a];
     const held = pressed and lo >= 0 and lo <= size;
-    if (pressed) i.drag.grab = if (held) lo else size / 2;
-    if (!held) to[a] = std.math.clamp((at - i.drag.grab) / @max(pace, 1e-6), 0, e.limit[a]);
+    if (pressed) i.drag.grab = if (held) lo / size else 0.5;
+    const spot = (at - i.drag.grab * size) / @max(pace, 1e-6);
+    const next = std.math.clamp(spot, 0, e.limit[a]);
+    if (!held and @abs(next - to[a]) * pace >= slack) to[a] = next;
     i.layout.scrollTo(sc.id, sc.list[h.n].id, to, units.clock(.MONOTONIC));
-    i.follow();
 }
 
 fn grabBar(i: *Interact, from: Hit) bool {
@@ -275,7 +276,8 @@ fn grabBar(i: *Interact, from: Hit) bool {
         for (0..2) |a| if (p[1 - a] >= g[1 - a] and controls.barSpan(n, box, a) != null) {
             i.drag.axis = @intCast(a);
             i.assign(&i.press, sc.id, n.id);
-            barAt(i, b, true);
+            barAt(i, b, true, 0);
+            i.follow();
             return true;
         };
         b.n = if (n.parent == types.none) return false else n.parent;
@@ -735,8 +737,8 @@ pub fn motion(i: *Interact, arena: Allocator, p: window.Pointer) void {
     if (follow(i, arena)) return;
     if (i.drag.head != null) return columnMove(i);
     if (i.drag.axis != null) {
-        if (i.findRef(i.press)) |h| barAt(i, h, false);
-        return;
+        if (i.findRef(i.press)) |h| barAt(i, h, false, 0);
+        return i.follow();
     }
     if (i.drag.local) {
         const h = i.findRef(i.press) orelse return;
@@ -1750,6 +1752,13 @@ test "a press on a thumb that slid on the GPU holds the list, a drag moves the t
         try std.testing.expectApproxEqAbs(top + by, now, 0.001);
         try std.testing.expectEqual(80, e.scroll[0]);
     }
+    boxes[1].content = .{ 700, 700 };
+    e.limit = .{ 600, 600 };
+    i.setScenes(&scenes);
+    const grown = controls.barThumb(&list[1], &boxes[1], 1).?;
+    const span = controls.barSpan(&list[1], &boxes[1], 1).?;
+    const slid = l.drift(1, frames[1], &list[1], 0)[1] * span[1];
+    try std.testing.expectApproxEqAbs(centre - 10, grown.y - 10 - slid + grown.h / 2, 0.1);
     release(&i, arena, .{ .x = 98, .y = centre - 10, .button = 1 });
     try std.testing.expectEqual([2]f32{ 40, 50 }, boxes[1].scroll);
     try std.testing.expect(!l.stale and !i.stale);
