@@ -118,6 +118,7 @@ pub const Window = struct {
     sent: w.Size = .{ .width = 0, .height = 0, .scale = 1 },
     frame_callback: ?*c.struct_wl_callback = null,
     frame_pending: bool = false,
+    frames: @import("../units.zig").FrameGate = .{},
     serial: u32 = 0,
     focused: bool = false,
     focus_settled: bool = false,
@@ -574,6 +575,7 @@ fn deliver(win: *Window) void {
     if (win.frame_wanted and win.draw_now and win.sent_valid) {
         win.frame_wanted = false;
         win.draw_now = false;
+        win.frames.timed = true;
         win.emitFrame();
     }
 }
@@ -733,6 +735,8 @@ fn frameDone(data: ?*anyopaque, callback: ?*c.struct_wl_callback, _: u32) callco
     c.wl_callback_destroy(callback);
     win.frame_callback = null;
     win.draw_now = false;
+    win.frames.vsync_ns = win.events.now();
+    win.frames.timed = false;
     win.mapped = true;
     if (win.focused) win.focus_settled = true;
     if (win.frame_wanted) {

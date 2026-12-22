@@ -706,7 +706,7 @@ pub const Driver = struct {
             d.timed();
             d.window.requestFrame(0);
         } else d.tipped = d.tipped or shut;
-        if (d.tipped and !d.interact.look_held) d.window.requestFrame(0);
+        if (d.tipped) d.window.requestFrame(0);
     }
 
     pub fn frame(d: *Driver, ns: u64) void {
