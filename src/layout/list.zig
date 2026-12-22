@@ -185,6 +185,20 @@ pub fn cover(
     return if (down) shift else -shift;
 }
 
+pub fn movers(nodes: []const types.Node) u32 {
+    var count: u32 = 0;
+    for (nodes) |*node| count += @intFromBool(node.style.motion != null);
+    return count;
+}
+
+pub fn prepare(l: *layout.Layout, nodes: []const types.Node) void {
+    l.spare.ensureTotalCapacity(l.gpa, movers(nodes)) catch return;
+    for (nodes) |*node| if (node.style.motion != null) {
+        l.spare.putAssumeCapacity(layout.hash(0, node.id), .{});
+    };
+    l.spare.clearRetainingCapacity();
+}
+
 pub fn foresee(l: *layout.Layout, now_ns: u64) bool {
     const lead = @as(f64, @floatFromInt(l.lead_ns)) / std.time.ns_per_ms;
     const now = @as(f64, @floatFromInt(now_ns)) / 1e6 + lead;

@@ -1686,6 +1686,7 @@ pub const Layout = struct {
     table: tokens.MotionTable = .standard,
     pointed: Pointed = .{},
     scratch: std.heap.ArenaAllocator = .init(units.pages),
+    spare: @FieldType(Scene, "moves") = .empty,
 
     pub fn safeInsets(l: *const Layout) [4]f32 {
         var out = l.insets;
@@ -1702,8 +1703,7 @@ pub const Layout = struct {
     pub fn close(l: *Layout) void {
         var it = l.scenes.valueIterator();
         while (it.next()) |sc| l.release(sc);
-        l.scenes.deinit(l.gpa);
-        l.motions.deinit(l.gpa);
+        inline for (.{ &l.scenes, &l.spare, &l.motions }) |held| held.deinit(l.gpa);
         for ([_][]u8{ l.hover.id, l.host.id, l.focus.id }) |s| l.gpa.free(s);
         l.scratch.deinit();
         l.gpa.destroy(l);
@@ -1814,6 +1814,7 @@ pub const Layout = struct {
     }
 
     pub const foresee = list.foresee;
+    pub const prepare = list.prepare;
 
     pub fn rows(l: *const Layout, scene: u32, id: []const u8) ?Rows {
         return (l.find(scene, id) orelse return null).rows;
@@ -1897,8 +1898,8 @@ pub const Layout = struct {
         const sc = got.value_ptr;
         sc.tick +%= 1;
         if (!got.found_existing) {
-            var moving: u32 = 0;
-            for (task.list) |*node| moving += @intFromBool(node.style.motion != null);
+            const moving = list.movers(task.list);
+            std.mem.swap(@TypeOf(l.spare), &sc.moves, &l.spare);
             sc.moves.ensureTotalCapacity(l.gpa, moving) catch return boxes;
             sc.frames.ensureTotalCapacityPrecise(l.gpa, 2 * moving) catch return boxes;
         }
@@ -1986,6 +1987,7 @@ pub const Layout = struct {
     }
 
     pub fn rest(l: *Layout) void {
+        l.spare.clearAndFree(l.gpa);
         var scenes = l.scenes.valueIterator();
         while (scenes.next()) |sc| inline for (.{ &sc.map, &sc.moves }) |map| {
             const roomy = map.count() * 4 < map.capacity();

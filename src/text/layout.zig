@@ -31,6 +31,7 @@ pub const Text = struct {
     painter: *paint.Painter,
     turn: u16 = 1,
     shaped: u16 = 0,
+    foreseen: ?u16 = null,
     ahead: bool = false,
     revision: u32 = 0,
     pub const shaped_most = 96;
@@ -103,6 +104,7 @@ pub const Text = struct {
             const before = map.count();
             var it = map.iterator();
             while (it.next()) |entry| if (t.turn -% entry.value_ptr.*.seen > age) {
+                if (entry.value_ptr.*.seen == t.foreseen) continue;
                 entry.value_ptr.*.destroy(t.gpa);
                 map.removeByPtr(entry.key_ptr);
             };
@@ -113,6 +115,7 @@ pub const Text = struct {
     pub fn trim(t: *Text, hidden: bool) void {
         const loaded = t.fonts.makeWanted();
         t.revision +%= @intFromBool(loaded);
+        if (loaded or hidden) t.foreseen = null;
         for ([_]*Held{ &t.layouts, &t.shapes }) |map| {
             var held = map.valueIterator();
             while (held.next()) |l| {
@@ -356,6 +359,10 @@ test "a rest trim keeps the layouts of the last frame at each rest and drops the
     t.turn +%= 1;
     t.trimLayouts(1);
     try std.testing.expectEqual(@as(u32, 1), t.layouts.count());
+    t.foreseen = t.turn -% 1;
+    t.trim(false);
+    try std.testing.expectEqual(@as(u32, 1), t.layouts.count());
+    t.foreseen = null;
     t.trim(false);
     try std.testing.expectEqual(@as(u32, 0), t.layouts.count());
 }
