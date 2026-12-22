@@ -209,6 +209,10 @@ pub const Interact = struct {
         if (scenes.len == 0) return;
         i.stamp +%= 1;
         ted.refresh(i);
+        if (i.drag.axis != null and !i.layout.stale) if (i.findRef(i.press)) |h| {
+            ptr.barAt(i, h, false, 1);
+            if (i.layout.stale) i.redraw();
+        };
         if (ptr.openPopup(i)) |o| if (i.scenes[o.s].list[o.n].widget.popup.keyboard) |kb| {
             const sc = i.scenes[o.s];
             const at = i.findRef(i.focus_ref);

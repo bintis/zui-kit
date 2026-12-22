@@ -1235,6 +1235,34 @@ test "a list in a scroll box gives its first visible row as the top row" {
     try std.testing.expect(rows.first <= rows.top and rows.top < rows.end);
 }
 
+test "the held rows fill the view until the asked rows arrive" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var l: Layout = .{ .gpa = std.testing.allocator, .texts = undefined };
+    defer dropScenes(&l);
+    const wrap: types.Style = .{ .width = 200, .height = 400, .scroll_y = true };
+    const wide: types.Style = .{ .full_width = true };
+    const line: types.Style = .{ .width = 200, .height = 20 };
+    var all: [62]Node = @splat(fixtures.node("line", .container, &line));
+    all[0] = fixtures.node("wrap", .container, &wrap);
+    all[1] = fixtures.node("list", .{ .window_list = list.flat(1000, 0) }, &wide);
+    adopt(&all);
+    all[1].end = all.len;
+    for ([_]u64{ 0, 445, 480, 510, 900 }) |first| {
+        for (all[2..], first..) |*node, at| {
+            node.parent = 1;
+            node.row = at;
+        }
+        _ = arranged(&l, arena.allocator(), &all);
+        l.scrollTo(1, "wrap", .{ 0, 10_000 }, 0);
+        const boxes = arranged(&l, arena.allocator(), &all);
+        const view = boxes[0].rect;
+        var filled: f32 = 0;
+        for (boxes[2..]) |b| filled += b.rect.overlap(view).h;
+        try std.testing.expectEqual(400, filled);
+    }
+}
+
 test "a row in the built reach past the sight is ahead and a row in the sight is not" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
