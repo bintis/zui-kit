@@ -123,6 +123,7 @@ pub const Painter = struct {
         _ = p.arena.reset(.retain_capacity);
         p.top = 0;
         p.depth = 0;
+        p.layers = @splat(.empty);
         p.levels[0] = .{};
         p.loose = 0;
         p.lost = 0;
@@ -358,7 +359,7 @@ pub const Painter = struct {
         p.bounds[p.depth] = rect;
         p.rounds[p.depth] = radius;
         p.tones[p.depth] = tone;
-        p.layers[p.depth] = .empty;
+        p.layers[p.depth].clearRetainingCapacity();
         p.depth += 1;
     }
 

@@ -115,7 +115,7 @@ pub const Moves = struct {
     pub fn tell(m: *Moves) void {
         const log = std.log.scoped(.app);
         if (m.frames != 0) log.info("moves at {d} ns: {d} inputs, {d} frames, {d} over 3000 us, " ++
-            "{d} tries with no image; commit us, frame start us, cpu us, faults, sent ms ago: " ++
+            "{d} tries with no image; commit us, frame start us, cpu us, pages in, sent ms ago: " ++
             "first {any}, slowest {any}", .{
             m.at_ns, m.inputs, m.frames, m.late, m.missed, m.first, m.worst,
         });

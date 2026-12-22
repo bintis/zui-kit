@@ -28,6 +28,7 @@ const retry_ns = 500 * std.time.ns_per_us;
 const quiet_ns = 2 * std.time.ns_per_s;
 const never = std.math.maxInt(u64);
 const fault_step = 256;
+const populate_write = 23;
 pub const frame_keep: std.heap.ArenaAllocator.ResetMode = .{ .retain_with_limit = 256 * 1024 };
 
 pub const Error = loop.AddTimerError || loop.WatchError || loop.InitError || window.Error;
@@ -174,6 +175,7 @@ pub const Driver = struct {
     fed_ns: u64 = never,
     moves: interact_module.Moves = .{},
     faults: u64 = 0,
+    cut: [2]usize = @splat(0),
     refitting: bool = false,
     rest_step: u8 = 0,
     release_timer: ?loop.Timer = null,
@@ -468,8 +470,11 @@ pub const Driver = struct {
             1 => {
                 d.moves.tell();
                 _ = d.event_arena.reset(arena_keep);
-                _ = d.painter.arena.reset(arena_keep);
-                _ = d.layout.scratch.reset(arena_keep);
+                for (d.frameArenas(), &d.cut) |arena, *cut| {
+                    const held = arena.queryCapacity();
+                    if (held > arena_keep.retain_with_limit) cut.* = held;
+                    _ = arena.reset(arena_keep);
+                }
                 d.layout.rest();
                 d.painter.pictureTrim();
                 d.refitting = !d.detached and d.painter.canvas.rest();
@@ -501,6 +506,25 @@ pub const Driver = struct {
         d.events.disarm(d.rest_timer);
         if (d.refitting) d.events.arm(d.rest_timer, features.active.rest_ms);
         if (d.trace) d.traceMemory(!resumed);
+    }
+
+    fn frameArenas(d: *Driver) [2]*std.heap.ArenaAllocator {
+        return .{ &d.painter.arena, &d.layout.scratch };
+    }
+
+    fn refill(d: *Driver) void {
+        if (builtin.os.tag != .linux or d.cut[0] + d.cut[1] == 0) return;
+        for (d.frameArenas(), d.cut) |arena, bytes| if (bytes != 0) {
+            const room = arena.allocator().alloc(u8, bytes) catch continue;
+            const first = std.mem.alignBackward(usize, @intFromPtr(room.ptr), std.heap.pageSize());
+            const size = @intFromPtr(room.ptr) + bytes - first;
+            _ = std.os.linux.madvise(@ptrFromInt(first), size, populate_write);
+            _ = arena.reset(.retain_capacity);
+        };
+        d.cut = @splat(0);
+        d.rest_step = 0;
+        d.refitting = false;
+        d.events.arm(d.rest_timer, features.active.rest_ms);
     }
 
     fn storePipelines(d: *Driver) void {
@@ -747,10 +771,16 @@ pub const Driver = struct {
             d.window.draw_now = true;
             return;
         }
-        if (event == .scroll or (event == .motion and d.interact.down)) {
+        const moves = d.moves;
+        const moved = event == .scroll or (event == .motion and d.interact.down);
+        if (moved) {
             d.moves.start(if (@hasField(window.Window, "moved_ms")) d.window.moved_ms else null);
         }
         d.interact.event(arena, scaled);
+        if (!moved or d.interact.stale or d.interact.arrival) d.refill();
+        if (@hasField(window.Window, "frame_wanted")) {
+            if (moved and !d.window.frame_wanted) d.moves = moves;
+        }
         if (d.interact.close_asked) return d.host.close(d.host.context, .requested);
         if (d.interact.key_left) {
             d.interact.key_left = false;
@@ -809,6 +839,7 @@ pub const Driver = struct {
         d.tipped = false;
         d.painter.shown.drawn = false;
         if (!d.interact.takeArrival() and !whole) return d.settle(d.interact.show(), begun, ns);
+        d.cut = @splat(0);
         if (d.decoder) |q| q.paint +%= 1;
         d.interact.texts.trimLayouts(384);
         if (!whole) return d.settle(d.interact.paint(), begun, ns);
@@ -972,6 +1003,7 @@ pub const Driver = struct {
             return d.window.requestFrame(if (blank) blank_frame_ms else 0);
         }
         if (!drawn) return d.window.requestFrame(1);
+        d.moves.from_ns, d.moves.starved = .{ 0, false };
         if (d.release_timer) |t|
             if (going) d.events.disarm(t) else d.events.arm(t, release_ms);
     }
@@ -1460,6 +1492,23 @@ test "a press draws at once in the frame gap, frames wait, a press closes an ove
         d.settle(false, touch.input_ns, touch.input_ns);
         try std.testing.expectEqual(fed_ns == never, d.due_ns != never);
     }
+    d.cut = .{ 40_000, 0 };
+    touch.stale = false;
+    touch.arrival = false;
+    win.frame_wanted = false;
+    const still: window.Scroll = .{
+        .x = 4,
+        .y = 4,
+        .dx = 0,
+        .dy = 0,
+        .lines = @splat(0),
+        .wheel = true,
+        .modifiers = .{},
+    };
+    d.onEvent(.{ .scroll = still });
+    try std.testing.expect(d.moves.inputs == 0 and d.cut[0] == 40_000);
+    d.refill();
+    if (builtin.os.tag == .linux) try std.testing.expect(painter.arena.queryCapacity() >= 40_000);
 }
 
 test "a rest after new input waits one rest delay, starts at the first step and does no work" {
