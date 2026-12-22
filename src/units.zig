@@ -13,6 +13,13 @@ pub const Hashed = struct {
         return a == b;
     }
 };
+pub fn snapClamp(val: f64, lo: f64, hi: f64, step: f64) f64 {
+    const clamped = std.math.clamp(val, lo, hi);
+    if (!(step > 0)) return clamped;
+    const steps = @round((clamped - lo) / step);
+    return std.math.clamp(lo + steps * step, lo, hi);
+}
+
 pub const FramePacer = struct {
     gap_ns: u64 = 0,
     at_ns: u64 = 0,
