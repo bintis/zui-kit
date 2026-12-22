@@ -358,8 +358,9 @@ pub const Ctx = struct {
         sink: motion.Sink,
     ) void {
         const given = if (m.exiting) m.exit else m.enter;
+        const start = @as(f64, @floatFromInt(sink.at_ns)) / 1e6;
         const begun = if (given) |way|
-            way.transition == .spring and s.opacity.at == c.now + way.delay_ms
+            way.transition == .spring and s.opacity.at == start + way.delay_ms
         else
             false;
         if (!begun or s.cpu or @popCount(poses[0].active) != 1) {
@@ -1347,8 +1348,10 @@ pub const Ctx = struct {
         const scroll = c.scrollOf(i, fl, w, panel.h);
         const top = layer + 100000;
         const e = c.entry(i);
-        const sink = c.sinkOf(n);
-        const still: motion.Moment = .{ .now = c.now, .reduced = c.l.reduced };
+        var sink = c.sinkOf(n);
+        sink.at_ns -|= c.l.lead_ns;
+        const begun = @as(f64, @floatFromInt(sink.at_ns)) / 1e6;
+        const still: motion.Moment = .{ .now = begun, .reduced = c.l.reduced };
         const grows = !beside and !at_pointer;
         const share: ?[2]f32 = if (grows) .{ host.w / @max(1, w), host.h / h } else null;
         const opened: types.Motion = .{ .enter = opens(c.l.table, share) };

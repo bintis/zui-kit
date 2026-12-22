@@ -24,11 +24,20 @@ const closing: u8 = 2;
 
 pub const Job = struct {
     font: ?*c.hb_font_t = null,
+    data: []const u8 = "",
+    index: c_int = 0,
+    han: bool = false,
     pixels: ?[*]u8 = null,
     box: Box = .{ .left = 0, .top = 0, .w = 0, .h = 0 },
     id: u32 = 0,
     size: u32 = 0,
 };
+
+const Open = struct { font: ?*c.hb_font_t = null, ft: c.FT_Face = null, size: u32 = 0 };
+
+pub fn loading(unhinted: bool) i32 {
+    return if (unhinted) 0x1000A else 0x10008;
+}
 
 pub const File = struct {
     name: [1024]u8 = undefined,
@@ -49,6 +58,8 @@ pub const Ring = struct {
     live: u32 = 0,
     library: c.FT_Library = null,
     outline: outlines.Outline = .{},
+    faces: [2]Open = @splat(.{}),
+    recent: u1 = 0,
     served: std.atomic.Value(u64) = .init(0),
     served_ns: std.atomic.Value(u64) = .init(0),
     since: u32 = 0,
@@ -56,10 +67,10 @@ pub const Ring = struct {
     system: std.atomic.Value(?*android.System) = .init(null),
     data: ?loop.WakerRef = null,
 
-    pub fn post(r: *Ring, gpa: Allocator, font: *c.hb_font_t, id: u32, size: u32) ?u16 {
+    pub fn post(r: *Ring, gpa: Allocator, job: Job) ?u16 {
         const at = r.head % capacity;
         if (!r.reclaim(gpa, at)) return null;
-        r.jobs[at] = .{ .font = font, .id = id, .size = size };
+        r.jobs[at] = job;
         r.states[at].store(posted, .release);
         r.head +%= 1;
         r.top.store(r.head, .release);
@@ -263,8 +274,10 @@ pub const Ring = struct {
         const font = job.font orelse return false;
         var pixels: std.ArrayList(u8) = .empty;
         defer pixels.deinit(gpa);
-        const box = r.outline.raster(gpa, r.library, font, job.id, job.size, &pixels) orelse
-            return false;
+        const box = (if (job.data.len == 0)
+            r.outline.raster(gpa, r.library, font, job.id, job.size, &pixels)
+        else
+            r.hinted(gpa, job, &pixels)) orelse return false;
         const owned = pixels.toOwnedSlice(gpa) catch |err| {
             log.warn("a glyph is not drawn: {t}", .{err});
             return false;
@@ -274,12 +287,54 @@ pub const Ring = struct {
         return true;
     }
 
+    fn faceOf(r: *Ring, job: *const Job) ?*Open {
+        for (&r.faces, 0..) |*held, at| if (held.font == job.font) {
+            r.recent = @intCast(at);
+            return held;
+        };
+        r.recent ^= 1;
+        const held = &r.faces[r.recent];
+        if (held.ft != null) _ = c.FT_Done_Face(held.ft);
+        held.* = .{};
+        const length: c.FT_Long = @intCast(job.data.len);
+        const made = c.FT_New_Memory_Face(r.library, job.data.ptr, length, job.index, &held.ft);
+        if (made != 0) return null;
+        held.font = job.font;
+        return held;
+    }
+
+    fn hinted(r: *Ring, gpa: Allocator, job: *const Job, pixels: *std.ArrayList(u8)) ?Box {
+        const held = r.faceOf(job) orelse return null;
+        if (held.size != job.size) _ = c.FT_Set_Char_Size(held.ft, 0, @intCast(job.size), 72, 72);
+        held.size = job.size;
+        if (c.FT_Load_Glyph(held.ft, job.id, loading(job.han)) != 0) return null;
+        const glyph = held.ft.*.glyph;
+        if (c.FT_Render_Glyph(glyph, 0) != 0) return null;
+        const bitmap = glyph.*.bitmap;
+        if (bitmap.width == 0 or bitmap.rows == 0 or bitmap.pitch <= 0) return null;
+        if (bitmap.pixel_mode != 2) return null;
+        const box: Box = .{
+            .left = glyph.*.bitmap_left,
+            .top = glyph.*.bitmap_top,
+            .w = @intCast(bitmap.width),
+            .h = @intCast(bitmap.rows),
+        };
+        const from: [*]const u8 = bitmap.buffer;
+        const row: usize = @intCast(bitmap.pitch);
+        for (0..box.h) |y| pixels.appendSlice(gpa, from[y * row ..][0..box.w]) catch |err| {
+            log.warn("a glyph is not drawn: {t}", .{err});
+            return null;
+        };
+        return box;
+    }
+
     fn tidy(r: *Ring, gpa: Allocator) void {
         if (!r.spare.load(.seq_cst)) return;
         if (r.bench.cmpxchgStrong(idle, closing, .seq_cst, .seq_cst) != null) return;
         if (r.spare.swap(false, .seq_cst)) {
             if (r.library != null) _ = c.FT_Done_FreeType(r.library);
             r.library = null;
+            r.faces = @splat(.{});
             r.outline.deinit(gpa);
         }
         r.bench.store(idle, .seq_cst);
@@ -330,7 +385,8 @@ test "glyph jobs on the render thread, on the data thread and mixed equal the re
     defer r.close(gpa);
     for ([_]u8{ 0, 1, 2 }) |mode| {
         var hints: [capacity]u16 = undefined;
-        for (&hints, ids) |*hint, id| hint.* = r.post(gpa, font, id, size26) orelse unreachable;
+        for (&hints, ids) |*hint, id|
+            hint.* = r.post(gpa, .{ .font = font, .id = id, .size = size26 }) orelse unreachable;
         const helper = if (mode == 0) null else try std.Thread.spawn(.{}, serveAll, .{r});
         if (mode == 1) helper.?.join();
         var made: usize = 0;
@@ -359,23 +415,24 @@ test "a full ring keeps the jobs of this frame and takes back an older waiting j
     defer gpa.destroy(r);
     r.* = .{};
     const font: *c.hb_font_t = @ptrFromInt(64);
-    for (0..capacity) |id| try testing.expect(r.post(gpa, font, @intCast(id), size26) != null);
-    try testing.expect(r.post(gpa, font, capacity, size26) == null);
+    var job: Job = .{ .font = font, .size = size26 };
+    while (job.id < capacity) : (job.id += 1) try testing.expect(r.post(gpa, job) != null);
+    try testing.expect(r.post(gpa, job) == null);
     try testing.expect(r.holds(1, font, 0, size26));
     r.states[0].store(done, .release);
-    try testing.expect(r.post(gpa, font, capacity, size26) == null);
+    try testing.expect(r.post(gpa, job) == null);
     try testing.expect(r.holds(1, font, 0, size26));
     r.states[0].store(posted, .release);
     r.since = r.head;
-    try testing.expectEqual(@as(?u16, 1), r.post(gpa, font, capacity, size26));
+    try testing.expectEqual(@as(?u16, 1), r.post(gpa, job));
     try testing.expect(!r.holds(1, font, 0, size26));
     try testing.expect(r.holds(1, font, capacity, size26));
     r.states[1].store(running, .release);
-    try testing.expect(r.post(gpa, font, 7, size26) == null);
+    try testing.expect(r.post(gpa, .{ .font = font, .id = 7, .size = size26 }) == null);
     r.states[1].store(posted, .release);
     r.sweep(gpa, false);
     try testing.expect(!r.holds(capacity, font, capacity - 1, size26));
-    try testing.expectEqual(@as(?u16, 2), r.post(gpa, font, 7, size26));
+    try testing.expectEqual(@as(?u16, 2), r.post(gpa, .{ .font = font, .id = 7, .size = size26 }));
     r.close(gpa);
 }
 
@@ -385,8 +442,8 @@ test "a frame sweep cancels the waiting jobs and keeps the finished ones until t
     defer gpa.destroy(r);
     r.* = .{};
     const font: *c.hb_font_t = @ptrFromInt(64);
-    const made = r.post(gpa, font, 1, size26).?;
-    const waiting = r.post(gpa, font, 2, size26).?;
+    const made = r.post(gpa, .{ .font = font, .id = 1, .size = size26 }).?;
+    const waiting = r.post(gpa, .{ .font = font, .id = 2, .size = size26 }).?;
     r.states[made - 1].store(done, .release);
     r.sweep(gpa, true);
     try testing.expect(r.holds(made, font, 1, size26));
@@ -406,7 +463,7 @@ test "the render thread waits for no glyph job, takes it when done and leaves a 
     const r = try gpa.create(Ring);
     defer gpa.destroy(r);
     r.* = .{};
-    const hint = r.post(gpa, font, ids[0], size26).?;
+    const hint = r.post(gpa, .{ .font = font, .id = ids[0], .size = size26 }).?;
     try testing.expectError(error.Busy, r.take(hint, font, ids[0], size26, false));
     try testing.expectEqual(posted, r.states[hint - 1].load(.acquire));
     r.states[hint - 1].store(running, .release);
@@ -428,8 +485,8 @@ test "the data thread serves the oldest waiting job first" {
     defer gpa.destroy(r);
     r.* = .{};
     const font: *c.hb_font_t = @ptrFromInt(64);
-    const first = r.post(gpa, font, 1, size26).?;
-    const second = r.post(gpa, font, 2, size26).?;
+    const first = r.post(gpa, .{ .font = font, .id = 1, .size = size26 }).?;
+    const second = r.post(gpa, .{ .font = font, .id = 2, .size = size26 }).?;
     try testing.expectEqual(@as(?usize, first - 1), r.next());
     r.states[first - 1].store(free, .release);
     try testing.expectEqual(@as(?usize, second - 1), r.next());
@@ -446,7 +503,7 @@ test "a close at shutdown cancels the jobs, waits for the running job and frees 
     const r = try gpa.create(Ring);
     defer gpa.destroy(r);
     r.* = .{};
-    for (ids) |id| _ = r.post(gpa, font, id, size26);
+    for (ids) |id| _ = r.post(gpa, .{ .font = font, .id = id, .size = size26 });
     r.bench.store(serving, .seq_cst);
     r.states[0].store(running, .release);
     r.states[1].store(running, .release);
@@ -476,7 +533,7 @@ test "a rest frees the second raster object and the bitmaps of the data thread" 
     const r = try gpa.create(Ring);
     defer gpa.destroy(r);
     r.* = .{};
-    for (ids) |id| _ = r.post(gpa, font, id, size26);
+    for (ids) |id| _ = r.post(gpa, .{ .font = font, .id = id, .size = size26 });
     try testing.expect(!r.serve(gpa, null, r));
     try testing.expect(r.library != null and r.outline.points.capacity != 0);
     r.rest(gpa);
@@ -499,7 +556,7 @@ test "glyph jobs wait while the data loop has other ready work" {
     defer gpa.destroy(r);
     r.* = .{};
     const font: *c.hb_font_t = @ptrFromInt(64);
-    const hint = r.post(gpa, font, 3, size26).?;
+    const hint = r.post(gpa, .{ .font = font, .id = 3, .size = size26 }).?;
     try testing.expect(!events.pending(r));
     other.wake();
     try testing.expect(events.pending(r));
