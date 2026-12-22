@@ -1082,7 +1082,8 @@ test "a rest after one build of a small page frees the blocks of a larger page" 
     }
     for (0..2) |_| {
         scene.begin();
-        scene.item(0, .{ .box = .{ .rect = .{ .w = 1, .h = 1 }, .fill = .{ .color = @splat(1) } } });
+        const rect: Rect = .{ .w = 1, .h = 1 };
+        scene.item(0, .{ .box = .{ .rect = rect, .fill = .{ .color = @splat(1) } } });
         scene.end();
         try painter.fitScene(false);
     }
