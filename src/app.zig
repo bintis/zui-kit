@@ -807,6 +807,7 @@ pub const Driver = struct {
             scenes.capacity = pages + 1;
             arena = d.overlay_arena.allocator();
         } else {
+            if (d.layout.stale and d.layout.foresee(ns)) d.interact.setScenes(d.interact.scenes);
             d.interact.texts.turn +%= 1;
             d.stale = false;
             d.interact.stale = false;

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 const std = @import("std");
 const types = @import("../types.zig");
+const layout = @import("layout.zig");
 const log = std.log.scoped(.layout);
 const list = @This();
 
@@ -157,6 +158,30 @@ pub fn visible(g: Geometry, from: f32, to: f32) [2]u64 {
     return .{ @min(first *| g.cols, g.total), @min(last *| g.cols, g.total) };
 }
 
+pub fn foresee(l: *layout.Layout, now_ns: u64) bool {
+    const lead = @as(f64, @floatFromInt(l.lead_ns)) / std.time.ns_per_ms;
+    const now = @as(f64, @floatFromInt(now_ns)) / 1e6 + lead;
+    var changed = false;
+    var scenes = l.scenes.valueIterator();
+    while (scenes.next()) |sc| {
+        var entries = sc.map.valueIterator();
+        while (entries.next()) |e| {
+            const old = e.rows orelse continue;
+            const by = sc.map.getPtr(e.under) orelse continue;
+            var to = by.*;
+            layout.current(&to, now);
+            to.scroll[1] = std.math.clamp(to.scroll[1], 0, to.limit[1]);
+            layout.aim(&to, 1, now, e.dense);
+            const r = visible(e.geo, to.reach[1][0] + e.spans[0], to.reach[1][1] + e.spans[1]);
+            const own = e == by and !to.glide[1].active;
+            const eye = e.spans[2] + if (own) to.scroll[1] else to.base[1];
+            e.rows = .{ .first = r[0], .end = r[1], .top = visible(e.geo, eye, eye)[0] };
+            changed = changed or r[0] != old.first or r[1] != old.end;
+        }
+    }
+    return changed;
+}
+
 test "the first layout of a grid gives per_row columns that fill the width" {
     const widths = [_]f32{ 1900, 1200 };
     const counts = [_]u32{ 8, 5, 12 };
@@ -273,7 +298,6 @@ test "the visible range follows the offsets and stays inside the list" {
 }
 
 test "the rows built for a window list follow the view and not the length of the list" {
-    const layout = @import("layout.zig");
     const fixtures = @import("../fixtures.zig");
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();

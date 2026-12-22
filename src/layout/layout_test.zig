@@ -371,6 +371,54 @@ test "a glide at 160 Hz has each visible row one frame before and a far jump ask
     }
 }
 
+test "a scroll past the built rows asks for the new rows before the layout and not after it" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var l: Layout = .{ .gpa = std.testing.allocator, .texts = undefined };
+    defer dropScenes(&l);
+    var events: @import("loop").Loop = try .init(std.testing.allocator, .{});
+    defer events.deinit();
+    var win = try fixtures.idleWindow(&events);
+    var i = fixtures.interact(std.testing.allocator, .{ .win = &win, .layout = &l });
+    defer i.rows.deinit(i.gpa);
+    var stub: @import("../interact/pointer.zig").Stub = .{ .rules = &.{} };
+    const wrap: types.Style = .{ .width = 200, .height = 400, .scroll_y = true };
+    const wide: types.Style = .{ .full_width = true };
+    const line: types.Style = .{ .width = 200, .height = 20 };
+    var wl = list.flat(1000, 0);
+    wl.ranges = &.{.{ .start = 0, .len = 1000 }};
+    var scenes = [_]@import("../interact/interact.zig").Scene{
+        .{ .id = 1, .handler = stub.handler(), .list = &.{}, .boxes = &.{} },
+    };
+    for ([_]f32{ 0, 0, 2, 12, 40 }) |notches| {
+        if (notches != 0) {
+            try std.testing.expect(l.scrollBy(1, "wrap", .{ 0, 0 }, .{ 0, notches }, 0));
+            try std.testing.expect(l.stale and l.foresee(0));
+            i.setScenes(&scenes);
+            try std.testing.expect(stub.stale);
+        }
+        const told = l.rows(1, "list") orelse layout.Rows{ .first = 0, .end = 20 };
+        const all = try a.alloc(Node, @intCast(2 + told.end - told.first));
+        @memset(all, fixtures.node("line", .container, &line));
+        all[0] = fixtures.node("wrap", .container, &wrap);
+        all[1] = fixtures.node("list", .{ .window_list = wl }, &wide);
+        adopt(all);
+        all[1].end = @intCast(all.len);
+        for (all[2..], told.first..) |*node, at| {
+            node.parent = 1;
+            node.row = at;
+        }
+        scenes[0].list = all;
+        scenes[0].boxes = arranged(&l, a, all);
+        l.stale = false;
+        stub.stale = false;
+        i.setScenes(&scenes);
+        try std.testing.expect(!stub.stale);
+        if (notches != 0) try std.testing.expectEqual(told, l.rows(1, "list").?);
+    }
+}
+
 fn stampOf(node: *const Node) u64 {
     return node.user_data;
 }
