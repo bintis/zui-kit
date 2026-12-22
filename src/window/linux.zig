@@ -163,7 +163,7 @@ pub const Window = struct {
         const os = std.os.linux;
         var turn: os.sched_attr = .{};
         const fair = os.sched_getattr(0, &turn, turn.size, 0) == 0 and
-            turn.policy == @intFromEnum(os.SCHED.Mode.NORMAL);
+            turn.policy == @backingInt(os.SCHED.Mode.NORMAL);
         turn.runtime = 100 * std.time.ns_per_us;
         if (fair) _ = os.sched_setattr(0, &turn, 0);
         const win = gpa.create(Window) catch |err| {
