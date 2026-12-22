@@ -72,6 +72,20 @@ pub const Sink = struct {
 
 pub const Ref = struct { scene: u32, id: []u8 };
 pub const Hit = struct { s: usize, n: u32 };
+const Spot = struct { frame: u32 = types.none, at: [2]f32 = .{ 0, 0 }, sway: f32 = 0 };
+
+fn swayOf(m: *const types.Motion) f32 {
+    if (m.layout != null or m.timeline != null) return std.math.inf(f32);
+    var far: f32 = 0;
+    for ([_]?[2]f32{
+        if (m.enter) |e| e.translation else null,
+        if (m.exit) |e| e.translation else null,
+        if (m.hover) |h| h.translation else null,
+    }) |move| if (move) |t| {
+        far += @max(@abs(t[0]), @abs(t[1]));
+    };
+    return 4 * far;
+}
 
 pub fn inside(r: Rect, p: [2]f32) bool {
     return p[0] >= r.x and p[1] >= r.y and p[0] < r.x + r.w and p[1] < r.y + r.h;
@@ -93,6 +107,7 @@ pub const Interact = struct {
     arrival: bool = false,
     input_ns: u64 = 0,
     point: [2]f32 = .{ 0, 0 },
+    wheel: ?struct { at: [2]f32, on: ?Hit } = null,
     hover: ?Ref = null,
     tip: struct { id: u64 = 0, text: []const u8 = "" } = .{},
     press: ?Ref = null,
@@ -168,6 +183,7 @@ pub const Interact = struct {
 
     pub fn setScenes(i: *Interact, scenes: []const Scene) void {
         i.scenes = scenes;
+        i.wheel = null;
         if (i.tip.id != 0) i.tip.text = found: {
             for (scenes) |sc| for (sc.list) |n| {
                 if (n.tip.len != 0 and hash(0, n.tip) == i.tip.id) break :found n.tip;
@@ -283,7 +299,7 @@ pub const Interact = struct {
             .frame, .close, .disconnected, .token, .appearance, .paste_image => {},
             .lifecycle, .surface, .insets, .keyboard => {},
         }
-        if (!lost) return;
+        if (!lost or i.layout.pointed.key == 0) return;
         const menu = ptr.openPopup(i) orelse return;
         const sc = i.scenes[menu.s];
         if (sc.handler) |h| if (h.is_dirty(h.context)) return;
@@ -299,6 +315,7 @@ pub const Interact = struct {
     pub const cycle = kbd.cycle;
 
     pub fn takeArrival(i: *Interact) bool {
+        i.wheel = null;
         defer i.arrival = false;
         return i.arrival;
     }
@@ -418,27 +435,54 @@ pub const Interact = struct {
         return true;
     }
 
+    fn spotOf(i: *const Interact, sc: Scene, spots: []Spot, frame: u32, p: [2]f32, now: u64) Spot {
+        if (frame == types.none) return .{ .at = p };
+        const held = &spots[frame % spots.len];
+        if (held.frame == frame) return held.*;
+        const f = sc.frames[frame];
+        const node = &sc.list[f.node];
+        var out = i.spotOf(sc, spots, f.parent, p, now);
+        const moves = if (f.motion) node.style.motion else null;
+        const sway: f32 = if (moves) |m| swayOf(m) else 0;
+        if (f.scroll or std.math.isInf(sway)) {
+            const d = i.layout.drift(sc.id, f, node, now);
+            out.at = .{ out.at[0] - d[0], out.at[1] - d[1] };
+        } else out.sway += sway;
+        out.frame = frame;
+        held.* = out;
+        return out;
+    }
+
     pub fn hit(i: *const Interact, p: [2]f32) ?Hit {
         const now = units.clock(.MONOTONIC);
         var best: ?Hit = null;
         var top: i32 = 0;
-        for (i.scenes, 0..) |sc, s| for (sc.boxes, sc.list, 0..) |b, *node, n| {
-            if (!b.shown) continue;
-            const q = i.rest(sc, b.frame, p, now);
-            if (!inside(b.pressArea(), q)) continue;
-            const slid = b.frame != types.none and sc.frames[b.frame].scroll;
-            const kept = if (slid)
-                inside(b.local, q) and i.framed(sc, b.frame, p, now)
-            else
-                inside(b.clip, q);
-            if (!kept) continue;
-            const passive = sc.handler != null and node.widget == .container and
-                !node.interactive and node.style.background[3] == 0 and
-                !node.style.scroll_x and !node.style.scroll_y and !(n == 0 and b.sheet);
-            if (passive) continue;
-            if (best != null and b.layer < top) continue;
-            best, top = .{ .{ .s = s, .n = @intCast(n) }, b.layer };
-        };
+        for (i.scenes, 0..) |sc, s| {
+            var spots: [16]Spot = @splat(.{});
+            var spot: Spot = .{ .at = p };
+            for (sc.boxes, sc.list, 0..) |*b, *node, n| {
+                if (!b.shown or (best != null and b.layer < top)) continue;
+                if (b.frame != spot.frame) spot = i.spotOf(sc, &spots, b.frame, p, now);
+                const area = b.pressArea();
+                const sway = spot.sway;
+                const near = [2]f32{ area.w + 2 * sway, area.h + 2 * sway };
+                const wide: Rect =
+                    .{ .x = area.x - sway, .y = area.y - sway, .w = near[0], .h = near[1] };
+                if (!inside(wide, spot.at)) continue;
+                const passive = sc.handler != null and node.widget == .container and
+                    !node.interactive and node.style.background[3] == 0 and
+                    !node.style.scroll_x and !node.style.scroll_y and !(n == 0 and b.sheet);
+                if (passive) continue;
+                const q = if (sway == 0) spot.at else i.rest(sc, b.frame, p, now);
+                if (!inside(area, q)) continue;
+                const slid = b.frame != types.none and sc.frames[b.frame].scroll;
+                const kept = if (slid)
+                    inside(b.local, q) and i.framed(sc, b.frame, p, now)
+                else
+                    inside(b.clip, q);
+                if (kept) best, top = .{ .{ .s = s, .n = @intCast(n) }, b.layer };
+            }
+        }
         return best;
     }
 
@@ -710,6 +754,32 @@ test "a point over a sliding list is tested at the place where the row is drawn"
     const i = fixtures.interact(std.testing.allocator, .{ .layout = &l, .scenes = &scenes });
     try std.testing.expectEqual(@as(u32, 1), i.hit(.{ 50, 50 }).?.n);
     try std.testing.expectEqual(@as(u32, 0), i.hit(.{ 50, 10 }).?.n);
+}
+
+test "a point is tested at the place where a hover lift draws the tile" {
+    const lift: types.Motion = .{ .hover = .{ .translation = .{ 0, 8 } } };
+    const lifted: types.Style = .{ .motion = &lift };
+    const root = fixtures.node("root", .container, &fixtures.plain);
+    const list = [_]Node{ root, fixtures.node("tile", .{ .button = "" }, &lifted) };
+    var boxes = [_]Box{ fixtures.box(0, 0, 100, 100, 0), fixtures.box(0, 0, 100, 20, 0) };
+    boxes[1].frame = 0;
+    const frames = [_]layout.Frame{.{ .tag = 9, .parent = types.none, .node = 1, .motion = true }};
+    var l: layout.Layout = .{ .gpa = std.testing.allocator, .texts = undefined };
+    defer {
+        l.forget(1);
+        l.scenes.deinit(l.gpa);
+    }
+    try l.scenes.put(l.gpa, 1, .{});
+    try l.scenes.getPtr(1).?.map.put(l.gpa, hash(0, "tile"), .{ .motion = .{
+        .ready = true,
+        .hovered = true,
+        .hover = .{ .at = 1e14, .to = 1, .active = true },
+    } });
+    const scenes = [_]Scene{.{ .id = 1, .list = &list, .boxes = &boxes, .frames = &frames }};
+    const i = fixtures.interact(std.testing.allocator, .{ .layout = &l, .scenes = &scenes });
+    try std.testing.expectEqual(@as(u32, 1), i.hit(.{ 50, 25 }).?.n);
+    try std.testing.expectEqual(@as(u32, 0), i.hit(.{ 50, 4 }).?.n);
+    try std.testing.expectEqual(@as(u32, 0), i.hit(.{ 50, 60 }).?.n);
 }
 
 test "a point over a list that slid back on the GPU hits the row drawn there" {
