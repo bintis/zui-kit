@@ -263,17 +263,15 @@ pub const Window = struct {
         win.xdg_surface = null;
         win.frame_callback = null;
         if (win.wl_surface == null) return;
-        if (win.panel_mode) {
-            panel.unmap(win);
-            win.flush();
-            win.focus_settled = false;
-            return keyboard.lost(win);
-        }
-        win.attachToplevel(win.title, win.app_id, .{
+        win.kick();
+        win.focus_settled = false;
+        if (win.panel_mode) panel.unmap(win) else win.attachToplevel(win.title, win.app_id, .{
             .resizable = win.resizable,
             .decorations = win.decorations,
             .fullscreen = win.fullscreen_requested,
         });
+        win.flush();
+        keyboard.lost(win);
     }
 
     pub fn show(win: *Window) void {
@@ -560,10 +558,10 @@ pub const Window = struct {
     }
 
     pub fn settle(win: *Window) void {
-        if (!win.configured or win.hidden) return;
+        if (!win.configured) return;
         const s = win.size();
-        if (win.sent_valid and s.width == win.sent.width and
-            s.height == win.sent.height and s.scale == win.sent.scale) return;
+        const same = std.meta.eql(s, win.sent);
+        if (win.sent_valid and same) return;
         win.sent = s;
         win.sent_valid = true;
         if (win.viewport) |v| {
@@ -574,7 +572,7 @@ pub const Window = struct {
             c.xdg_surface_set_window_geometry(x, 0, 0, @intCast(s.width), @intCast(s.height));
         }
         if (win.panel_mode) panel.sync(win);
-        win.emit(.{ .resize = s });
+        if (!same) win.emit(.{ .resize = s });
     }
 };
 
@@ -584,10 +582,10 @@ fn deliver(win: *Window) void {
         win.inside = false;
         if (!win.live) win.close();
     }
-    if (win.dead or win.hidden) return;
+    if (win.dead) return;
     if (win.wl_surface != null) {
         if (c.wl_display_dispatch_pending(win.display) < 0) return lost(win);
-        if (win.dead or win.hidden or !win.live) return;
+        if (win.dead or !win.live) return;
     }
     win.settle();
     if (win.frame_wanted and win.draw_now and win.sent_valid) {

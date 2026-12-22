@@ -250,8 +250,9 @@ pub const Driver = struct {
     }
 
     pub fn requestFrame(d: *Driver) void {
-        if (d.ready and !d.hidden and !d.detached) {
+        if (d.ready and !d.detached) {
             d.stale = true;
+            if (d.hidden) return;
             if (d.interact.waiting) d.window.draw_now = true;
             d.window.requestFrame(0);
             d.armRelease();
@@ -287,7 +288,7 @@ pub const Driver = struct {
         d.hidden = true;
         d.drawn = false;
         d.reported = false;
-        if (d.ready) d.interact.texts.trim(true);
+        if (d.ready) d.events.arm(d.rest_timer, features.active.rest_ms);
         d.window.hide();
         if (d.ready) readySwapchain(d.painter.canvas);
         return true;
@@ -298,10 +299,12 @@ pub const Driver = struct {
         d.hidden = false;
         d.drawn = false;
         d.reported = false;
-        d.stale = true;
+        d.tipped = true;
         d.show_ns = units.clock(.MONOTONIC);
         if (d.ready) d.painter.canvas.target.whole = true;
         d.window.show();
+        if (d.decoder != null) d.wake.wake();
+        d.window.requestFrame(0);
     }
 
     pub fn fitWindow(
@@ -433,7 +436,7 @@ pub const Driver = struct {
                 };
             },
             3 => {
-                if (d.text.fonts.wanted_n != 0 and !d.hidden) d.requestFrame();
+                if (d.text.fonts.wanted_n != 0) d.requestFrame();
                 d.interact.texts.trim(d.hidden);
             },
             else => {
@@ -624,6 +627,8 @@ pub const Driver = struct {
                     return d.host.close(d.host.context, .failed);
                 };
                 resizePainter(d.painter, size);
+                const canvas = d.painter.canvas;
+                if (d.hidden and canvas.target.stale) readySwapchain(canvas);
                 d.interact.event(d.event_arena.allocator(), event);
                 d.place();
                 if (d.host.resized) |f| f(d.host.context, size);
@@ -801,19 +806,8 @@ pub const Driver = struct {
         }
         d.painter.theme = style.theme;
         d.painter.look = look;
-        const drawn = d.interact.paint();
-        d.settle(drawn, begun, ns);
+        d.settle(d.interact.paint(), begun, ns);
         if (d.due_ns == never) d.timed();
-        if (drawn and !d.reported) {
-            d.drawn = true;
-            d.reported = true;
-            if (d.show_ns != 0) log.info("window shown: frame {d} us, configure {d} us", .{
-                (units.clock(.MONOTONIC) - d.show_ns) / std.time.ns_per_us,
-                (ns -| d.show_ns) / std.time.ns_per_us,
-            });
-            d.show_ns = 0;
-            if (d.host.first_drawn) |cb| cb(d.host.context);
-        }
     }
 
     fn hostTheme(d: *Driver) ?tokens.Theme {
@@ -831,6 +825,16 @@ pub const Driver = struct {
     fn settle(d: *Driver, drawn: bool, begun: u64, ns: u64) void {
         _ = units.meter.enter(.submit);
         d.window.presented(d.painter.shown.drawn);
+        defer if (d.painter.shown.drawn and !d.reported) {
+            d.drawn = true;
+            d.reported = true;
+            if (d.show_ns != 0) log.info("window shown: frame {d} us, configure {d} us", .{
+                (units.clock(.MONOTONIC) - d.show_ns) / std.time.ns_per_us,
+                (ns -| d.show_ns) / std.time.ns_per_us,
+            });
+            d.show_ns = 0;
+            if (d.host.first_drawn) |cb| cb(d.host.context);
+        };
         if (d.trace and drawn) {
             _ = units.meter.enter(.trace);
             const cpu = units.meter.at_ns - begun;
