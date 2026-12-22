@@ -194,7 +194,8 @@ pub const Fonts = struct {
         if (windows) return;
         f.inked = true;
         f.releaseInked(false);
-        if (@import("builtin").os.tag == .linux) releaseCaches();
+        if (@import("builtin").os.tag == .linux)
+            if (lookup.config != .freed or !f.rested) releaseCaches();
         f.rested = true;
     }
 
