@@ -108,6 +108,23 @@ pub fn wallMs() i64 {
         @divTrunc(@as(i64, @intCast(stamp.nsec)), std.time.ns_per_ms);
 }
 
+pub fn readySwapchain(canvas: *zui.Canvas) void {
+    const target = canvas.target;
+    target.stale = true;
+    if (comptime builtin.os.tag != .linux or builtin.abi.isAndroid()) return;
+    target.settle();
+    target.current = null;
+    if (target.begin()) |_| {} else |err| log.warn("no swapchain in advance: {t}", .{err});
+    target.settle();
+    _ = target.trim(0);
+}
+
+pub fn resizePainter(painter: *paint.Painter, size: window.Size) void {
+    painter.resize(size);
+    const target = painter.canvas.target;
+    if (target.stale) target.current = null;
+}
+
 pub const Driver = struct {
     gpa: Allocator,
     events: loop.EventLoop,
@@ -147,6 +164,7 @@ pub const Driver = struct {
     stale: bool = true,
     drawn: bool = false,
     reported: bool = false,
+    show_ns: u64 = 0,
     trace: bool = false,
     closing: bool = false,
     blur_offered: bool = false,
@@ -271,6 +289,7 @@ pub const Driver = struct {
         d.reported = false;
         if (d.ready) d.interact.texts.trim(true);
         d.window.hide();
+        if (d.ready) readySwapchain(d.painter.canvas);
         return true;
     }
 
@@ -280,10 +299,8 @@ pub const Driver = struct {
         d.drawn = false;
         d.reported = false;
         d.stale = true;
-        if (d.ready) {
-            d.painter.canvas.target.stale = true;
-            d.painter.canvas.target.whole = true;
-        }
+        d.show_ns = units.clock(.MONOTONIC);
+        if (d.ready) d.painter.canvas.target.whole = true;
         d.window.show();
     }
 
@@ -606,7 +623,7 @@ pub const Driver = struct {
                     log.err("open modules failed: {s}", .{@errorName(err)});
                     return d.host.close(d.host.context, .failed);
                 };
-                d.painter.resize(size);
+                resizePainter(d.painter, size);
                 d.interact.event(d.event_arena.allocator(), event);
                 d.place();
                 if (d.host.resized) |f| f(d.host.context, size);
@@ -790,6 +807,11 @@ pub const Driver = struct {
         if (drawn and !d.reported) {
             d.drawn = true;
             d.reported = true;
+            if (d.show_ns != 0) log.info("window shown: frame {d} us, configure {d} us", .{
+                (units.clock(.MONOTONIC) - d.show_ns) / std.time.ns_per_us,
+                (ns -| d.show_ns) / std.time.ns_per_us,
+            });
+            d.show_ns = 0;
             if (d.host.first_drawn) |cb| cb(d.host.context);
         }
     }

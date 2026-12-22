@@ -22,10 +22,13 @@ pub const State = struct {
     viewport: ?*c.struct_wp_viewport = null,
     layer: Layer = null,
     buffer: ?*c.struct_wl_buffer = null,
+    namespace: []const u8 = "",
+    at: [2]i32 = @splat(0),
     dismiss: [8]Dismiss = undefined,
     count: usize = 0,
     hover_dismiss: bool = false,
     boxes: [8][4]i32 = @splat(@splat(0)),
+    views: [8]?*c.struct_zxdg_output_v1 = @splat(null),
 };
 
 pub const Place = struct { output: ?usize = null, left: i32 = 0 };
@@ -63,12 +66,32 @@ fn roleName(
     return name.ptr;
 }
 
-pub fn create(win: *L.Window, at: [2]i32, namespace: []const u8) error{Unavailable}!void {
+pub fn locate(win: *L.Window) bool {
+    const manager = win.output_manager orelse return false;
+    var added = false;
+    for (win.outputs, &win.popup.views, &win.popup.boxes) |o, *view, *box| {
+        if (o.proxy == null or view.* != null) continue;
+        view.* = c.zxdg_output_manager_v1_get_xdg_output(manager, o.proxy);
+        _ = c.zxdg_output_v1_add_listener(view.*, &output_listener, box);
+        added = true;
+    }
+    return added;
+}
+
+pub fn forget(win: *L.Window, index: usize) void {
+    const p = &win.popup;
+    if (p.views[index]) |view| c.zxdg_output_v1_destroy(view);
+    p.views[index] = null;
+    p.boxes[index] = @splat(0);
+}
+
+pub fn create(win: *L.Window) error{Unavailable}!void {
+    errdefer unmap(win);
     const p = &win.popup;
     if (win.layer_shell == null or win.layer_version < 4) return error.Unavailable;
     if (win.subcompositor == null or win.viewporter == null) return error.Unavailable;
     if (win.shm == null) return error.Unavailable;
-    const base = if (namespace.len > 0) namespace else "zui-panel";
+    const base = if (p.namespace.len > 0) p.namespace else "zui-panel";
     var dismiss_buf: [128]u8 = undefined;
     var popup_buf: [128]u8 = undefined;
     const dismiss_name = roleName(&dismiss_buf, base, "-dismiss", "zui-panel-dismiss");
@@ -83,19 +106,13 @@ pub fn create(win: *L.Window, at: [2]i32, namespace: []const u8) error{Unavailab
         .listener = &popup_listener,
         .cover = false,
     };
-    var views: [8]?*c.struct_zxdg_output_v1 = @splat(null);
-    defer for (views) |v| if (v) |view| c.zxdg_output_v1_destroy(view);
-    if (win.output_manager) |manager| if (at[0] != 0 or at[1] != 0) {
-        for (win.outputs[0..win.output_n], 0..) |o, i| {
-            views[i] = c.zxdg_output_manager_v1_get_xdg_output(manager, o.proxy);
-            _ = c.zxdg_output_v1_add_listener(views[i], &output_listener, &p.boxes[i]);
-        }
+    if ((p.at[0] != 0 or p.at[1] != 0) and locate(win)) {
         if (c.wl_display_roundtrip(win.display) < 0) return error.Unavailable;
-    };
-    const spot = place(p.boxes[0..win.output_n], at, win.width);
-    p.buffer = pixel(win) orelse return error.Unavailable;
-    for (0..win.output_n) |index| {
-        if (p.count == p.dismiss.len) break;
+    }
+    const spot = place(&p.boxes, p.at, win.width);
+    if (p.buffer == null) p.buffer = pixel(win) orelse return error.Unavailable;
+    for (win.outputs, 0..) |o, index| {
+        if (o.proxy == null) continue;
         const d = &p.dismiss[p.count];
         p.count += 1;
         d.* = .{ .win = win };
@@ -203,7 +220,7 @@ fn dismissConfigure(
     c.wl_surface_commit(d.surface);
 }
 
-pub fn deinit(win: *L.Window) void {
+pub fn unmap(win: *L.Window) void {
     const p = &win.popup;
     for (p.dismiss[0..p.count]) |d| {
         if (d.layer) |v| c.zwlr_layer_surface_v1_destroy(v);
@@ -214,6 +231,16 @@ pub fn deinit(win: *L.Window) void {
     if (p.layer) |v| c.zwlr_layer_surface_v1_destroy(v);
     if (p.viewport) |v| c.wp_viewport_destroy(v);
     if (p.parent) |v| c.wl_surface_destroy(v);
+    p.child, p.layer, p.viewport, p.parent = .{ null, null, null, null };
+    p.count = 0;
+    p.hover_dismiss = false;
+}
+
+pub fn deinit(win: *L.Window) void {
+    unmap(win);
+    const p = &win.popup;
+    for (0..p.views.len) |index| forget(win, index);
+    win.gpa.free(p.namespace);
     if (p.buffer) |v| c.wl_buffer_destroy(v);
     p.* = .{};
 }

@@ -38,6 +38,7 @@ pub const Options = struct {
     decorations: bool = false,
     fullscreen: bool = false,
     panel: bool = false,
+    hidden: bool = false,
     panel_namespace: []const u8 = "zui-panel",
     at: [2]i32 = @splat(0),
     close_on_blur: bool = false,

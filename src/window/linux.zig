@@ -39,7 +39,12 @@ fn same(a: ?*anyopaque, b: ?*anyopaque) bool {
     return a == b;
 }
 
-const Output = struct { proxy: ?*c.struct_wl_output = null, scale: i32 = 1, entered: bool = false };
+const Output = struct {
+    proxy: ?*c.struct_wl_output = null,
+    id: u32 = 0,
+    scale: i32 = 1,
+    entered: bool = false,
+};
 
 const Axis = struct {
     delta: [2]f32 = .{ 0, 0 },
@@ -94,7 +99,6 @@ pub const Window = struct {
     keys: ?*c.struct_wl_keyboard = null,
     touch: ?*c.struct_wl_touch = null,
     outputs: [8]Output = @splat(.{}),
-    output_n: usize = 0,
     panel_mode: bool = false,
     close_on_blur: bool = false,
     resizable: bool = true,
@@ -150,6 +154,7 @@ pub const Window = struct {
             .sink = sink,
             .display = display,
             .panel_mode = options.panel,
+            .hidden = options.hidden,
             .close_on_blur = options.close_on_blur,
             .resizable = options.resizable,
             .width = options.width,
@@ -170,7 +175,9 @@ pub const Window = struct {
         win.wl_surface = c.wl_compositor_create_surface(win.compositor);
         _ = c.wl_surface_add_listener(win.wl_surface, &surface_listener, win);
         if (options.panel) {
-            panel.create(win, options.at, options.panel_namespace) catch return error.Unavailable;
+            win.popup.at = options.at;
+            win.popup.namespace = try gpa.dupe(u8, options.panel_namespace);
+            if (options.hidden) _ = panel.locate(win) else try panel.create(win);
         } else win.attachToplevel(options.title, options.app_id, .{
             .resizable = options.resizable,
             .decorations = options.decorations,
@@ -186,7 +193,7 @@ pub const Window = struct {
             _ = c.wp_fractional_scale_v1_add_listener(win.fractional, &fractional_listener, win);
             win.viewport = c.wp_viewporter_get_viewport(win.viewporter, win.wl_surface);
         }
-        c.wl_surface_commit(win.focusSurface());
+        if (win.focusSurface()) |s| c.wl_surface_commit(s);
         if (c.wl_display_roundtrip(display) < 0) return error.Unavailable;
         win.timer = events.addTimer(.init(win, deliver)) catch return error.Unavailable;
         const fd = c.wl_display_get_fd(display);
@@ -234,7 +241,7 @@ pub const Window = struct {
     }
 
     pub fn hide(win: *Window) void {
-        if (win.hidden or win.panel_mode) return;
+        if (win.hidden or win.dead) return;
         win.hidden = true;
         win.configured = false;
         win.mapped = false;
@@ -250,24 +257,35 @@ pub const Window = struct {
             if (win.frame_callback) |f| c.wl_callback_destroy(f);
             c.wl_surface_attach(s, null, 0, 0);
             c.wl_surface_commit(s);
-            win.flush();
         }
         win.decoration = null;
         win.toplevel = null;
         win.xdg_surface = null;
         win.frame_callback = null;
-    }
-
-    pub fn show(win: *Window) void {
-        if (!win.hidden or win.panel_mode) return;
-        win.hidden = false;
-        win.draw_now = true;
         if (win.wl_surface == null) return;
+        if (win.panel_mode) {
+            panel.unmap(win);
+            win.flush();
+            win.focus_settled = false;
+            return keyboard.lost(win);
+        }
         win.attachToplevel(win.title, win.app_id, .{
             .resizable = win.resizable,
             .decorations = win.decorations,
             .fullscreen = win.fullscreen_requested,
         });
+    }
+
+    pub fn show(win: *Window) void {
+        if (!win.hidden or win.dead) return;
+        if (win.panel_mode) {
+            panel.create(win) catch return;
+            c.wl_surface_commit(win.popup.parent);
+            win.flush();
+        }
+        win.hidden = false;
+        win.draw_now = true;
+        win.kick();
     }
 
     pub fn size(win: *const Window) w.Size {
@@ -515,7 +533,7 @@ pub const Window = struct {
     pub fn scale(win: *const Window) f32 {
         if (win.numerator > 0) return @as(f32, @floatFromInt(win.numerator)) / 120.0;
         var s: i32 = 1;
-        for (win.outputs[0..win.output_n]) |o| s = if (o.entered) @max(s, o.scale) else s;
+        for (win.outputs) |o| s = if (o.entered) @max(s, o.scale) else s;
         return @floatFromInt(s);
     }
 
@@ -542,7 +560,7 @@ pub const Window = struct {
     }
 
     pub fn settle(win: *Window) void {
-        if (!win.configured) return;
+        if (!win.configured or win.hidden) return;
         const s = win.size();
         if (win.sent_valid and s.width == win.sent.width and
             s.height == win.sent.height and s.scale == win.sent.scale) return;
@@ -641,15 +659,31 @@ fn global(win: *Window, registry: Registry, id: u32, iface: Name, version: u32) 
     } else if (equal(n, "ext_background_effect_manager_v1")) {
         bind(&win.effects, registry, id, &c.ext_background_effect_manager_v1_interface, 1);
         _ = c.ext_background_effect_manager_v1_add_listener(win.effects, &effects_listener, win);
-    } else if (equal(n, "wl_output") and win.output_n < win.outputs.len) {
-        const o = &win.outputs[win.output_n];
-        win.output_n += 1;
+    } else if (equal(n, "wl_output")) {
+        const o = for (&win.outputs) |*slot| {
+            if (slot.proxy == null) break slot;
+        } else return;
+        o.* = .{ .id = id };
         bind(&o.proxy, registry, id, &c.wl_output_interface, @min(version, 2));
         _ = c.wl_output_add_listener(o.proxy, &output_listener, o);
     }
 }
 
-const registry_listener = listener(c.struct_wl_registry_listener, .{ .global = &global });
+fn globalRemove(data: ?*anyopaque, _: Registry, id: u32) callconv(.c) void {
+    const win = self(data);
+    for (&win.outputs, 0..) |*o, index| {
+        if (o.proxy == null or o.id != id) continue;
+        panel.forget(win, index);
+        c.wl_output_destroy(o.proxy);
+        o.* = .{};
+        win.kick();
+    }
+}
+
+const registry_listener = listener(c.struct_wl_registry_listener, .{
+    .global = &global,
+    .global_remove = &globalRemove,
+});
 
 fn ping(_: ?*anyopaque, base: ?*c.struct_xdg_wm_base, serial: u32) callconv(.c) void {
     c.xdg_wm_base_pong(base, serial);
@@ -749,7 +783,7 @@ const frame_listener = listener(c.struct_wl_callback_listener, .{ .done = &frame
 
 fn surfaceEnter(data: ?*anyopaque, _: ?*anyopaque, output: ?*anyopaque) callconv(.c) void {
     const win = self(data);
-    for (win.outputs[0..win.output_n]) |*o| {
+    for (&win.outputs) |*o| {
         if (same(o.proxy, output)) o.entered = true;
     }
     win.kick();
@@ -757,7 +791,7 @@ fn surfaceEnter(data: ?*anyopaque, _: ?*anyopaque, output: ?*anyopaque) callconv
 
 fn surfaceLeave(data: ?*anyopaque, _: ?*anyopaque, output: ?*anyopaque) callconv(.c) void {
     const win = self(data);
-    for (win.outputs[0..win.output_n]) |*o| {
+    for (&win.outputs) |*o| {
         if (same(o.proxy, output)) o.entered = false;
     }
     win.kick();
