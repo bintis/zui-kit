@@ -1790,17 +1790,16 @@ pub const Layout = struct {
             kv.value_ptr.heights.deinit(l.gpa);
             sc.map.removeByPtr(kv.key_ptr);
         };
-        if (sc.map.count() * 4 < sc.map.capacity()) {
-            var most: u32 = 0;
-            var all = l.scenes.valueIterator();
-            while (all.next()) |each| most = @max(most, each.map.capacity());
-            const lean = l.scratch.queryCapacity() / 4;
-            if (sc.map.capacity() == most) _ = l.scratch.reset(.{ .retain_with_limit = lean });
-            const kept = sc.map.cloneContext(l.gpa, units.Hashed{}) catch return boxes;
+        if (sc.map.count() != before) sc.map.rehash(units.Hashed{});
+        return boxes;
+    }
+
+    pub fn rest(l: *Layout) void {
+        var scenes = l.scenes.valueIterator();
+        while (scenes.next()) |sc| if (sc.map.count() * 4 < sc.map.capacity()) {
+            const kept = sc.map.cloneContext(l.gpa, units.Hashed{}) catch continue;
             sc.map.deinit(l.gpa);
             sc.map = kept;
-            sc.frames.shrinkAndFree(l.gpa, sc.frames.items.len);
-        } else if (sc.map.count() != before) sc.map.rehash(units.Hashed{});
-        return boxes;
+        };
     }
 };

@@ -405,6 +405,7 @@ pub const Driver = struct {
                 _ = d.event_arena.reset(arena_keep);
                 _ = d.painter.arena.reset(arena_keep);
                 _ = d.layout.scratch.reset(arena_keep);
+                d.layout.rest();
                 d.painter.pictureTrim();
                 d.refitting = !d.detached and d.painter.canvas.rest();
             },
