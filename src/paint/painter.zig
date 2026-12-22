@@ -827,11 +827,7 @@ pub const Painter = struct {
         inline for (@typeInfo(@TypeOf(s.now)).@"struct".field_names) |name| {
             const now = &@field(s.now, name);
             const before = &@field(s.before, name);
-            var used = now.items.len;
-            if (comptime std.mem.eql(u8, name, "gradients")) {
-                for (s.now.instances.items) |one| used += one.flags & 1;
-            }
-            const room = @max(2 * used, keep_bytes / @sizeOf(@TypeOf(now.items[0])));
+            const room = @max(2 * now.items.len, keep_bytes / @sizeOf(@TypeOf(now.items[0])));
             try fitList(s.gpa, before, room, false);
             try fitList(s.gpa, now, room, true);
         }

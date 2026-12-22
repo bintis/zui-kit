@@ -791,25 +791,24 @@ fn commitShown(
     sec_hi: u32,
     sec_lo: u32,
     nsec: u32,
-    refresh: u32,
-    seq_hi: u32,
-    seq_lo: u32,
+    _: u32,
+    _: u32,
+    _: u32,
     flags: u32,
 ) callconv(.c) void {
     const sec = (@as(u64, sec_hi) << 32) | sec_lo;
-    const seq = (@as(u64, seq_hi) << 32) | seq_lo;
-    writeShown(self(data), feedback, .{ sec * std.time.ns_per_s + nsec, refresh, seq, flags });
+    writeShown(self(data), feedback, .{ sec * std.time.ns_per_s + nsec, flags });
 }
 
 fn commitDropped(data: ?*anyopaque, feedback: Feedback) callconv(.c) void {
     writeShown(self(data), feedback, @splat(0));
 }
 
-fn writeShown(win: *Window, feedback: Feedback, shown: [4]u64) void {
+fn writeShown(win: *Window, feedback: Feedback, shown: [2]u64) void {
     for (&win.commits) |*at| if (at.feedback == feedback) {
         if (at.sent_ns != 0) std.debug.print("shown\tinput_ns={d}\tcommit_ns={d}\tcb_ns={d}" ++
-            "\tat_ns={d}\trefresh_ns={d}\tseq={d}\tflags={d}\n", .{
-            at.input_ns, at.sent_ns, at.done_ns, shown[0], shown[1], shown[2], shown[3],
+            "\tat_ns={d}\tflags={d}\n", .{
+            at.input_ns, at.sent_ns, at.done_ns, shown[0], shown[1],
         });
         at.* = .{};
     };

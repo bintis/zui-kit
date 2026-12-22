@@ -402,9 +402,8 @@ pub const Loop = struct {
 
     fn wait(loop: *Loop, timeout_ms: i32) usize {
         const fds = loop.poll_fds[0..loop.poll_len];
-        if (mac) return linux.poll(fds.ptr, fds.len, timeout_ms);
-        const exact = timeout_ms > 0 and loop.clock != .manual;
-        if (!exact) return linux.poll(fds.ptr, fds.len, timeout_ms);
+        const whole = mac or timeout_ms <= 0 or loop.clock == .manual;
+        if (whole) return linux.poll(fds.ptr, fds.len, timeout_ms);
         const most = @as(u64, @intCast(timeout_ms)) * ns_per_ms;
         const next = loop.nextTimer(std.math.maxInt(u64));
         const left = if (next) |t| t.due.?.ns -| readClock(loop.clock) else most;
