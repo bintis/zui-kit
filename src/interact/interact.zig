@@ -379,7 +379,7 @@ pub const Interact = struct {
                 grows = list[up].style.focus_width != null;
             }
         }
-        if (grows) i.redraw() else i.touchRef(i.focus_ref orelse next);
+        if (grows) i.redraw() else i.repaint();
         if (i.focus_ref) |r| i.gpa.free(r.id);
         i.focus_ref = next;
         ted.enter(i);
@@ -419,7 +419,10 @@ pub const Interact = struct {
     }
 
     pub fn touchRef(i: *Interact, ref: ?Ref) void {
-        if (ref == null) return;
+        if (ref != null) i.repaint();
+    }
+
+    pub fn repaint(i: *Interact) void {
         i.arrival = true;
         i.win.requestFrame(0);
     }
@@ -550,7 +553,8 @@ pub const Interact = struct {
         const opens = ev == .press and (node.widget == .choice or node.widget == .menu);
         const quiet = !out.handled and !out.changed and !out.pending;
         if (sc.handler != null and !opens and quiet) return;
-        if (sc.handler == null or out.changed) i.redraw() else i.touchRef(i.released);
+        i.touchRef(i.released);
+        if (sc.handler == null or out.changed) i.redraw();
         i.sink.outcome(i.sink.context, sc.id, node, out);
     }
 
@@ -693,16 +697,15 @@ test "a picture arrival or a changed control state asks for one paint without a 
     var events: @import("loop").Loop = try .init(std.testing.allocator, .{});
     defer events.deinit();
     var win = try fixtures.idleWindow(&events);
-    var i: Interact = undefined;
-    i.win = &win;
-    i.stale = false;
-    i.arrival = false;
+    var i = fixtures.interact(std.testing.allocator, .{ .win = &win });
     i.touchRef(null);
     try std.testing.expect(!i.takeArrival() and !win.frame_wanted);
     i.touchRef(.{ .scene = 7, .id = &name });
     try std.testing.expect(!i.stale and win.frame_wanted);
-    try std.testing.expect(i.takeArrival());
-    try std.testing.expect(!i.takeArrival());
+    try std.testing.expect(i.takeArrival() and !i.takeArrival());
+    win.frame_wanted = false;
+    i.repaint();
+    try std.testing.expect(!i.stale and win.frame_wanted and i.takeArrival());
 }
 
 test "a popup that takes the focus inside a focus width box asks for a layout pass" {

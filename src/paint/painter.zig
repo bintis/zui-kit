@@ -83,6 +83,10 @@ pub const Painter = struct {
         const size = win.size();
         const canvas = try zui.Canvas.open(gpa, target, extent(size, 1));
         errdefer canvas.close();
+        return onCanvas(gpa, trace, canvas, size);
+    }
+
+    pub fn onCanvas(gpa: Allocator, trace: bool, canvas: *zui.Canvas, size: window.Size) !*Painter {
         const p = try gpa.create(Painter);
         const sc = canvas.scene(0);
         const arena: std.heap.ArenaAllocator = .init(units.pages);

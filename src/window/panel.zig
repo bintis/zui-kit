@@ -22,10 +22,15 @@ pub const State = struct {
     viewport: ?*c.struct_wp_viewport = null,
     layer: Layer = null,
     buffer: ?*c.struct_wl_buffer = null,
+    namespace: []const u8 = "",
+    at: [2]i32 = @splat(0),
+    output: ?usize = null,
+    drawn: bool = false,
     dismiss: [8]Dismiss = undefined,
     count: usize = 0,
     hover_dismiss: bool = false,
     boxes: [8][4]i32 = @splat(@splat(0)),
+    views: [8]?*c.struct_zxdg_output_v1 = @splat(null),
 };
 
 pub const Place = struct { output: ?usize = null, left: i32 = 0 };
@@ -63,12 +68,33 @@ fn roleName(
     return name.ptr;
 }
 
-pub fn create(win: *L.Window, at: [2]i32, namespace: []const u8) error{Unavailable}!void {
+pub fn locate(win: *L.Window) bool {
+    const manager = win.output_manager orelse return false;
+    var added = false;
+    for (win.outputs, &win.popup.views, &win.popup.boxes) |o, *view, *box| {
+        if (o.proxy == null or view.* != null) continue;
+        view.* = c.zxdg_output_manager_v1_get_xdg_output(manager, o.proxy);
+        _ = c.zxdg_output_v1_add_listener(view.*, &output_listener, box);
+        added = true;
+    }
+    return added;
+}
+
+pub fn forget(win: *L.Window, index: usize) void {
+    const p = &win.popup;
+    if (p.views[index]) |view| c.zxdg_output_v1_destroy(view);
+    p.views[index] = null;
+    p.boxes[index] = @splat(0);
+}
+
+pub fn create(win: *L.Window, output: ?usize) error{Unavailable}!void {
+    unmap(win);
+    errdefer unmap(win);
     const p = &win.popup;
     if (win.layer_shell == null or win.layer_version < 4) return error.Unavailable;
     if (win.subcompositor == null or win.viewporter == null) return error.Unavailable;
     if (win.shm == null) return error.Unavailable;
-    const base = if (namespace.len > 0) namespace else "zui-panel";
+    const base = if (p.namespace.len > 0) p.namespace else "zui-panel";
     var dismiss_buf: [128]u8 = undefined;
     var popup_buf: [128]u8 = undefined;
     const dismiss_name = roleName(&dismiss_buf, base, "-dismiss", "zui-panel-dismiss");
@@ -83,19 +109,9 @@ pub fn create(win: *L.Window, at: [2]i32, namespace: []const u8) error{Unavailab
         .listener = &popup_listener,
         .cover = false,
     };
-    var views: [8]?*c.struct_zxdg_output_v1 = @splat(null);
-    defer for (views) |v| if (v) |view| c.zxdg_output_v1_destroy(view);
-    if (win.output_manager) |manager| if (at[0] != 0 or at[1] != 0) {
-        for (win.outputs[0..win.output_n], 0..) |o, i| {
-            views[i] = c.zxdg_output_manager_v1_get_xdg_output(manager, o.proxy);
-            _ = c.zxdg_output_v1_add_listener(views[i], &output_listener, &p.boxes[i]);
-        }
-        if (c.wl_display_roundtrip(win.display) < 0) return error.Unavailable;
-    };
-    const spot = place(p.boxes[0..win.output_n], at, win.width);
-    p.buffer = pixel(win) orelse return error.Unavailable;
-    for (0..win.output_n) |index| {
-        if (p.count == p.dismiss.len) break;
+    if (p.buffer == null) p.buffer = pixel(win) orelse return error.Unavailable;
+    for (win.outputs, 0..) |o, index| {
+        if (o.proxy == null) continue;
         const d = &p.dismiss[p.count];
         p.count += 1;
         d.* = .{ .win = win };
@@ -106,14 +122,29 @@ pub fn create(win: *L.Window, at: [2]i32, namespace: []const u8) error{Unavailab
     }
     p.parent = c.wl_compositor_create_surface(win.compositor);
     p.child = c.wl_subcompositor_get_subsurface(win.subcompositor, win.wl_surface, p.parent);
-    c.wl_subsurface_set_desync(p.child);
+    c.wl_subsurface_set_sync(p.child);
     if (c.wl_compositor_create_region(win.compositor)) |region| {
         c.wl_surface_set_input_region(win.wl_surface, region);
         c.wl_region_destroy(region);
     }
     p.viewport = c.wp_viewporter_get_viewport(win.viewporter, p.parent);
-    p.layer = getLayer(win, p.parent, spot.output, popup_role, win) orelse
+    p.layer = getLayer(win, p.parent, output, popup_role, win) orelse
         return error.Unavailable;
+    p.output = output;
+    win.configured = false;
+    win.sent_valid = false;
+    c.wl_surface_commit(p.parent);
+}
+
+pub fn aim(win: *L.Window) error{Unavailable}!void {
+    const p = &win.popup;
+    if ((p.at[0] != 0 or p.at[1] != 0) and locate(win)) {
+        if (c.wl_display_roundtrip(win.display) < 0) return error.Unavailable;
+    }
+    const spot = place(&p.boxes, p.at, win.width);
+    const same = p.count == 1 or (spot.output != null and spot.output == p.output);
+    if (p.layer == null or !same) try create(win, spot.output);
+    c.zwlr_layer_surface_v1_set_anchor(p.layer, if (spot.output == null) 1 | 8 else 1 | 4);
     c.zwlr_layer_surface_v1_set_margin(p.layer, 48, 8, 0, spot.left);
 }
 
@@ -123,7 +154,7 @@ fn getLayer(win: *L.Window, base: Surface, index: ?usize, role: Role, data: ?*an
     if (l == null) return null;
     const cover = role.cover;
     _ = c.zwlr_layer_surface_v1_add_listener(l, role.listener, data);
-    c.zwlr_layer_surface_v1_set_anchor(l, if (cover) 15 else if (output == null) 1 | 8 else 1 | 4);
+    c.zwlr_layer_surface_v1_set_anchor(l, if (cover) 15 else 1 | 8);
     c.zwlr_layer_surface_v1_set_size(l, if (cover) 0 else win.width, if (cover) 0 else win.height);
     c.zwlr_layer_surface_v1_set_exclusive_zone(l, if (cover) -1 else 0);
     c.zwlr_layer_surface_v1_set_keyboard_interactivity(l, if (cover) 0 else 2);
@@ -131,6 +162,7 @@ fn getLayer(win: *L.Window, base: Surface, index: ?usize, role: Role, data: ?*an
 }
 
 pub fn place(boxes: []const [4]i32, at: [2]i32, width: u32) Place {
+    if (at[0] == 0 and at[1] == 0) return .{};
     const w: i32 = @intCast(width);
     for (boxes, 0..) |b, index| {
         if (at[0] < b[0] or at[1] < b[1] or at[0] >= b[0] + b[2] or at[1] >= b[1] + b[3]) continue;
@@ -142,10 +174,13 @@ pub fn place(boxes: []const [4]i32, at: [2]i32, width: u32) Place {
 
 pub fn sync(win: *L.Window) void {
     const p = &win.popup;
+    if (!p.drawn) return;
+    for (p.dismiss[0..p.count]) |d| c.wl_surface_commit(d.surface);
     c.wp_viewport_set_destination(p.viewport, @intCast(win.width), @intCast(win.height));
     c.wl_surface_attach(p.parent, p.buffer, 0, 0);
     c.wl_surface_damage(p.parent, 0, 0, @intCast(win.width), @intCast(win.height));
     c.wl_surface_commit(p.parent);
+    c.wl_subsurface_set_desync(p.child);
 }
 
 pub fn owns(win: *L.Window, surface: ?*anyopaque) bool {
@@ -173,7 +208,8 @@ fn popupConfigure(
 }
 
 fn popupClosed(data: ?*anyopaque, _: ?*anyopaque) callconv(.c) void {
-    L.self(data).emit(.close);
+    const win = L.self(data);
+    if (win.hidden) unmap(win) else win.emit(.close);
 }
 
 fn outputPosition(data: ?*anyopaque, _: ?*anyopaque, x: i32, y: i32) callconv(.c) void {
@@ -200,10 +236,10 @@ fn dismissConfigure(
     c.wp_viewport_set_destination(d.viewport, @intCast(@max(width, 1)), @intCast(@max(height, 1)));
     c.wl_surface_attach(d.surface, d.win.popup.buffer, 0, 0);
     c.wl_surface_damage(d.surface, 0, 0, @intCast(width), @intCast(height));
-    c.wl_surface_commit(d.surface);
+    if (d.win.popup.drawn) c.wl_surface_commit(d.surface);
 }
 
-pub fn deinit(win: *L.Window) void {
+pub fn unmap(win: *L.Window) void {
     const p = &win.popup;
     for (p.dismiss[0..p.count]) |d| {
         if (d.layer) |v| c.zwlr_layer_surface_v1_destroy(v);
@@ -214,6 +250,17 @@ pub fn deinit(win: *L.Window) void {
     if (p.layer) |v| c.zwlr_layer_surface_v1_destroy(v);
     if (p.viewport) |v| c.wp_viewport_destroy(v);
     if (p.parent) |v| c.wl_surface_destroy(v);
+    p.child, p.layer, p.viewport, p.parent = .{ null, null, null, null };
+    p.count = 0;
+    p.drawn = false;
+    p.hover_dismiss = false;
+}
+
+pub fn deinit(win: *L.Window) void {
+    unmap(win);
+    const p = &win.popup;
+    for (0..p.views.len) |index| forget(win, index);
+    win.gpa.free(p.namespace);
     if (p.buffer) |v| c.wl_buffer_destroy(v);
     p.* = .{};
 }
@@ -224,6 +271,8 @@ test "the popup opens under the click, fully on the output of the click" {
     try expect(Place{ .output = 0, .left = 1458 }, place(&boxes, .{ 1638, 739 }, 360));
     try expect(Place{ .output = 1, .left = 1232 }, place(&boxes, .{ 3439, 737 }, 360));
     try expect(Place{ .output = 1, .left = 8 }, place(&boxes, .{ 1930, 10 }, 360));
+    try expect(Place{ .output = 0, .left = 8 }, place(&boxes, .{ 0, 10 }, 360));
+    try expect(Place{}, place(&boxes, .{ 0, 0 }, 360));
     try expect(Place{}, place(&boxes, .{ 5000, 10 }, 360));
     try expect(Place{}, place(&.{}, .{ 1638, 739 }, 360));
 }

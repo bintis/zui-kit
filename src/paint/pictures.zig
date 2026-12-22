@@ -136,11 +136,14 @@ fn premultiply(dst: []u8, src: []const u8) void {
 fn reduce(image: Image, limit: u32) ?Image {
     const longest = @max(image.width, image.height);
     if (longest <= limit) return image;
-    defer image.release();
     const step = (longest + limit - 1) / limit;
     const width = @max(image.width / step, 1);
     const height = @max(image.height / step, 1);
-    const out = pages.alloc(u8, @as(usize, width) * height * 4) catch return null;
+    const len = @as(usize, width) * height * 4;
+    const out: []u8 = if (image.borrowed)
+        pages.alloc(u8, len) catch return null
+    else
+        @constCast(image.data);
     for (0..height) |y| for (0..width) |x| {
         const r_end = @min((y + 1) * step, image.height);
         const c_end = @min((x + 1) * step, image.width);
@@ -151,7 +154,11 @@ fn reduce(image: Image, limit: u32) ?Image {
         };
         for (out[(y * width + x) * 4 ..][0..4], sum) |*ch, t| ch.* = @intCast((t + n / 2) / n);
     };
-    return .{ .width = width, .height = height, .data = out };
+    const data = pages.realloc(out, len) catch {
+        pages.free(out);
+        return null;
+    };
+    return .{ .width = width, .height = height, .data = data };
 }
 
 fn pngDecoded(bytes: []const u8, limit: u32) ?Image {
@@ -326,17 +333,51 @@ fn map(gpa: Allocator, path: []const u8) ?Mapped {
         const view = k32.MapViewOfFile(mapping, 4, 0, 0, 0) orelse return null;
         return .{ .whole = view[0..@intCast(size)] };
     }
+    const found = opened(gpa, path) orelse return null;
+    defer _ = close(found.descriptor);
+    if (readTexture(found.descriptor, found.size)) |image| return .{ .read = image };
+    return .{ .whole = viewOf(found, map_flags) orelse return null };
+}
+
+const Opened = struct { descriptor: c_int, size: usize };
+
+fn opened(gpa: Allocator, path: []const u8) ?Opened {
     const name = gpa.dupeSentinel(u8, path, 0) catch return null;
     defer gpa.free(name);
     const descriptor = open(name, 0o2000000);
     if (descriptor < 0) return null;
-    defer _ = close(descriptor);
     const size = lseek(descriptor, 0, 2);
-    if (size < 1) return null;
-    if (readTexture(descriptor, @intCast(size))) |image| return .{ .read = image };
-    const address = mmap(null, @intCast(size), 1, map_flags, descriptor, 0) orelse return null;
+    if (size > 0) return .{ .descriptor = descriptor, .size = @intCast(size) };
+    _ = close(descriptor);
+    return null;
+}
+
+fn viewOf(found: Opened, flags: c_int) ?[]u8 {
+    const address = mmap(null, found.size, 1, flags, found.descriptor, 0) orelse return null;
     if (@intFromPtr(address) == std.math.maxInt(usize)) return null;
-    return .{ .whole = @as([*]const u8, @ptrCast(address))[0..@intCast(size)] };
+    return @as([*]u8, @ptrCast(address))[0..found.size];
+}
+
+pub fn isHeld(bytes: []const u8) bool {
+    if (@import("builtin").os.tag != .linux) return true;
+    const page = std.heap.pageSize();
+    const first = std.mem.alignBackward(usize, @intFromPtr(bytes.ptr), page);
+    const size = @intFromPtr(bytes.ptr) + bytes.len - first;
+    var states: [1024]u8 = @splat(1);
+    _ = std.os.linux.mincore(@ptrFromInt(first), @min(size, states.len * page), &states);
+    for (states) |state| if (state & 1 == 0) return false;
+    return true;
+}
+
+pub fn isResident(gpa: Allocator, path: []const u8) bool {
+    if (@import("builtin").os.tag != .linux) return true;
+    const found = opened(gpa, path) orelse return true;
+    defer _ = close(found.descriptor);
+    const whole = viewOf(found, 2) orelse return true;
+    defer unmap(whole);
+    if (isHeld(whole)) return true;
+    _ = std.os.linux.madvise(whole.ptr, whole.len, std.os.linux.MADV.WILLNEED);
+    return false;
 }
 
 fn readTexture(file: anytype, size: usize) ?Image {

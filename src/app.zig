@@ -14,6 +14,7 @@ const paint = @import("paint/paint.zig");
 const text_module = @import("text/text.zig");
 const fonts = @import("text/fonts.zig");
 const layout_module = @import("layout/layout.zig");
+const controls = @import("layout/controls.zig");
 const interact_module = @import("interact/interact.zig");
 const overlays = @import("overlays.zig");
 
@@ -108,6 +109,37 @@ pub fn wallMs() i64 {
         @divTrunc(@as(i64, @intCast(stamp.nsec)), std.time.ns_per_ms);
 }
 
+pub fn readySwapchain(canvas: *zui.Canvas) void {
+    const target = canvas.target;
+    target.stale = true;
+    if (comptime builtin.os.tag != .linux or builtin.abi.isAndroid()) return;
+    target.settle();
+    target.current = null;
+    if (target.begin()) |_| {} else |err| log.warn("no swapchain in advance: {t}", .{err});
+    target.settle();
+    _ = target.trim(0);
+}
+
+pub fn rehearse(inter: *interact_module.Interact) void {
+    const painter = inter.painter;
+    const target = painter.canvas.target;
+    if (target.current == null) readySwapchain(painter.canvas);
+    target.whole = true;
+    _ = inter.paint();
+    inter.win.presented(painter.shown.drawn);
+    if (target.begin()) |_| {} else |err| log.warn("no image in advance: {t}", .{err});
+    target.settle();
+    _ = target.trim(0);
+    painter.scene.begin();
+    painter.scene.end();
+}
+
+pub fn resizePainter(painter: *paint.Painter, size: window.Size) void {
+    painter.resize(size);
+    const target = painter.canvas.target;
+    if (target.stale) target.current = null;
+}
+
 pub const Driver = struct {
     gpa: Allocator,
     events: loop.EventLoop,
@@ -122,6 +154,7 @@ pub const Driver = struct {
     wake_watcher: loop.Watcher = .{},
     decoder: ?*paint.decoder.Queue = null,
     decode_late: bool = false,
+    uploading: usize = 0,
     frame_arena: std.heap.ArenaAllocator,
     event_arena: std.heap.ArenaAllocator,
     overlay_arena: std.heap.ArenaAllocator,
@@ -147,6 +180,7 @@ pub const Driver = struct {
     stale: bool = true,
     drawn: bool = false,
     reported: bool = false,
+    show_ns: u64 = 0,
     trace: bool = false,
     closing: bool = false,
     blur_offered: bool = false,
@@ -224,6 +258,7 @@ pub const Driver = struct {
         const wref = loop.WakerRef.from(d.wake);
         d.wake.release();
         if (d.decoder) |q| {
+            q.tell(&d.uploading, 0);
             inline for (.{ &q.items, &q.done }) |list| {
                 while (q.take(list, wref)) |ask| q.free(ask);
             }
@@ -234,8 +269,10 @@ pub const Driver = struct {
     }
 
     pub fn requestFrame(d: *Driver) void {
-        if (d.ready and !d.hidden and !d.detached) {
+        if (d.ready and !d.detached) {
             d.stale = true;
+            if (d.hidden) return;
+            if (d.interact.waiting) d.window.draw_now = true;
             d.window.requestFrame(0);
             d.armRelease();
         }
@@ -257,11 +294,18 @@ pub const Driver = struct {
         d.requestFrame();
     }
 
+    pub fn shapeAhead(d: *Driver, list: []const types.Node) void {
+        for (list) |*n| if (n.widget == .text and n.label.len != 0) {
+            if (d.text.shaped >= text_module.Text.shaped_most) return;
+            _ = d.text.measure(n.label, std.math.inf(f32), &controls.textStyle(n));
+        };
+    }
+
     pub fn closeOverlay(d: *Driver) void {
-        if (d.overlay == null) return;
+        const o = d.overlay orelse return;
         d.overlay = null;
-        d.stale = true;
-        d.requestFrame();
+        d.tipped = d.tipped or o.boxes.len != 0;
+        d.window.requestFrame(0);
     }
 
     pub fn hideWindow(d: *Driver) bool {
@@ -270,8 +314,10 @@ pub const Driver = struct {
         d.hidden = true;
         d.drawn = false;
         d.reported = false;
-        if (d.ready) d.interact.texts.trim(true);
+        d.purgeDecode();
+        if (d.ready) d.events.arm(d.rest_timer, features.active.rest_ms);
         d.window.hide();
+        if (d.ready) readySwapchain(d.painter.canvas);
         return true;
     }
 
@@ -280,12 +326,12 @@ pub const Driver = struct {
         d.hidden = false;
         d.drawn = false;
         d.reported = false;
-        d.stale = true;
-        if (d.ready) {
-            d.painter.canvas.target.stale = true;
-            d.painter.canvas.target.whole = true;
-        }
+        d.tipped = true;
+        d.show_ns = units.clock(.MONOTONIC);
+        if (d.ready) d.painter.canvas.target.whole = true;
         d.window.show();
+        if (d.decoder != null) d.wake.wake();
+        d.window.requestFrame(0);
     }
 
     pub fn fitWindow(
@@ -344,10 +390,23 @@ pub const Driver = struct {
         if (!d.ready) return;
         const q = d.decoder orelse return;
         const wref = loop.WakerRef.from(d.wake);
-        while (q.take(&q.items, wref)) |ask| {
+        while (q.take(&q.items, wref) orelse
+            if (d.hidden) q.take(&q.done, wref) else null) |ask|
+        {
             d.interact.forget(ask.url);
             q.free(ask);
         }
+        if (!d.hidden) return;
+        q.tell(&d.uploading, 0);
+        if (q.data) |data| data.wake();
+    }
+
+    fn uploadsFull(d: *Driver, q: *paint.decoder.Queue) bool {
+        const uploads = d.painter.canvas.atlas.textures.uploads.items;
+        var bytes: usize = 0;
+        for (uploads) |upload| bytes += upload.bytes.len;
+        q.tell(&d.uploading, bytes);
+        return q.isFull(uploads.len, bytes);
     }
 
     pub fn openOptions(
@@ -370,8 +429,8 @@ pub const Driver = struct {
         else
             overlays.options(a, &theme, table, node, scene, r, scr, opts, selected);
         d.overlay = made catch null;
-        d.stale = true;
-        d.requestFrame();
+        d.tipped = true;
+        d.window.requestFrame(0);
     }
 
     pub fn choose(
@@ -418,7 +477,7 @@ pub const Driver = struct {
                 };
             },
             3 => {
-                if (d.text.fonts.wanted_n != 0 and !d.hidden) d.requestFrame();
+                if (d.text.fonts.wanted_n != 0) d.requestFrame();
                 d.interact.texts.trim(d.hidden);
             },
             else => {
@@ -608,7 +667,9 @@ pub const Driver = struct {
                     log.err("open modules failed: {s}", .{@errorName(err)});
                     return d.host.close(d.host.context, .failed);
                 };
-                d.painter.resize(size);
+                const canvas = d.painter.canvas;
+                resizePainter(d.painter, size);
+                if (d.hidden and canvas.target.stale) readySwapchain(canvas);
                 d.interact.event(d.event_arena.allocator(), event);
                 d.place();
                 if (d.host.resized) |f| f(d.host.context, size);
@@ -707,6 +768,7 @@ pub const Driver = struct {
         )) {
             d.tipped = true;
             d.timed();
+            d.window.requestFrame(0);
         } else d.tipped = d.tipped or shut;
         if (d.tipped) d.window.requestFrame(0);
     }
@@ -734,14 +796,16 @@ pub const Driver = struct {
         if (d.decoder) |q| q.paint +%= 1;
         d.interact.texts.trimLayouts(384);
         if (!whole) return d.settle(d.interact.paint(), begun, ns);
-        const arena = d.frame_arena.allocator();
+        var arena = d.frame_arena.allocator();
         const area = d.painter.area;
         const look = lookOf(&d.painter.stage, style.look);
         var scenes: std.ArrayList(interact_module.Scene) = .empty;
         if (!d.stale and !d.interact.stale and d.interact.scenes.len != 0) {
             const kept = d.interact.scenes;
-            scenes = .initBuffer(@constCast(kept));
-            scenes.items.len = kept.len - @intFromBool(kept[kept.len - 1].id == overlays.scene_id);
+            const pages = kept.len - @intFromBool(kept[kept.len - 1].id == overlays.scene_id);
+            scenes.items = @constCast(kept[0..pages]);
+            scenes.capacity = pages + 1;
+            arena = d.overlay_arena.allocator();
         } else {
             d.interact.texts.turn +%= 1;
             d.stale = false;
@@ -752,7 +816,6 @@ pub const Driver = struct {
             const held = ns -| d.interact.input_ns < quiet_ns;
             _ = d.frame_arena.reset(if (held) .retain_capacity else frame_keep);
             d.interact.setScenes(&.{});
-            if (d.overlay == null) _ = d.overlay_arena.reset(arena_keep);
             const f = d.interact.focus_ref;
             d.layout.mark(&d.layout.focus, if (f) |r| r.scene else 0, if (f) |r| r.id else null);
             d.layout.screen = area;
@@ -765,7 +828,9 @@ pub const Driver = struct {
                 return d.window.presented(false);
             };
             if (d.interact.close_asked) return d.host.close(d.host.context, .requested);
+            scenes.ensureUnusedCapacity(arena, 1) catch return d.window.presented(false);
         }
+        if (d.overlay == null) _ = d.overlay_arena.reset(arena_keep);
         var fixed: std.heap.FixedBufferAllocator = .init(std.mem.asBytes(&d.tips.boxes));
         if (d.overlay) |*o| {
             overlays.refit(o, d.layout, scenes.items, ns);
@@ -775,12 +840,12 @@ pub const Driver = struct {
                 .area = area,
                 .now_ns = ns,
             });
-            scenes.append(arena, .{
+            scenes.appendAssumeCapacity(.{
                 .id = o.scene,
                 .list = o.list,
                 .boxes = o.boxes,
                 .frames = d.layout.frames(o.scene),
-            }) catch return d.window.presented(false);
+            });
         }
         d.interact.setScenes(scenes.items);
         if (d.fit_content and scenes.items.len != 0) {
@@ -789,14 +854,8 @@ pub const Driver = struct {
         }
         d.painter.theme = style.theme;
         d.painter.look = look;
-        const drawn = d.interact.paint();
-        d.settle(drawn, begun, ns);
+        d.settle(d.interact.paint(), begun, ns);
         if (d.due_ns == never) d.timed();
-        if (drawn and !d.reported) {
-            d.drawn = true;
-            d.reported = true;
-            if (d.host.first_drawn) |cb| cb(d.host.context);
-        }
     }
 
     fn hostTheme(d: *Driver) ?tokens.Theme {
@@ -815,6 +874,16 @@ pub const Driver = struct {
         _ = units.meter.enter(.submit);
         if (@hasField(window.Window, "input_ns")) d.window.input_ns = d.interact.input_ns;
         d.window.presented(d.painter.shown.drawn);
+        defer if (d.painter.shown.drawn and !d.reported) {
+            d.drawn = true;
+            d.reported = true;
+            if (d.show_ns != 0) log.info("window shown: frame {d} us, configure {d} us", .{
+                (units.clock(.MONOTONIC) - d.show_ns) / std.time.ns_per_us,
+                (ns -| d.show_ns) / std.time.ns_per_us,
+            });
+            d.show_ns = 0;
+            if (d.host.first_drawn) |cb| cb(d.host.context);
+        };
         if (d.trace and drawn) {
             _ = units.meter.enter(.trace);
             const cpu = units.meter.at_ns - begun;
@@ -842,7 +911,8 @@ pub const Driver = struct {
         if (d.trace) d.traceMemory(false);
         const late = d.decode_late;
         if (d.decoder) |q| {
-            if (late and d.painter.canvas.atlas.textures.uploads.items.len < q.ready) d.wake.wake();
+            const full = d.uploadsFull(q);
+            if (late and !full) d.wake.wake();
         }
         if (d.interact.texts.atlas.torn) d.interact.arrival = true;
         const calm = (ns -| d.interact.input_ns) / std.time.ns_per_ms >= features.active.rest_ms;
@@ -921,6 +991,7 @@ pub const Driver = struct {
             const o = d.overlay orelse return;
             defer d.closeOverlay();
             if (node.widget == .popup) return;
+            d.stale = true;
             if (d.host.edit) |f| {
                 f(d.host.context, o.anchor_scene, o.anchor_id, .{ .text = node.id });
             }
@@ -977,7 +1048,7 @@ pub const Driver = struct {
         var count: usize = 0;
         const wref = loop.WakerRef.from(d.wake);
         while (count < urls.len) : (count += 1) {
-            d.decode_late = d.painter.canvas.atlas.textures.uploads.items.len >= q.ready;
+            d.decode_late = d.uploadsFull(q);
             if (d.decode_late) break;
             const ask = q.take(&q.done, wref) orelse break;
             ask.to.release();
@@ -1324,6 +1395,12 @@ test "a press draws at once in the frame gap, frames wait, a press closes an ove
     painter.shown.step_ns = 9 * std.time.ns_per_ms;
     d.settle(true, idle_ns, units.clock(.MONOTONIC));
     try std.testing.expect(win.frame_wanted);
+    for ([_]bool{ false, true }) |waiting| {
+        win.draw_now = false;
+        touch.waiting = waiting;
+        d.requestFrame();
+        try std.testing.expectEqual(waiting, win.draw_now);
+    }
 }
 
 test "a rest after new input waits one rest delay, starts at the first step and does no work" {
@@ -1437,7 +1514,13 @@ test "an option press opens a menu that a row request keeps and another outcome 
     const options = [_]types.ChoiceOption{.{ .id = "name", .label = "Name", .enabled = true }};
     d.openOptions(1, &list, &boxes, &list[0], &options, null);
     const shown = d.overlay orelse return error.TestUnexpectedResult;
-    try std.testing.expect(!shown.tip and d.stale and win.frame_wanted);
+    try std.testing.expect(!shown.tip and !d.stale and d.tipped and win.frame_wanted);
+    for (options) |option| {
+        const listed = for (shown.list) |row| {
+            if (std.mem.eql(u8, row.id, option.id)) break true;
+        } else false;
+        try std.testing.expect(listed);
+    }
     try std.testing.expect(shown.list[0].style.width.? >= 200);
     Driver.onOutcome(&d, 1, &list[0], .{ .input = .{ .rows = .{ 0, 10, 0 } } });
     try std.testing.expect(d.overlay != null);
@@ -1615,11 +1698,13 @@ test "hideWindow, showWindow, and applyDisplay update visibility, pacing, and ba
     if (@hasField(window.Window, "hidden")) {
         d.drawn = true;
         d.reported = true;
+        d.stale = false;
         try std.testing.expect(d.hideWindow());
         try std.testing.expect(!d.hideWindow());
         try std.testing.expect(d.hidden and win.hidden and !d.drawn and !d.reported);
         d.showWindow();
-        try std.testing.expect(!d.hidden and !win.hidden and d.stale);
+        try std.testing.expect(!d.hidden and !win.hidden and !d.stale);
+        try std.testing.expect(d.tipped and win.frame_wanted);
     }
 }
 
@@ -1644,6 +1729,7 @@ test "a lifecycle phase reaches the host; insets and keyboard reach the layout i
         .trace = false,
     };
     var lay: layout_module.Layout = .{ .gpa = a, .texts = undefined };
+    var touch = fixtures.interact(a, .{ .win = &win });
     var stub: StubHost = .{};
     var d: Driver = .{
         .gpa = a,
@@ -1652,6 +1738,7 @@ test "a lifecycle phase reaches the host; insets and keyboard reach the layout i
         .window = &win,
         .painter = &painter,
         .layout = &lay,
+        .interact = &touch,
         .frame_arena = .init(a),
         .event_arena = .init(a),
         .overlay_arena = .init(a),
@@ -1739,6 +1826,7 @@ test "a lost surface detaches the canvas once; a ready surface attaches it once,
         .trace = false,
     };
     var lay: layout_module.Layout = .{ .gpa = a, .texts = undefined };
+    var touch = fixtures.interact(a, .{ .win = &win });
     var stub: StubHost = .{};
     var d: Driver = .{
         .gpa = a,
@@ -1747,6 +1835,7 @@ test "a lost surface detaches the canvas once; a ready surface attaches it once,
         .window = &win,
         .painter = &painter,
         .layout = &lay,
+        .interact = &touch,
         .frame_arena = .init(a),
         .event_arena = .init(a),
         .overlay_arena = .init(a),

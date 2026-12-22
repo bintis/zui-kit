@@ -194,7 +194,7 @@ fn pull(i: *Interact, h: Hit) void {
     if (grab.phase != .pulled and @abs(grab.at[k] - grab.start[k]) < move_slop) return;
     grab.phase = .pulled;
     if (kind == .lens) if (Rail.of(i, h)) |rail| rail.measure(i.scenes[h.s], grab);
-    i.touchRef(i.press);
+    i.repaint();
 }
 
 const Landing = struct { on: ?Hit = null };
@@ -238,7 +238,7 @@ fn rangeAt(i: *Interact, arena: Allocator, h: Hit) void {
     if (sc.handler) |handler| {
         _ = handler.set_live(handler.context, .{ .range = .{ .node = &sc.list[h.n], .value = v } });
     }
-    i.touchRef(i.press);
+    i.repaint();
     i.send(arena, h.s, h.n, .edit, .{ .text = text });
 }
 
@@ -449,7 +449,7 @@ fn columnMove(i: *Interact) void {
         if (r.x + r.w / 2 < q[0]) into += 1;
     }
     i.drag.to = into;
-    i.touchRef(pressed);
+    i.repaint();
 }
 
 fn finishDrag(i: *Interact, arena: Allocator) void {
@@ -684,7 +684,7 @@ fn dragMove(i: *Interact, arena: Allocator) void {
         }
         found = if (node.parent == types.none) null else .{ .s = h.s, .n = node.parent };
     }
-    i.touchRef(i.drag.drop);
+    if (i.drag.drop != null) i.repaint();
     if (found) |h| {
         const sc = i.scenes[h.s];
         const r = sc.boxes[h.n].rect;
@@ -715,7 +715,7 @@ pub fn motion(i: *Interact, arena: Allocator, p: window.Pointer) void {
         i.setHover(t orelse i.target(h, &.{.drag}) orelse ancestor(i, h, focusable));
         const found = heading(i, h, i.point);
         const head = if (found) |f| f.head else null;
-        if (!std.meta.eql(head, i.drag.head)) i.touchRef(i.hover);
+        if (i.hover != null and !std.meta.eql(head, i.drag.head)) i.repaint();
         i.drag.head = head;
         var at: u32 = if (found) |f| (if (f.head.edge) f.cell else h.n) else h.n;
         while (at != types.none) {
@@ -1546,7 +1546,7 @@ test "a pointer runs hover actions on entry only; a press on an activate row mar
     try std.testing.expect(i.press == null and v.flag);
 }
 
-test "a press that sends an intent stays pressed and asks a frame before any answer" {
+test "a press and a release ask for a frame at once and keep the look while an answer is due" {
     const gpa = std.testing.allocator;
     const rules = [_]Stub.Rule{.{ .id = "go", .event = .press, .act = .call }};
     var v: Stub = .{ .rules = &rules };
@@ -1557,7 +1557,7 @@ test "a press that sends an intent stays pressed and asks a frame before any ans
     const boxes = [_]root.Box{fixtures.box(0, 0, 100, 20, 0)};
     const scene: root.Scene = .{ .id = 1, .handler = v.handler(), .list = &list, .boxes = &boxes };
     const scenes = [_]root.Scene{scene};
-    var events: @import("loop").Loop = try .init(gpa, .{});
+    var events: loop.Loop = try .init(gpa, .{});
     defer events.deinit();
     var win = try fixtures.idleWindow(&events);
     var l: @import("../layout/layout.zig").Layout = .{ .gpa = gpa, .texts = undefined };
@@ -1575,14 +1575,19 @@ test "a press that sends an intent stays pressed and asks a frame before any ans
     const i = try Interact.open(gpa, &win, undefined, undefined, &l, sink);
     defer i.close();
     i.scenes = &scenes;
-    press(i, arena, .{ .x = 50, .y = 10, .button = 1 });
-    release(i, arena, .{ .x = 50, .y = 10, .button = 1 });
-    try std.testing.expectEqualStrings("go", probe.sent);
-    try std.testing.expect(i.waiting and Interact.is(i.released, 1, "go"));
-    try std.testing.expect(i.takeArrival() and win.frame_wanted);
-    try std.testing.expect(i.stateOf(1, "go").pressed);
-    i.event(arena, .{ .press = .{ .x = 50, .y = 10, .button = 1 } });
-    try std.testing.expect(!i.waiting);
+    const at: window.Pointer = .{ .x = 50, .y = 10, .button = 1 };
+    for (0..2) |_| {
+        i.event(arena, .{ .press = at });
+        try std.testing.expect(!i.waiting and win.frame_wanted and i.takeArrival());
+        try std.testing.expect(i.stateOf(1, "go").pressed);
+        win.frame_wanted = false;
+        i.event(arena, .{ .release = at });
+        try std.testing.expectEqualStrings("go", probe.sent);
+        try std.testing.expect(i.waiting and Interact.is(i.released, 1, "go"));
+        try std.testing.expect(win.frame_wanted and i.takeArrival());
+        try std.testing.expect(i.stateOf(1, "go").pressed);
+        win.frame_wanted = false;
+    }
 }
 
 test "a grid scroll that moves the rows under a hovered tile leaves no tile hovered" {

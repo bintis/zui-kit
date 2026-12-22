@@ -1013,7 +1013,7 @@ test "a sent press is painted pressed once more, also past a stray release; a ca
     const away: window.Pointer = .{ .x = 90, .y = 90, .button = 1 };
     const shown = &painter.layers[0];
     pointer.press(i, arena, at);
-    try std.testing.expect(win.frame_wanted);
+    try std.testing.expect(i.arrival);
     walk(i, scenes[0], 0, 1);
     const held = try arena.dupe(std.meta.Elem(@TypeOf(shown.items)), shown.items);
     for (held) |op| if (op == .item and op.item.value == .box) {
