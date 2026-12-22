@@ -120,13 +120,15 @@ pub fn readySwapchain(canvas: *zui.Canvas) void {
     _ = target.trim(0);
 }
 
-pub fn rehearse(painter: *paint.Painter) void {
+pub fn rehearse(inter: *interact_module.Interact) void {
+    const painter = inter.painter;
     const canvas = painter.canvas;
     const target = canvas.target;
-    readySwapchain(canvas);
+    if (target.current == null) readySwapchain(canvas);
     const surface = target.surface;
     target.surface = null;
-    _ = painter.present(&.{});
+    target.whole = true;
+    _ = inter.paint();
     target.surface = surface;
     if (target.canvas.handle != null) canvas.draw(painter.cleared, &painter.shown) catch |err|
         log.warn("no frame in advance: {t}", .{err});
@@ -650,8 +652,10 @@ pub const Driver = struct {
                     log.err("open modules failed: {s}", .{@errorName(err)});
                     return d.host.close(d.host.context, .failed);
                 };
-                resizePainter(d.painter, size);
                 const canvas = d.painter.canvas;
+                if (d.show_ns != 0)
+                    log.info("window shown: size {any}, before {any}", .{ size, canvas.size });
+                resizePainter(d.painter, size);
                 if (d.hidden and canvas.target.stale) readySwapchain(canvas);
                 d.interact.event(d.event_arena.allocator(), event);
                 d.place();
