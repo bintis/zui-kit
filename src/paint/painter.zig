@@ -77,6 +77,7 @@ pub const Painter = struct {
     waiting: std.ArrayList(Waiting) = .empty,
     absent: [2]Absent = @splat(.{}),
     counted: bool = false,
+    covers: ?struct { *paint.decoder.Queue, loop.WakerRef } = null,
     held: zui.Memory = .{},
     parked: u64 = 0,
     stage: Stage = .{},
@@ -749,7 +750,7 @@ pub const Painter = struct {
         if (dest.w <= 0 or dest.h <= 0) return p.canvas.atlas.pictureSize(key) != null;
         const was = units.meter.enter(.picture);
         const ready = while (true) {
-            if (p.canvas.pictureUse(key) != null) break true;
+            if (p.canvas.pictureUse(key) != null or p.claim(key)) break true;
             if (p.canvas.atlas.pictureSize(key) != null) p.late(key) else p.miss(key);
             key = rest.next() orelse break false;
         };
@@ -775,6 +776,17 @@ pub const Painter = struct {
         return ready;
     }
 
+    fn claim(p: *Painter, key: []const u8) bool {
+        const q, const to = p.covers orelse return false;
+        for (p.canvas.atlas.textures.uploads.items) |u| if (u.key != null) return false;
+        var ask = q.claim(to, key) orelse return false;
+        p.pictureAdopt(key, ask.image.?) catch {};
+        ask.image = null;
+        q.free(ask);
+        p.late(key);
+        return p.canvas.pictureUse(key) != null;
+    }
+
     fn miss(p: *Painter, key: []const u8) void {
         const list = &p.absent[0];
         if (list.count == list.keys.len) return;
@@ -783,6 +795,7 @@ pub const Painter = struct {
     }
 
     pub fn follow(p: *Painter, q: *paint.decoder.Queue, to: loop.WakerRef) void {
+        p.covers = .{ q, to };
         if (!p.counted) return;
         p.counted = false;
         const now, const was = .{ &p.absent[0], &p.absent[1] };

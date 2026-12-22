@@ -127,6 +127,17 @@ pub const Queue = struct {
         return null;
     }
 
+    pub fn claim(q: *Queue, to: loop.WakerRef, url: []const u8) ?Ask {
+        while (!q.lock.tryLock()) std.atomic.spinLoopHint();
+        defer q.lock.unlock();
+        for (q.done.items, 0..) |ask, at| {
+            if (ask.image == null or !ask.to.same(to) or !std.mem.eql(u8, ask.url, url)) continue;
+            if (q.data) |waker| waker.wake();
+            return q.done.orderedRemove(at);
+        }
+        return null;
+    }
+
     pub fn storePipelines(q: *Queue, bytes: []u8) void {
         while (!q.lock.tryLock()) std.atomic.spinLoopHint();
         const old = q.pipelines;
@@ -449,6 +460,9 @@ test "two decoded pictures of 512 px leave no room for a third" {
         me.retain();
     }
     try std.testing.expect(!q.hasRoom(null));
+    try std.testing.expect(q.claim(me, "/b") == null);
+    q.free(q.claim(me, "/a").?);
+    try std.testing.expect(q.hasRoom(null));
 }
 
 test {
