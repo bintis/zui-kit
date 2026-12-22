@@ -269,8 +269,19 @@ pub const Text = struct {
     }
 
     pub fn measure(t: *Text, bytes: []const u8, width: f32, style: *const Style) [2]f32 {
+        return t.measureAs(0, bytes, width, style);
+    }
+
+    pub fn measureAs(
+        t: *Text,
+        key: u64,
+        bytes: []const u8,
+        width: f32,
+        style: *const Style,
+    ) [2]f32 {
         const count = if (style.size > 0) t.layouts.count() else 0;
-        const l = t.layout(bytes, width, 0, style) orelse return .{ 0, 0 };
+        const base = if (key != 0) key else styleKey(bytes, style);
+        const l = t.laid(base, bytes, width, 0, style) orelse return .{ 0, 0 };
         if (t.layouts.count() != count) t.atlas.post(l, style.size);
         return .{ l.width, l.height };
     }

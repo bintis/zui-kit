@@ -104,6 +104,29 @@ pub fn textStyle(n: *const Node) text.Style {
     };
 }
 
+pub fn headStyle(n: *const Node) text.Style {
+    var ts = textStyle(n);
+    ts.size = 11.5;
+    ts.alignment = .start;
+    return ts;
+}
+
+pub fn hugs(n: *const Node, full: bool) ?bool {
+    const s = n.style;
+    if (s.full_width or s.width_percent != null) return false;
+    if (s.width != null) return true;
+    return switch (n.widget) {
+        .text, .button, .file_picker, .choice, .toggle, .popup => true,
+        .container, .surface => if (!full)
+            n.widget == .container
+        else if (s.grid != null or s.writing_mode != .horizontal)
+            false
+        else
+            null,
+        else => false,
+    };
+}
+
 pub fn textRect(n: *const Node, box: *const Box) Rect {
     const s = n.style;
     const pad = layout.padEdges(s);

@@ -145,6 +145,7 @@ const Memo = struct {
     keys: [4][2]f32 = undefined,
     sizes: [4][2]f32 = undefined,
     label: ?[2]f32 = null,
+    hugs: ?bool = null,
     text: u64 = 0,
     slot: u32 = 0,
 };
@@ -473,6 +474,11 @@ pub const Ctx = struct {
         return m.text;
     }
 
+    fn textSize(c: *Ctx, i: u32, room: f32) [2]f32 {
+        const n = &c.all[i];
+        return c.l.texts.measureAs(c.textOf(i), n.label, room, &controls.textStyle(n));
+    }
+
     fn recall(c: *Ctx, i: u32) void {
         for (c.kids(i)) |kid| {
             const held = c.sc.kept.getPtr(c.keyOf(kid) orelse continue) orelse continue;
@@ -583,10 +589,22 @@ pub const Ctx = struct {
         return free;
     }
 
+    fn hugs(c: *Ctx, i: u32) bool {
+        const m = &c.dmemo[i];
+        const k = c.kids(i);
+        if (m.hugs == null) m.hugs = controls.hugs(&c.all[i], k.len > 0) orelse for (k) |kid| {
+            if (!absolute(c.all[kid].style) and !c.hugs(kid)) break false;
+        } else true;
+        return m.hugs.?;
+    }
+
     fn dims(c: *Ctx, i: u32, aw: f32, ah: f32) [2]f32 {
         const m = &c.dmemo[i];
         const bh = if (c.freeOf(i) != 0) 0 else ah;
-        for (m.keys[0..@min(m.n, 4)], 0..) |k, j| if (k[0] == aw and k[1] == bh) return m.sizes[j];
+        for (m.keys[0..@min(m.n, 4)], 0..) |k, j| if (k[1] == bh) {
+            const w = m.sizes[j][0];
+            if (k[0] == aw or (w < k[0] and w <= aw and c.hugs(i))) return m.sizes[j];
+        };
         const least = c.l.touch.min_press_pt / c.l.zoom;
         const r = controls.pressFloor(&c.all[i], c.measure(i, aw, ah), least);
         m.keys[m.n % 4] = .{ aw, bh };
@@ -625,17 +643,18 @@ pub const Ctx = struct {
             w = @max(s.min_width, @min(w, s.max_width orelse w));
             return .{ w, @max(s.min_height, @min(sh, s.max_height orelse sh)) };
         }
-        const ts = controls.textStyle(n);
         const vertical = s.writing_mode != .horizontal;
         const parent_row = n.parent != types.none and c.all[n.parent].style.row;
         const bound = s.width != null or stretch or (s.grow > 0 and parent_row);
-        const sized = n.widget == .text and s.clip and !ts.wrap and !vertical and bound;
+        const sized = n.widget == .text and s.clip and !s.text_wrap and !vertical and bound;
         const blank = n.widget == .text and n.label.len == 0 and inGrid(c.all, i);
-        const str = if (blank) " " else n.label;
-        const hidden = n.widget != .text and (n.style.paint orelse &plain).hide_label;
-        const draw = str.len > 0 and !sized and !hidden and n.widget != .image;
-        const zero: [2]f32 = .{ 0, 0 };
-        const tm = if (draw) c.dmemo[i].label orelse c.l.texts.measure(str, inf, &ts) else zero;
+        const draw = controls.labelled(n) and !sized;
+        const tm = c.dmemo[i].label orelse if (draw)
+            c.textSize(i, inf)
+        else if (blank and !sized)
+            c.l.texts.measure(" ", inf, &controls.textStyle(n))
+        else
+            [2]f32{ 0, 0 };
         c.dmemo[i].label = tm;
         const button = n.widget == .button;
         const row = s.row or vertical;
@@ -664,11 +683,8 @@ pub const Ctx = struct {
                 for (k) |kid| {
                     if (absolute(c.all[kid].style) or skipped(c.all, kid)) continue;
                     const d = c.dims(kid, aw, ah);
-                    const kn = &c.all[kid];
-                    const fit = if (cap and kn.widget == .text)
-                        c.l.texts.measure(kn.label, inf, &controls.textStyle(kn))[0]
-                    else
-                        inf;
+                    const text_kid = c.all[kid].widget == .text;
+                    const fit = if (cap and text_kid) c.textSize(kid, inf)[0] else inf;
                     natural = if (row)
                         natural + @min(d[0], fit)
                     else
@@ -680,7 +696,7 @@ pub const Ctx = struct {
             }
         }
         w = @max(s.min_width, @min(w, s.max_width orelse w));
-        const line = ts.size * tokens.font.line_height;
+        const line = s.font_size * n.text_scale * tokens.font.line_height;
         var h = @max(tm[1] + py, line + py);
         if (button or n.widget == .text_input or n.widget == .range) h = @max(36, h);
         if (n.widget == .range and !(s.paint orelse &plain).hide_label) h += line;
@@ -696,11 +712,11 @@ pub const Ctx = struct {
         }
         if (n.widget == .text and vertical) {
             h = sh;
-            const m = c.l.texts.measure(n.label, @max(1, h - py), &ts);
+            const m = c.textSize(i, @max(1, h - py));
             w = s.width orelse (m[0] + px);
             h = @max(h, m[1] + py);
         } else if (n.widget == .text and s.text_wrap) {
-            h = c.l.texts.measure(n.label, @max(1, w - px), &ts)[1] + py;
+            h = c.textSize(i, @max(1, w - px))[1] + py;
         }
         const flowy = switch (n.widget) {
             .container, .window_surface, .surface, .gesture => true,
