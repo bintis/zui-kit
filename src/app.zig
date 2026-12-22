@@ -807,6 +807,7 @@ pub const Driver = struct {
             scenes.capacity = pages + 1;
             arena = d.overlay_arena.allocator();
         } else {
+            if (d.layout.stale and d.layout.foresee(ns)) d.interact.setScenes(d.interact.scenes);
             d.interact.texts.turn +%= 1;
             d.stale = false;
             d.interact.stale = false;
@@ -997,15 +998,16 @@ pub const Driver = struct {
             }
             return;
         }
-        if (d.overlay != null and got.input.rows == null) d.closeOverlay();
-        switch (node.widget) {
+        const acts = got.event != .hover and got.input.rows == null;
+        if (acts) d.closeOverlay();
+        if (acts) switch (node.widget) {
             inline .choice, .menu => |c| for (d.interact.scenes) |sc| if (sc.id == scene) {
                 d.openOptions(scene, sc.list, sc.boxes, node, c.options, c.selected);
                 break;
             },
             .file_picker => |c| d.choose(scene, node, c.mode, c.save),
             else => {},
-        }
+        };
         if (d.host.outcome) |f| f(d.host.context, scene, node, got);
     }
 
@@ -1488,7 +1490,7 @@ test "a frame that stops before it sets scenes keeps no scene in the arena it re
     try std.testing.expectEqual(@as(usize, 0), touch.tip.text.len);
 }
 
-test "an option press opens a menu that a row request keeps and another outcome closes" {
+test "an option press opens a menu that a hover and a row request keep, another outcome closes it" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -1496,6 +1498,18 @@ test "an option press opens a menu that a row request keeps and another outcome 
     defer events.deinit();
     var win = try fixtures.idleWindow(&events);
     var lay: layout_module.Layout = .{ .gpa = a, .texts = undefined };
+    const options = [_]types.ChoiceOption{.{ .id = "name", .label = "Name", .enabled = true }};
+    const sort: types.Widget = .{ .choice = .{ .options = &options } };
+    const list = [_]types.Node{
+        fixtures.node("sort-choice", sort, &fixtures.plain),
+        fixtures.button("close"),
+    };
+    const boxes: [2]layout_module.Box = @splat(fixtures.box(0, 0, 40, 20, 0));
+    var touch = fixtures.interact(a, .{
+        .win = &win,
+        .layout = &lay,
+        .scenes = &.{.{ .id = 1, .handler = null, .list = &list, .boxes = &boxes }},
+    });
     var stub: StubHost = .{};
     var d: Driver = .{
         .gpa = a,
@@ -1503,16 +1517,16 @@ test "an option press opens a menu that a row request keeps and another outcome 
         .host = stub.host(),
         .window = &win,
         .layout = &lay,
+        .interact = &touch,
         .frame_arena = .init(a),
         .event_arena = .init(a),
         .overlay_arena = .init(a),
         .ready = true,
         .stale = false,
     };
-    const list = [_]types.Node{fixtures.button("sort-choice")};
-    const boxes = [_]layout_module.Box{fixtures.box(0, 0, 40, 20, 0)};
-    const options = [_]types.ChoiceOption{.{ .id = "name", .label = "Name", .enabled = true }};
-    d.openOptions(1, &list, &boxes, &list[0], &options, null);
+    Driver.onOutcome(&d, 1, &list[0], .{ .event = .hover });
+    try std.testing.expect(d.overlay == null);
+    Driver.onOutcome(&d, 1, &list[0], .{});
     const shown = d.overlay orelse return error.TestUnexpectedResult;
     try std.testing.expect(!shown.tip and !d.stale and d.tipped and win.frame_wanted);
     for (options) |option| {
@@ -1522,9 +1536,10 @@ test "an option press opens a menu that a row request keeps and another outcome 
         try std.testing.expect(listed);
     }
     try std.testing.expect(shown.list[0].style.width.? >= 200);
-    Driver.onOutcome(&d, 1, &list[0], .{ .input = .{ .rows = .{ 0, 10, 0 } } });
+    Driver.onOutcome(&d, 1, &list[1], .{ .event = .hover });
+    Driver.onOutcome(&d, 1, &list[1], .{ .input = .{ .rows = .{ 0, 10, 0 } } });
     try std.testing.expect(d.overlay != null);
-    Driver.onOutcome(&d, 1, &list[0], .{});
+    Driver.onOutcome(&d, 1, &list[1], .{});
     try std.testing.expect(d.overlay == null);
 }
 
