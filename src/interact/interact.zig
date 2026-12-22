@@ -26,6 +26,8 @@ pub const Box = layout.Box;
 pub const Input = types.Input;
 pub const Error = Allocator.Error;
 
+pub const look_hold_ns: u64 = std.time.ns_per_ms;
+
 pub const LiveUpdate = union(enum) {
     range: struct { node: *const Node, value: f64 },
     column: struct { cell: *const Node, slot: u32, width: f64 },
@@ -122,6 +124,7 @@ pub const Interact = struct {
     press: ?Ref = null,
     released: ?Ref = null,
     waiting: bool = false,
+    hold_ns: u64 = 0,
     focus_ref: ?Ref = null,
     lens: ?Ref = null,
     keyed: bool = false,
@@ -281,6 +284,8 @@ pub const Interact = struct {
         };
         if (urgent) i.input_ns = units.clock(.MONOTONIC);
         if (urgent) i.win.draw_now = true;
+        const tap = e == .press or e == .release or e == .key;
+        if (urgent) i.hold_ns = if (tap) i.input_ns +| look_hold_ns else 0;
         const began = e == .touch and e.touch.phase == .down;
         if (urgent and (e == .press or e == .key or began)) i.waiting = false;
         if (i.down and (e == .leave or (e == .press and e.press.button == 1))) {
@@ -331,6 +336,10 @@ pub const Interact = struct {
         i.wheel = null;
         defer i.arrival = false;
         return i.arrival;
+    }
+
+    pub fn heldUntil(i: *const Interact) ?u64 {
+        return if (i.waiting and units.clock(.MONOTONIC) < i.hold_ns) i.hold_ns else null;
     }
 
     pub fn redraw(i: *Interact) void {
@@ -537,6 +546,7 @@ pub const Interact = struct {
             out.input = input;
         }
         if (ev == .press) i.waiting = out.pending;
+        if (out.changed) i.hold_ns = 0;
         const opens = ev == .press and (node.widget == .choice or node.widget == .menu);
         const quiet = !out.handled and !out.changed and !out.pending;
         if (sc.handler != null and !opens and quiet) return;

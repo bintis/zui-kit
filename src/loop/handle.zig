@@ -36,6 +36,7 @@ pub const EventLoop = struct {
         unwatch: *const fn (*anyopaque, Source) void,
         add_timer: *const fn (*anyopaque, Callback) AddTimerError!Timer,
         arm: *const fn (*anyopaque, Timer, u64) void,
+        arm_at: *const fn (*anyopaque, Timer, u64) void,
         disarm: *const fn (*anyopaque, Timer) void,
         remove_timer: *const fn (*anyopaque, Timer) void,
         now: *const fn (*anyopaque) u64,
@@ -120,6 +121,12 @@ pub const EventLoop = struct {
                 self.arm(ext, delay_ms);
             }
 
+            fn armAtImpl(raw: *anyopaque, timer: Timer, due_ns: u64) void {
+                const self: *L = @ptrCast(@alignCast(raw));
+                const ext: ExtTimer = .{ .index = timer.index, .generation = timer.generation };
+                self.armAt(ext, due_ns);
+            }
+
             fn disarmImpl(raw: *anyopaque, timer: Timer) void {
                 const self: *L = @ptrCast(@alignCast(raw));
                 const ext: ExtTimer = .{ .index = timer.index, .generation = timer.generation };
@@ -153,6 +160,7 @@ pub const EventLoop = struct {
                 .unwatch = unwatchImpl,
                 .add_timer = addTimerImpl,
                 .arm = armImpl,
+                .arm_at = armAtImpl,
                 .disarm = disarmImpl,
                 .remove_timer = removeTimerImpl,
                 .now = nowImpl,
@@ -190,6 +198,10 @@ pub const EventLoop = struct {
 
     pub fn arm(el: EventLoop, timer: Timer, delay_ms: u64) void {
         el.vtable.arm(el.ptr, timer, delay_ms);
+    }
+
+    pub fn armAt(el: EventLoop, timer: Timer, due_ns: u64) void {
+        el.vtable.arm_at(el.ptr, timer, due_ns);
     }
 
     pub fn disarm(el: EventLoop, timer: Timer) void {

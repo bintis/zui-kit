@@ -712,6 +712,12 @@ pub const Driver = struct {
     pub fn frame(d: *Driver, ns: u64) void {
         if (d.hidden or d.detached or !d.ready) return d.window.presented(false);
         const style = d.host.style(d.host.context) orelse return d.window.presented(false);
+        if (d.interact.heldUntil()) |due_ns| {
+            d.window.presented(false);
+            d.window.draw_now = true;
+            d.due_ns = @min(d.due_ns, due_ns);
+            return d.events.armAt(d.change_timer, due_ns);
+        }
         if (d.pacer.due(ns, d.interact.input_ns)) |wait_ns| {
             d.window.presented(false);
             return d.window.requestFrame(loop.ceilMs(wait_ns));
@@ -1303,6 +1309,17 @@ test "a press draws at once in the frame gap, frames wait, a press closes an ove
     painter.shown.step_ns = 9 * std.time.ns_per_ms;
     d.settle(true, idle_ns, units.clock(.MONOTONIC));
     try std.testing.expect(win.frame_wanted);
+    const held_ns = d.pacer.at_ns;
+    touch.arrival = false;
+    touch.waiting = true;
+    touch.hold_ns = units.clock(.MONOTONIC) + std.time.ns_per_hour;
+    win.draw_now = false;
+    d.frame(touch.hold_ns);
+    try std.testing.expect(win.draw_now and d.due_ns == touch.hold_ns);
+    try std.testing.expectEqual(held_ns, d.pacer.at_ns);
+    touch.waiting = false;
+    d.frame(touch.hold_ns);
+    try std.testing.expect(d.pacer.at_ns > held_ns);
 }
 
 test "a rest after new input waits one rest delay, starts at the first step and does no work" {
