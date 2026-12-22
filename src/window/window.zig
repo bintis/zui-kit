@@ -44,6 +44,7 @@ pub const Options = struct {
     min_width: u32 = 0,
     min_height: u32 = 0,
     traffic_lights: TrafficLights = .{},
+    trace: bool = false,
 };
 pub const DeviceKind = enum { desktop, tablet, phone };
 pub const Size = struct {

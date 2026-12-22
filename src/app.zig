@@ -197,7 +197,9 @@ pub const Driver = struct {
         try events.watch(&d.wake_watcher, d.wake.fd, .read, .init(d, decodeStep));
         errdefer events.unwatch(&d.wake_watcher);
         const sink: window.Sink = .{ .context = d, .event = onEventCb };
-        d.window = try window.Window.open(gpa, events, options.window, sink);
+        var shown = options.window;
+        shown.trace = options.trace;
+        d.window = try window.Window.open(gpa, events, shown, sink);
     }
 
     pub fn close(d: *Driver) void {
@@ -811,6 +813,7 @@ pub const Driver = struct {
 
     fn settle(d: *Driver, drawn: bool, begun: u64, ns: u64) void {
         _ = units.meter.enter(.submit);
+        if (@hasField(window.Window, "input_ns")) d.window.input_ns = d.interact.input_ns;
         d.window.presented(d.painter.shown.drawn);
         if (d.trace and drawn) {
             _ = units.meter.enter(.trace);

@@ -9,6 +9,7 @@ const specs = [_][2][]const u8{
     .{ "wayland-protocols", "stable/xdg-shell/xdg-shell.xml" },
     .{ "wayland-protocols", "unstable/xdg-decoration/xdg-decoration-unstable-v1.xml" },
     .{ "wayland-protocols", "stable/viewporter/viewporter.xml" },
+    .{ "wayland-protocols", "stable/presentation-time/presentation-time.xml" },
     .{ "wayland-protocols", "unstable/xdg-output/xdg-output-unstable-v1.xml" },
     .{ "wayland-protocols", "staging/fractional-scale/fractional-scale-v1.xml" },
     .{ "wayland-protocols", "staging/xdg-activation/xdg-activation-v1.xml" },
