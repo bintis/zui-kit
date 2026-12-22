@@ -189,6 +189,7 @@ pub const Interact = struct {
     clicked_at: [2]f32 = .{ 0, 0 },
     title_h: f32 = 0,
     drag: ptr.Drag = .{},
+    passing: bool = false,
     touch: tch.State = .{},
     ed: ted.Edit = .{},
     sel: selection.Selection = .{},
@@ -271,6 +272,7 @@ pub const Interact = struct {
             const typing = ted.current(i) != null;
             if (!typing and !ptr.within(o, sc.list[o.n].end, at)) i.focus(sc.id, kb.query);
         };
+        i.passing = false;
         while (i.pendingRows()) |r| {
             var arena = std.heap.ArenaAllocator.init(i.gpa);
             defer arena.deinit();
@@ -301,13 +303,15 @@ pub const Interact = struct {
                 const old = slot.value_ptr;
                 const was = if (slot.found_existing) old.laid.first else rows.first;
                 const moved = @max(was, rows.first) - @min(was, rows.first);
-                const lead = 16 + @min(moved, (rows.end - rows.first) / 2);
+                const held = got[0] <= rows.first and rows.end <= got[0] + got[1];
+                const past = i.drag.axis != null and !held;
+                const lead = if (past) 8 else 16 + @min(moved, (rows.end - rows.first) / 2);
                 const lo = rows.first -| lead;
                 const hi = @min(wl.total, rows.end +| lead);
                 const built = if (node.end > n + 1) sc.list[node.end - 1].row + 1 else 0;
                 const head = if (built != 0) sc.list[n + 1].row else 0;
                 const covered = built != 0 and head <= rows.first and rows.end <= built;
-                const held = got[0] <= rows.first and rows.end <= got[0] + got[1];
+                i.passing = i.passing or (i.drag.axis != null and !covered);
                 const resting = slot.found_existing and moved == 0 and old.rows.top != rows.top;
                 const ample = got[0] <= rows.first -| 8 and
                     @min(wl.total, rows.end +| 8) <= got[0] + got[1];

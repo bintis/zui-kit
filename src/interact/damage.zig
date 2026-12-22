@@ -232,6 +232,7 @@ fn walk(i: *root.Interact, sc: root.Scene, lo: i32, hi: i32) void {
     const pressed = if (onScene(ref, sc.id)) i.findRef(ref) else null;
     const any_state = has_hover or pressed != null or has_focus;
     const flat = i.painter.look.material == .flat;
+    const past = i.passing and i.drag.axis != null and onScene(i.press, sc.id);
     while (true) {
         var next: ?i32 = null;
         var header: ?usize = null;
@@ -255,7 +256,7 @@ fn walk(i: *root.Interact, sc: root.Scene, lo: i32, hi: i32) void {
                 const now: controls.State = if (any_state) i.stateOf(sc.id, node.id) else .{};
                 if (!now.pressed and !now.ring) continue;
             }
-            missing(i, sc.id, node);
+            if (!past) missing(i, sc.id, node);
             const fade: [4]f32 = if (node.style.paint) |p| fadeLengths(p, box.rect) else @splat(0);
             const widest = @reduce(.Max, @as(@Vector(4, f32), fade));
             const blur = if (node.style.paint) |p| p.blur * i.painter.blur_scale else 0;
