@@ -117,6 +117,7 @@ pub const Interact = struct {
     asked: std.StringHashMapUnmanaged(bool) = .empty,
     arrival: bool = false,
     input_ns: u64 = 0,
+    gap_ns: u64 = std.math.maxInt(u64),
     point: [2]f32 = .{ 0, 0 },
     wheel: ?struct { at: [2]f32, on: ?Hit } = null,
     hover: ?Ref = null,
@@ -286,8 +287,12 @@ pub const Interact = struct {
             .key => |k| k.down,
             else => false,
         };
-        if (urgent) i.input_ns = units.clock(.MONOTONIC);
-        if (urgent) i.win.draw_now = true;
+        if (urgent) {
+            const at_ns = units.clock(.MONOTONIC);
+            i.gap_ns = if (e == .motion) at_ns -| i.input_ns else std.math.maxInt(u64);
+            i.input_ns = at_ns;
+            i.win.draw_now = true;
+        }
         const tap = e == .press or e == .release or e == .key;
         if (urgent) i.hold_ns = if (tap) i.input_ns +| look_hold_ns else 0;
         const began = e == .touch and e.touch.phase == .down;

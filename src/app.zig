@@ -170,6 +170,7 @@ pub const Driver = struct {
     insets: [4]f32 = @splat(0),
     keyboard: units.Rect = .{},
     due_ns: u64 = never,
+    fed_ns: u64 = never,
     faults: u64 = 0,
     refitting: bool = false,
     rest_step: u8 = 0,
@@ -774,6 +775,14 @@ pub const Driver = struct {
         if (d.tipped) d.window.requestFrame(0);
     }
 
+    fn foldNs(d: *const Driver) ?u64 {
+        if (d.fed_ns != d.interact.input_ns) return null;
+        const period_ns = d.layout.lead_ns;
+        if (d.interact.gap_ns > period_ns + period_ns / 2) return null;
+        const left_ns = d.fed_ns +| period_ns -| units.clock(.MONOTONIC);
+        return if (left_ns > 0) left_ns else null;
+    }
+
     pub fn frame(d: *Driver, ns: u64) void {
         if (d.hidden or d.detached or !d.ready) return d.window.presented(false);
         const style = d.host.style(d.host.context) orelse return d.window.presented(false);
@@ -783,7 +792,7 @@ pub const Driver = struct {
             d.due_ns = @min(d.due_ns, due_ns);
             return d.events.armAt(d.change_timer, d.due_ns);
         }
-        if (d.pacer.due(ns, d.interact.input_ns)) |wait_ns| {
+        if (d.foldNs() orelse d.pacer.due(ns, d.interact.input_ns)) |wait_ns| {
             d.window.presented(false);
             return d.window.requestFrame(loop.ceilMs(wait_ns));
         }
@@ -876,6 +885,7 @@ pub const Driver = struct {
         _ = units.meter.enter(.submit);
         if (@hasField(window.Window, "input_ns")) d.window.input_ns = d.interact.input_ns;
         d.window.presented(d.painter.shown.drawn);
+        if (d.painter.shown.drawn) d.fed_ns = d.interact.input_ns;
         defer if (d.painter.shown.drawn and !d.reported) {
             d.drawn = true;
             d.reported = true;
@@ -1404,6 +1414,20 @@ test "a press draws at once in the frame gap, frames wait, a press closes an ove
         d.requestFrame();
         try std.testing.expectEqual(waiting, win.draw_now);
     }
+    const drawn_ns = d.pacer.at_ns;
+    d.stale = false;
+    touch.arrival = false;
+    touch.waiting = false;
+    touch.gap_ns = 0;
+    touch.input_ns = units.clock(.MONOTONIC);
+    d.fed_ns = touch.input_ns;
+    lay.lead_ns = std.time.ns_per_hour;
+    win.frame_wanted = false;
+    d.frame(drawn_ns + std.time.ns_per_min);
+    try std.testing.expect(win.frame_wanted and d.pacer.at_ns == drawn_ns);
+    touch.input_ns += 1;
+    d.frame(drawn_ns + std.time.ns_per_min);
+    try std.testing.expect(d.pacer.at_ns > drawn_ns);
 }
 
 test "a rest after new input waits one rest delay, starts at the first step and does no work" {
