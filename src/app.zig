@@ -749,6 +749,7 @@ pub const Driver = struct {
             d.layout.mark(&d.layout.focus, if (f) |r| r.scene else 0, if (f) |r| r.id else null);
             d.layout.screen = area;
             d.layout.scale = d.painter.scale;
+            if (@hasDecl(window.Window, "periodNs")) d.layout.lead_ns = d.window.periodNs();
             d.layout.grid = style.look.grid;
             d.layout.table = look.motion;
             d.host.compose(d.host.context, arena, area, ns, &scenes) catch |err| {
