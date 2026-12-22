@@ -199,28 +199,6 @@ pub fn tagOf(scene: u32, id: []const u8, kind: u64) u32 {
     return @max(value, 1);
 }
 
-fn reach(r: Rect, e: *const Entry, path: bool) Rect {
-    if (r.w <= 0 or r.h <= 0) return r;
-    var span = e.reach;
-    if (path) {
-        for (&span, e.scroll, e.base) |*v, at, to| v.* = .{ @min(at, to), @max(at, to) };
-    }
-    const lo = [2]f32{ span[0][0] - e.base[0], span[1][0] - e.base[1] };
-    const hi = [2]f32{ span[0][1] - e.base[0], span[1][1] - e.base[1] };
-    const size = [2]f32{ r.w + hi[0] - lo[0], r.h + hi[1] - lo[1] };
-    return .{ .x = r.x + lo[0], .y = r.y + lo[1], .w = size[0], .h = size[1] };
-}
-
-fn followRoom(s: *const types.Style, view: [2]f32) [2][2]f32 {
-    var out: [2][2]f32 = .{ .{ 0, 0 }, .{ 0, 0 } };
-    const f = s.scroll_follow orelse return out;
-    if (!f.reach or !(s.scroll_x or s.scroll_y)) return out;
-    const a: usize = if (s.scroll_x and !s.scroll_y) 0 else 1;
-    out[0][a] = view[a] * f.@"align";
-    out[1][a] = view[a];
-    return out;
-}
-
 pub fn current(e: *Entry, now: f64) void {
     for (0..2) |ax| if (e.glide[ax].active) {
         const at = e.glide[ax].get(now).value;
@@ -1150,7 +1128,7 @@ pub const Ctx = struct {
         const s = n.style;
         const now = c.now + @as(f64, @floatFromInt(c.l.lead_ns)) / std.time.ns_per_ms;
         const a: usize = if (s.scroll_x and !s.scroll_y) 0 else 1;
-        const space = followRoom(s, .{ cw, ch });
+        const space = list.followRoom(s, .{ cw, ch });
         const down = s.scroll_y or n.widget == .popup or (i == 0 and c.sheet != null);
         const edge = [2]f32{
             if (s.scroll_x) @max(0, fl.right + space[1][0] - cw) else 0,
@@ -1404,7 +1382,7 @@ pub const Ctx = struct {
         const inner: Pass = .{
             .clip = if (docked) cut else view,
             .local = unbounded,
-            .cull = reach(panel, e, false),
+            .cull = list.reach(panel, e, false),
             .sight = panel,
             .layer = top,
             .frame = c.scrolled(i, own, view, 0),
@@ -1571,7 +1549,7 @@ pub const Ctx = struct {
         const cw = @max(0, target.w - px);
         const ch = @max(0, target.h - py);
         const fl = c.flow(i, cw, ch);
-        const space = followRoom(s, .{ cw, ch });
+        const space = list.followRoom(s, .{ cw, ch });
         var scroll = [2]f32{ 0, 0 };
         if (scrolling) {
             scroll = c.scrollOf(i, fl, cw, ch);
@@ -1593,7 +1571,7 @@ pub const Ctx = struct {
         if (scrolling) {
             next.frame = c.scrolled(i, frame, next.local, next.round);
             next.local = unbounded;
-            next.cull = reach(next.cull, c.entry(i), false);
+            next.cull = list.reach(next.cull, c.entry(i), false);
         }
         if (n.widget == .window_list) {
             const e = c.entry(i);
@@ -1637,7 +1615,7 @@ pub const Ctx = struct {
                 from - by.base[1] - lag,
             };
         }
-        if (scrolling) next.sight = reach(next.sight, c.entry(i), true);
+        if (scrolling) next.sight = list.reach(next.sight, c.entry(i), true);
         const slid = [2]f32{ scroll[0] - space[0][0], scroll[1] - space[0][1] };
         c.placeKids(i, fl, .{ target.x + pad[3], target.y + pad[0] }, slid, fl.extent, next);
         for (c.kids(i)) |kid| {

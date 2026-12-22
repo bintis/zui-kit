@@ -185,6 +185,28 @@ pub fn cover(
     return if (down) shift else -shift;
 }
 
+pub fn reach(r: units.Rect, e: *const layout.Entry, path: bool) units.Rect {
+    if (r.w <= 0 or r.h <= 0) return r;
+    var span = e.reach;
+    if (path) {
+        for (&span, e.scroll, e.base) |*v, at, to| v.* = .{ @min(at, to), @max(at, to) };
+    }
+    const lo = [2]f32{ span[0][0] - e.base[0], span[1][0] - e.base[1] };
+    const hi = [2]f32{ span[0][1] - e.base[0], span[1][1] - e.base[1] };
+    const size = [2]f32{ r.w + hi[0] - lo[0], r.h + hi[1] - lo[1] };
+    return .{ .x = r.x + lo[0], .y = r.y + lo[1], .w = size[0], .h = size[1] };
+}
+
+pub fn followRoom(s: *const types.Style, view: [2]f32) [2][2]f32 {
+    var out: [2][2]f32 = .{ .{ 0, 0 }, .{ 0, 0 } };
+    const f = s.scroll_follow orelse return out;
+    if (!f.reach or !(s.scroll_x or s.scroll_y)) return out;
+    const a: usize = if (s.scroll_x and !s.scroll_y) 0 else 1;
+    out[0][a] = view[a] * f.@"align";
+    out[1][a] = view[a];
+    return out;
+}
+
 pub fn movers(nodes: []const types.Node) u32 {
     var count: u32 = 0;
     for (nodes) |*node| count += @intFromBool(node.style.motion != null);
