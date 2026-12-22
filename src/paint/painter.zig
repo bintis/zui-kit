@@ -8,7 +8,6 @@ const units = @import("../units.zig");
 const features = @import("../features.zig");
 const glass_mod = @import("../glass/glass.zig");
 const icons = @import("../icons.zig");
-const text_mod = @import("../text/text.zig");
 const window = @import("../window/window.zig");
 const layout = @import("../layout/layout.zig");
 const paint = @import("paint.zig");
@@ -28,13 +27,12 @@ const kappa = 0.5522847498;
 const depth_limit = 64;
 const layer_limit = 8;
 const icon_ops = 256;
-const keep_bytes = 192 << 10;
+const keep_bytes = 64 << 10;
 
 const Push = struct { tag: zui.Tag = 0, group: zui.Group };
 const Op = union(enum) { item: struct { tag: zui.Tag, value: zui.Item }, push: Push, pop };
 const Level = struct {
     pending: zui.Group = .{},
-    dirty: bool = false,
     pushed: u32 = 0,
     scale: @Vector(2, f32) = .{ 1, 1 },
     offset: @Vector(2, f32) = .{ 0, 0 },
@@ -61,6 +59,7 @@ pub const Painter = struct {
     shown: zui.Frame = .{ .drawn = false, .more = false, .instances = 0, .draws = 0 },
     due_ns: u64 = std.math.maxInt(u64),
     levels: [depth_limit]Level = @splat(.{}),
+    loose: u64 = 0,
     lost: u32 = 0,
     dirty: bool = false,
     backdrop: f32 = 1,
@@ -121,6 +120,7 @@ pub const Painter = struct {
         p.top = 0;
         p.depth = 0;
         p.levels[0] = .{};
+        p.loose = 0;
         p.lost = 0;
         p.dirty = false;
         p.due_ns = std.math.maxInt(u64);
@@ -264,12 +264,11 @@ pub const Painter = struct {
     }
 
     fn settle(p: *Painter) void {
-        for (p.levels[0 .. p.top + 1]) |*level| {
-            if (!level.dirty) continue;
+        while (p.loose != 0) : (p.loose &= p.loose - 1) {
+            const level = &p.levels[@ctz(p.loose)];
             p.put(.{ .push = .{ .group = level.pending } });
             level.pushed += 1;
             level.pending = .{};
-            level.dirty = false;
         }
     }
 
@@ -294,21 +293,21 @@ pub const Painter = struct {
 
     fn release(p: *Painter) void {
         const level = &p.levels[p.top];
-        level.pending = .{};
-        level.dirty = false;
+        const bit = @as(u64, 1) << @intCast(p.top);
+        if (p.loose & bit != 0) level.pending = .{};
+        p.loose &= ~bit;
         while (level.pushed > 0) : (level.pushed -= 1) p.put(.pop);
     }
 
     pub fn save(p: *Painter) void {
         if (p.top + 1 >= p.levels.len) return;
-        const from = p.levels[p.top];
+        const from = &p.levels[p.top];
         p.top += 1;
-        p.levels[p.top] = .{
-            .scale = from.scale,
-            .offset = from.offset,
-            .view = from.view,
-            .home = from.home,
-        };
+        const level = &p.levels[p.top];
+        level.scale = from.scale;
+        level.offset = from.offset;
+        level.view = from.view;
+        level.home = from.home;
     }
 
     pub fn restore(p: *Painter) void {
@@ -324,7 +323,7 @@ pub const Painter = struct {
             p.settle();
         }
         level.pending.transform = .{ scale[0], 0, 0, scale[1], offset[0], offset[1] };
-        level.dirty = true;
+        p.loose |= @as(u64, 1) << @intCast(p.top);
         if (!p.trace) return;
         level.offset += level.scale * @as(@Vector(2, f32), offset);
         level.scale *= @as(@Vector(2, f32), scale);
@@ -334,7 +333,7 @@ pub const Painter = struct {
         const level = &p.levels[p.top];
         if (level.pending.clip != null) p.settle();
         level.pending.clip = .{ .rect = rect, .radius = radius };
-        level.dirty = true;
+        p.loose |= @as(u64, 1) << @intCast(p.top);
         if (p.trace) level.view = seen(level.*, rect);
     }
 
@@ -342,7 +341,7 @@ pub const Painter = struct {
         if (alpha >= 1) return;
         const level = &p.levels[p.top];
         level.pending.alpha *= std.math.clamp(alpha, 0, 1);
-        level.dirty = true;
+        p.loose |= @as(u64, 1) << @intCast(p.top);
     }
 
     pub fn layerBegin(p: *Painter, rect: Rect, radius: f32, tone: [2]f32) void {
@@ -648,44 +647,6 @@ pub const Painter = struct {
         if (pt.layered_symbol) |ls| p.layeredSymbol(ls, rect);
     }
 
-    pub fn textStyleForPaint(base: text_mod.Style, pt: ?*const types.Paint) text_mod.Style {
-        var out = base;
-        if (pt) |spec| {
-            if (spec.font_weight) |w| out.weight = w;
-            if (spec.font_families.len > 0) out.families = spec.font_families;
-            if (spec.line_height) |lh| out.line_height = lh;
-            if (spec.letter_spacing) |ls| out.letter_spacing = ls;
-            out.alignment = spec.text_align;
-            out.italic = spec.italic;
-            out.features = spec.font_features;
-        }
-        return out;
-    }
-
-    pub fn measureText(
-        _: *const Painter,
-        texts: *text_mod.Text,
-        bytes: []const u8,
-        width: f32,
-        base: text_mod.Style,
-        pt: ?*const types.Paint,
-    ) [2]f32 {
-        const st = textStyleForPaint(base, pt);
-        return texts.measure(bytes, width, &st);
-    }
-
-    pub fn drawText(
-        _: *const Painter,
-        texts: *text_mod.Text,
-        bytes: []const u8,
-        rect: Rect,
-        base: text_mod.Style,
-        pt: ?*const types.Paint,
-    ) void {
-        const st = textStyleForPaint(base, pt);
-        texts.draw(bytes, rect, &st);
-    }
-
     pub fn pictureLoad(p: *Painter, key: []const u8, source: paint.Source) Allocator.Error!void {
         const image = switch (source) {
             .file => |path| pictures.fromFile(p.gpa, path),
@@ -707,18 +668,6 @@ pub const Painter = struct {
             .pixels => |raw| pictures.fromPixelsFullRes(raw.rgba, raw.width, raw.height, raw.row),
         } orelse return;
         return p.pictureAdoptFullRes(key, image, opts);
-    }
-
-    pub fn pictureLoadForPaint(
-        p: *Painter,
-        key: []const u8,
-        source: paint.Source,
-        pt: ?*const types.Paint,
-    ) Allocator.Error!void {
-        if (pt) |spec| {
-            if (spec.full_res_image) return p.pictureLoadFullRes(key, source, .{});
-        }
-        return p.pictureLoad(key, source);
     }
 
     pub fn pictureAdopt(p: *Painter, key: []const u8, image: pictures.Image) Allocator.Error!void {
@@ -876,7 +825,6 @@ pub const Painter = struct {
     pub fn fitScene(p: *Painter) Allocator.Error!void {
         const s = p.scene;
         inline for (@typeInfo(@TypeOf(s.now)).@"struct".field_names) |name| {
-            if (comptime std.mem.eql(u8, name, "gradients")) continue;
             const now = &@field(s.now, name);
             const before = &@field(s.before, name);
             const room = @max(2 * now.items.len, keep_bytes / @sizeOf(@TypeOf(now.items[0])));
@@ -908,7 +856,8 @@ pub const Painter = struct {
     }
 
     pub fn masks(p: *Painter, mask: u32, quads: []const paint.Quad, color: Color) void {
-        const out = p.arena.allocator().dupe(zui.Quad, quads) catch return p.fail();
+        const arena = p.arena.allocator();
+        const out = if (p.depth == 0) quads else arena.dupe(zui.Quad, quads) catch return p.fail();
         p.emit(.{ .glyphs = .{ .page = mask, .quads = out, .color = color } });
     }
 };
@@ -1087,7 +1036,7 @@ test "a rest after one build of a small page frees the blocks of a larger page" 
     };
     const pages = [_]u32{ 6000, 6000, 100, 100, 6000, 100, 100, 3000, 1500, 3000, 1500, 3000 };
     const builds = [_]u32{ 2, 2, 1, 1000, 1, 1, 2, 2, 1, 1, 3, 3 };
-    const calls = [_]?usize{ null, 0, 4, 0, null, 2, 0, null, 0, 0, 0, 0 };
+    const calls = [_]?usize{ null, 0, 6, 0, null, 3, 0, null, 0, 0, 0, 0 };
     for (0..24) |step| {
         const at = if (step < 8) step else 8 + step % 4;
         const before = counted.allocations + counted.resize_index;
@@ -1163,8 +1112,6 @@ test "painter glass respects reduce_transparency, progressiveBlur, themeWave, an
         .progressive_blur = &pb_opt,
         .theme_wave = &tw_opt,
         .layered_symbol = &lsym,
-        .italic = true,
-        .font_features = &.{types.FontFeature.tnum},
     };
 
     painter.paintEffects(&pt, rect, .{});
@@ -1206,9 +1153,4 @@ test "painter glass respects reduce_transparency, progressiveBlur, themeWave, an
         };
         try std.testing.expect(saw_box and !saw_glass_rt);
     }
-
-    const ts = Painter.textStyleForPaint(.{}, &pt);
-    try std.testing.expect(ts.italic);
-    try std.testing.expectEqual(@as(usize, 1), ts.features.len);
-    try std.testing.expectEqualSlices(u8, "tnum", &ts.features[0].tag);
 }

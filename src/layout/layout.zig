@@ -20,6 +20,9 @@ const Node = types.Node;
 const inf = std.math.inf(f32);
 pub const built_slack_views: f32 = 1.25;
 pub const room_views: f32 = 2;
+const room_nodes: f32 = 256;
+const unknown: u8 = 3;
+const lost: [2]f32 = @splat(std.math.nan(f32));
 
 pub const Error = Allocator.Error;
 pub const Rows = struct { first: u64, end: u64, top: u64 = 0 };
@@ -37,6 +40,7 @@ pub const Box = struct {
     round: f32 = 0,
     frame: u32 = types.none,
     own: u32 = types.none,
+    text: u64 = 0,
     unstuck: bool = false,
     least: f32 = 0,
     sheet: bool = false,
@@ -67,6 +71,7 @@ pub const Arrange = struct {
     placing: bool = true,
     sheet: ?f32 = null,
     sheet_bottom: f32 = 0,
+    stamp: ?*const fn (node: *const Node) u64 = null,
 };
 pub const Pointed = struct {
     scene: u32 = 0,
@@ -104,11 +109,12 @@ pub const Entry = struct {
     pace: [2]f32 = .{ 0, 0 },
     tags: [2]u32 = .{ 0, 0 },
     drift: bool = false,
-    motion: motion.State = .{},
     pitch: f32 = 0,
     room: f32 = 0,
     cols: u64 = 0,
     step: f32 = 0,
+    nodes: u32 = 0,
+    dense: f32 = 0,
     axis: u1 = 1,
     target: ?[2]f32 = null,
     heights: list.HeightCache = .{},
@@ -116,7 +122,9 @@ pub const Entry = struct {
 
 const Scene = struct {
     map: std.HashMapUnmanaged(u64, Entry, units.Hashed, 80) = .empty,
+    moves: std.HashMapUnmanaged(u64, motion.State, units.Hashed, 80) = .empty,
     frames: std.ArrayList(Frame) = .empty,
+    kept: std.HashMapUnmanaged(u64, Kept, units.Hashed, 80) = .empty,
     tick: u32 = 0,
     hover: u32 = types.none,
     focus: u32 = types.none,
@@ -133,9 +141,37 @@ const Memo = struct {
     keys: [4][2]f32 = undefined,
     sizes: [4][2]f32 = undefined,
     label: ?[2]f32 = null,
+    text: u64 = 0,
     slot: u32 = 0,
 };
-const FlowMemo = struct { n: u8 = 0, keys: [4][2]f32 = undefined, flows: [4]Flow = undefined };
+const FlowMemo = struct {
+    n: u8 = 0,
+    last: u8 = 0,
+    free: u8 = unknown,
+    keys: [4][2]f32 = undefined,
+    flows: [4]Flow = undefined,
+};
+const Shape = struct { key: [2]f32, extent: f32, right: f32, count: u32, free: u32 };
+const Kept = struct {
+    seen: u32,
+    fonts: u32,
+    fit: [5]f32,
+    asked: [2]f32,
+    size: [2]f32,
+    shapes: []const Shape,
+    frames: []Rect,
+    texts: []const u64,
+    data: []u64,
+};
+
+fn drop(gpa: Allocator, held: anytype) void {
+    switch (@TypeOf(held)) {
+        *Entry => held.heights.deinit(gpa),
+        *Kept => gpa.free(held.data),
+        else => {},
+    }
+}
+
 const Pass = struct {
     shift: [2]f32 = .{ 0, 0 },
     space: [2]f32 = .{ 0, 0 },
@@ -273,9 +309,11 @@ pub const Ctx = struct {
     flat: []u32,
     dmemo: []Memo,
     fmemo: []FlowMemo,
-    free: []u2,
+    stamp: ?*const fn (node: *const Node) u64,
+    fit: [5]f32,
     hover: u32,
     spare: Entry = .{},
+    still: motion.State = .{},
     sheet: ?f32 = null,
     sheet_bottom: f32 = 0,
 
@@ -295,6 +333,13 @@ pub const Ctx = struct {
         return got.value_ptr;
     }
 
+    fn moveOf(c: *Ctx, i: u32) *motion.State {
+        const got = c.sc.moves.getOrPut(c.l.gpa, hash(0, c.all[i].id)) catch return &c.still;
+        if (!got.found_existing) got.value_ptr.* = .{};
+        got.value_ptr.seen = c.sc.tick;
+        return got.value_ptr;
+    }
+
     fn enter(c: *Ctx, f: Frame) u32 {
         c.sc.frames.append(c.l.gpa, f) catch return f.parent;
         return @intCast(c.sc.frames.items.len - 1);
@@ -307,12 +352,11 @@ pub const Ctx = struct {
 
     fn launch(
         c: *Ctx,
-        e: *Entry,
+        s: *motion.State,
         m: *const types.Motion,
         poses: [2]motion.Pose,
         sink: motion.Sink,
     ) void {
-        const s = &e.motion;
         const given = if (m.exiting) m.exit else m.enter;
         const begun = if (given) |way|
             way.transition == .spring and s.opacity.at == c.now + way.delay_ms
@@ -393,9 +437,136 @@ pub const Ctx = struct {
         return false;
     }
 
+    fn keyOf(c: *Ctx, kid: u32) ?u64 {
+        const n = &c.all[kid];
+        const own = (c.stamp orelse return null)(n);
+        if (own == 0 or (c.sc.focus >= kid and c.sc.focus < n.end)) return null;
+        const up = &c.all[n.parent];
+        const tiled = up.widget.window_list.per_row > 0;
+        return hash(own, &[_]u8{ @intFromBool(up.style.row), @intFromBool(tiled) });
+    }
+
+    fn textOf(c: *Ctx, i: u32) u64 {
+        const n = &c.all[i];
+        const m = &c.dmemo[i];
+        const due = m.text == 0 and n.label.len > 0;
+        if (due) m.text = text.Text.styleKey(n.label, &controls.textStyle(n));
+        return m.text;
+    }
+
+    fn recall(c: *Ctx, i: u32) void {
+        for (c.kids(i)) |kid| {
+            const held = c.sc.kept.getPtr(c.keyOf(kid) orelse continue) orelse continue;
+            const dated = held.texts.len > 0 and held.fonts != c.l.texts.revision;
+            if (dated or !std.meta.eql(held.fit, c.fit)) continue;
+            held.seen = c.sc.tick;
+            var next: usize = 0;
+            const end = c.all[kid].end;
+            for (c.all[kid..end], c.dmemo[kid..end]) |*d, *memo| if (d.label.len > 0) {
+                memo.text = held.texts[next];
+                c.l.texts.touch(memo.text);
+                next += 1;
+            };
+            const m = &c.dmemo[kid];
+            m.n = 1;
+            m.keys[0] = held.asked;
+            m.sizes[0] = held.size;
+            var at: usize = 0;
+            for (held.shapes, c.fmemo[m.slot..][0..held.shapes.len]) |*from, *way| {
+                way.n = 1;
+                way.free = @intCast(from.free);
+                way.keys[0] = from.key;
+                way.flows[0] = .{
+                    .frames = held.frames[at..][0..from.count],
+                    .extent = from.extent,
+                    .right = from.right,
+                };
+                at += from.count;
+            }
+        }
+    }
+
+    fn remember(c: *Ctx, kid: u32) void {
+        const key = c.keyOf(kid) orelse return;
+        const n = &c.all[kid];
+        const m = &c.dmemo[kid];
+        const past = if (n.end < c.all.len) c.dmemo[n.end].slot else c.fmemo.len;
+        const ways = c.fmemo[m.slot..past];
+        const live = if (c.sc.kept.getPtr(key)) |held| held.seen == c.sc.tick else false;
+        if (live and m.n == 1 and (ways.len == 0 or ways[0].n == 1)) return;
+        const lead = ways.len * @divExact(@sizeOf(Shape), @sizeOf(u64));
+        const body = lead + (n.end - kid - 1) * @divExact(@sizeOf(Rect), @sizeOf(u64));
+        var words = body;
+        for (c.all[kid..n.end]) |*d| switch (d.widget) {
+            .window_list, .custom => return,
+            else => words += @intFromBool(d.label.len > 0),
+        };
+        const data = c.l.gpa.alloc(u64, words) catch return;
+        const shapes: []Shape = @ptrCast(data[0..lead]);
+        const frames: []Rect = @ptrCast(data[lead..body]);
+        var at: usize = 0;
+        for (ways, shapes) |*way, *to| {
+            const fl: Flow = if (way.n > 0) way.flows[way.last] else .{};
+            to.* = .{
+                .key = if (way.n > 0) way.keys[way.last] else lost,
+                .extent = fl.extent,
+                .right = fl.right,
+                .count = @intCast(fl.frames.len),
+                .free = way.free,
+            };
+            for (fl.frames, frames[at..][0..fl.frames.len]) |f, *spot| spot.* = f;
+            at += fl.frames.len;
+            if (live) way.keys[0] = lost;
+        }
+        at = body;
+        for (kid..n.end) |j| if (c.all[j].label.len > 0) {
+            data[at] = c.textOf(@intCast(j));
+            at += 1;
+        };
+        const got = c.sc.kept.getOrPut(c.l.gpa, key) catch return c.l.gpa.free(data);
+        if (got.found_existing) c.l.gpa.free(got.value_ptr.data);
+        const last = (m.n -% 1) % 4;
+        got.value_ptr.* = .{
+            .seen = c.sc.tick,
+            .fonts = if (words > body) c.l.texts.revision else 0,
+            .fit = c.fit,
+            .asked = if (m.n > 0) m.keys[last] else lost,
+            .size = if (m.n > 0) m.sizes[last] else .{ 0, 0 },
+            .shapes = shapes,
+            .frames = frames,
+            .texts = data[body..],
+            .data = data,
+        };
+    }
+
+    fn freeOf(c: *Ctx, i: u32) u8 {
+        const k = c.kids(i);
+        const m: ?*FlowMemo = if (k.len > 0) &c.fmemo[c.dmemo[i].slot] else null;
+        if (m) |held| if (held.free != unknown) return held.free;
+        const s = c.all[i].style;
+        const block = switch (c.all[i].widget) {
+            .window_list, .popup => false,
+            else => s.writing_mode == .horizontal,
+        };
+        var alone = block and s.height_percent == null and !s.fit and s.grid == null;
+        var placed = !s.center;
+        for (k) |kid| {
+            if (!alone) break;
+            const kid_style = c.all[kid].style;
+            const pinned = absolute(kid_style);
+            alone = pinned or ((s.row or kid_style.grow == 0) and c.freeOf(kid) != 0);
+            placed = placed and !pinned;
+        }
+        const wide = s.width != null or s.full_width or s.width_percent != null;
+        const fixed = s.height != null and s.height_percent == null and wide;
+        const free: u8 = if (alone and placed) 2 else if (alone or fixed) 1 else 0;
+        if (m) |held| held.free = free;
+        return free;
+    }
+
     fn dims(c: *Ctx, i: u32, aw: f32, ah: f32) [2]f32 {
         const m = &c.dmemo[i];
-        const bh = if (c.free[i] != 0) 0 else ah;
+        const bh = if (c.freeOf(i) != 0) 0 else ah;
         for (m.keys[0..@min(m.n, 4)], 0..) |k, j| if (k[0] == aw and k[1] == bh) return m.sizes[j];
         const least = c.l.touch.min_press_pt / c.l.zoom;
         const r = controls.pressFloor(&c.all[i], c.measure(i, aw, ah), least);
@@ -443,7 +614,7 @@ pub const Ctx = struct {
         const blank = n.widget == .text and n.label.len == 0 and inGrid(c.all, i);
         const str = if (blank) " " else n.label;
         const hidden = n.widget != .text and (n.style.paint orelse &plain).hide_label;
-        const draw = str.len > 0 and !sized and !hidden;
+        const draw = str.len > 0 and !sized and !hidden and n.widget != .image;
         const zero: [2]f32 = .{ 0, 0 };
         const tm = if (draw) c.dmemo[i].label orelse c.l.texts.measure(str, inf, &ts) else zero;
         c.dmemo[i].label = tm;
@@ -536,16 +707,20 @@ pub const Ctx = struct {
     fn flow(c: *Ctx, i: u32, cw: f32, ch: f32) Flow {
         var spare: FlowMemo = .{};
         const m = if (c.start[i + 1] > c.start[i]) &c.fmemo[c.dmemo[i].slot] else &spare;
-        const bh = if (c.free[i] == 2) 0 else ch;
-        for (m.keys[0..@min(m.n, 4)], 0..) |k, j| if (k[0] == cw and k[1] == bh) return m.flows[j];
+        const bh = if (c.freeOf(i) == 2) 0 else ch;
+        for (m.keys[0..@min(m.n, 4)], 0..) |k, j| if (k[0] == cw and k[1] == bh) {
+            m.last = @intCast(j);
+            return m.flows[j];
+        };
         const f = if (c.all[i].widget == .window_list)
             c.listFlow(i, cw, ch)
         else if (comptime features.active.widgets_extra)
             if (c.all[i].style.grid) |spec| c.gridFlow(i, spec, cw, ch) else c.stack(i, cw, ch)
         else
             c.stack(i, cw, ch);
-        m.keys[m.n % 4] = .{ cw, bh };
-        m.flows[m.n % 4] = f;
+        m.last = m.n % 4;
+        m.keys[m.last] = .{ cw, bh };
+        m.flows[m.last] = f;
         m.n +%= 1;
         return f;
     }
@@ -647,6 +822,8 @@ pub const Ctx = struct {
             .wrap = wrapped,
             .grow = grow,
         });
+        if (k.len > 0) e.nodes = @max(e.nodes, c.all[k[0]].end - k[0]);
+        e.dense = @as(f32, @floatFromInt(e.nodes * g.cols)) / @max(1, g.pitch);
         var far: f32 = 0;
         const stacked = !s.wrap;
         const variable = wl.variable_height and g.cols == 1 and stacked and !across;
@@ -930,7 +1107,7 @@ pub const Ctx = struct {
     fn scrollOf(c: *Ctx, i: u32, fl: Flow, cw: f32, ch: f32) [2]f32 {
         const n = &c.all[i];
         const s = n.style;
-        const now = c.now;
+        const now = c.now + @as(f64, @floatFromInt(c.l.lead_ns)) / std.time.ns_per_ms;
         const a: usize = if (s.scroll_x and !s.scroll_y) 0 else 1;
         const space = followRoom(s, .{ cw, ch });
         const down = s.scroll_y or n.widget == .popup or (i == 0 and c.sheet != null);
@@ -974,12 +1151,13 @@ pub const Ctx = struct {
         };
         var span: ?[2]f32 = null;
         const size = if (a == 0) cw else ch;
+        const resized = e.view[0] != cw or e.view[1] != ch;
         if (s.scroll_follow) |f| if (size > 0) {
             const at = c.locateIn(i, fl, f.target);
             span = if (at) |fr| (if (a == 0) .{ fr.x, fr.w } else .{ fr.y, fr.h }) else kept;
             if (at != null) span.?[0] += space[0][a];
             const h = if (f.target) |tid| hash(0, tid) else 0;
-            const moved = e.view[a] != size or !std.meta.eql(span, e.target);
+            const moved = resized or !std.meta.eql(span, e.target);
             const fresh = !e.paused and ((h != 0 and h != e.follow) or e.follow == 0 or moved);
             if (span) |sp| if (e.locate or (f.enabled and (fresh or f.@"resume" != e.resumed))) {
                 e.locate = false;
@@ -989,21 +1167,25 @@ pub const Ctx = struct {
                 goal = sp[0] - (size - sp[1]) * f.@"align";
             };
         };
-        e.view = .{ cw, ch };
         current(e, now);
         for (0..2) |ax| e.scroll[ax] = std.math.clamp(e.scroll[ax], 0, limit[ax]);
         if (goal) |g| {
             const to = std.math.clamp(c.l.snap(g), 0, limit[a]);
-            if (c.l.reduced) {
-                e.scroll[a] = to;
-            } else {
-                if (!e.glide[a].active) e.glide[a].to = e.scroll[a];
-                e.glide[a].go(now, motion.glide, to, true);
-            }
+            const jump = c.l.reduced or resized;
+            if (jump) e.scroll[a] = to;
+            e.drift = true;
+            if (!e.glide[a].active) e.glide[a].to = e.scroll[a];
+            e.glide[a].go(c.now, motion.glide, to, !jump);
+            current(e, now);
         }
+        e.view = .{ cw, ch };
         e.tags = .{ tagOf(c.scene, n.id, 1), tagOf(c.scene, n.id, 2) };
         var pinned = false;
         for (c.kids(i)) |kid| pinned = pinned or c.all[kid].style.sticky != null;
+        const dense: f32 = if (!e.paused) 0 else for (c.all[i..n.end]) |*d| {
+            if (d.widget != .window_list) continue;
+            break if (c.sc.map.getPtr(hash(0, d.id))) |held| held.dense else 0;
+        } else 0;
         for (0..2) |ax| {
             const glide = &e.glide[ax];
             const room = room_views * e.view[ax];
@@ -1026,7 +1208,9 @@ pub const Ctx = struct {
             e.base[ax] = if (pinned) e.scroll[ax] else if (held) e.base[ax] else to;
             const zero_pad = pinned or !e.paused or limit[ax] <= 0;
             const left = @max(0, room - @abs(e.base[ax] - e.scroll[ax]));
-            const pad: f32 = if (zero_pad) 0 else if (e.jumped) e.view[ax] / 8 else left / 2 + 1;
+            const most = if (dense > 0) @max(e.view[ax] / 4, room_nodes / dense) else inf;
+            const wide = if (e.jumped) e.view[ax] / 8 else @min(left / 2 + 1, most);
+            const pad: f32 = if (zero_pad) 0 else wide;
             const lo = @min(e.scroll[ax], e.base[ax]) - pad;
             const hi = @max(e.scroll[ax], e.base[ax]) + pad;
             e.reach[ax] = .{ @max(0, lo), @min(limit[ax], hi) };
@@ -1057,9 +1241,6 @@ pub const Ctx = struct {
             }
         };
         var band_scroll: f32 = 0;
-        const traced = units.meter.on and shown != null and
-            c.all[i].widget.window_list.columns.len > 0;
-        var told: u32 = 0;
         for (k, fl.frames) |kid, f| {
             const row = c.all[kid].row;
             if (shown) |rows| {
@@ -1085,13 +1266,7 @@ pub const Ctx = struct {
             }
             const x = org[0] + f.x - scr[0];
             c.place(kid, .{ .x = x, .y = org[1] + y, .w = f.w, .h = f.h }, held);
-            if (traced and !in_band and told < 2) {
-                told += 1;
-                std.debug.print(
-                    "placed\tid={s}\tfirst={d}\tend={d}\tlift={d}\tscroll={d}\trow={d}\ty={d}\n",
-                    .{ c.all[i].id, shown.?.first, shown.?.end, lift, scr[1], row, org[1] + y },
-                );
-            }
+            if (shown != null) c.remember(kid);
             const table = c.all[kid].widget == .window_list and !c.all[kid].style.row;
             const headed = table and c.all[kid].widget.window_list.columns.len > 0;
             if (headed) band_scroll = c.boxes[kid].scroll[1];
@@ -1177,9 +1352,10 @@ pub const Ctx = struct {
         const grows = !beside and !at_pointer;
         const share: ?[2]f32 = if (grows) .{ host.w / @max(1, w), host.h / h } else null;
         const opened: types.Motion = .{ .enter = opens(c.l.table, share) };
-        const pose = e.motion.step(&opened, n.style, panel, still);
-        const goal = e.motion.view(&opened, n.style, motion.far_ms, c.l.reduced);
-        c.launch(e, &opened, .{ pose, goal }, sink);
+        const s = c.moveOf(i);
+        const pose = s.step(&opened, n.style, panel, still);
+        const goal = s.view(&opened, n.style, motion.far_ms, c.l.reduced);
+        c.launch(s, &opened, .{ pose, goal }, sink);
         const from_left = beside and !turned;
         const edge_x = if (up) x + w / 2 else if (from_left) x else x + w;
         const across = if (grows and c.l.table == .liquid)
@@ -1287,7 +1463,7 @@ pub const Ctx = struct {
         var own = pass.frame;
         var local = pass.local;
         if (s.motion) |m| {
-            const e = c.entry(i);
+            const e = c.moveOf(i);
             var spot = target;
             spot.x += pass.space[0];
             spot.y += pass.space[1];
@@ -1295,8 +1471,8 @@ pub const Ctx = struct {
             const bare = revealed and !c.l.touch.hover;
             const hot = bare or c.hovered(i, if (m.hover) |h| h.ancestor else false);
             const when: motion.Moment = .{ .now = c.now, .reduced = c.l.reduced, .hovered = hot };
-            const pose = e.motion.step(m, s, spot, when);
-            const goal = e.motion.view(m, s, motion.far_ms, c.l.reduced);
+            const pose = e.step(m, s, spot, when);
+            const goal = e.view(m, s, motion.far_ms, c.l.reduced);
             const sink = c.sinkOf(n);
             c.launch(e, m, .{ pose, goal }, sink);
             move = goal.translation;
@@ -1305,7 +1481,7 @@ pub const Ctx = struct {
             const still_zero = pose.opacity <= 0.001 and pose.active == 0;
             live = !(m.exiting and still_zero);
             if (still_zero and m.exit == null) hidden = true;
-            if (m.exiting and pose.active != 0) c.l.due = @min(c.l.due, e.motion.opacity.at);
+            if (m.exiting and pose.active != 0) c.l.due = @min(c.l.due, e.opacity.at);
             frame = c.enter(.{
                 .tag = sink.tags[0],
                 .parent = frame,
@@ -1361,6 +1537,7 @@ pub const Ctx = struct {
             .round = pass.round,
             .frame = frame,
             .own = own,
+            .text = c.textOf(i),
             .layer = layer,
             .shown = live and visible.w > 0 and visible.h > 0,
             .hidden = hidden,
@@ -1369,7 +1546,7 @@ pub const Ctx = struct {
             .least = if (controls.pressable(n, least)) least else 0,
             .sheet = i == 0 and c.sheet != null,
         };
-        if (s.motion != null and !c.boxes[i].shown) c.entry(i).motion.sent = .{};
+        if (s.motion != null and !c.boxes[i].shown) c.moveOf(i).sent = .{};
         if (c.kids(i).len == 0 and n.widget != .window_list) return;
         const pad = c.padOf(i);
         const px = pad[1] + pad[3];
@@ -1413,10 +1590,14 @@ pub const Ctx = struct {
             const lead_pad = if (a == 0) pad[3] else pad[0];
             const off = scroll[a] - lead_pad - space[0][a];
             const variable = n.widget.window_list.variable_height and fl.geo.cols == 1 and !across;
-            const r = if (variable)
+            var r = if (variable)
                 e.heights.visible(span[0] + off, span[1] + off)
             else
                 list.visible(fl.geo, span[0] + off, span[1] + off);
+            if (fl.geo.cols == 1 and !across and !variable) for (c.kids(i), fl.frames) |kid, f| {
+                if (f.y + f.h <= span[0] + off or f.y >= span[1] + off) continue;
+                r = .{ @min(r[0], c.all[kid].row), @max(r[1], c.all[kid].row + 1) };
+            };
             const full = !scrolling and fl.geo.total <= 64;
             const eye = next.clip;
             const lag = if (!scrolling or e.glide[a].active) 0 else e.scroll[a] - scroll[a];
@@ -1466,6 +1647,7 @@ pub const Layout = struct {
     stale: bool = false,
     due: f64 = std.math.inf(f64),
     busy: bool = false,
+    lead_ns: u64 = 0,
     motions: std.ArrayList(paint.Motion) = .empty,
     hover: Marked = .{},
     host: Marked = .{},
@@ -1505,9 +1687,11 @@ pub const Layout = struct {
     }
 
     pub fn release(l: *Layout, sc: *Scene) void {
-        var it = sc.map.valueIterator();
-        while (it.next()) |e| e.heights.deinit(l.gpa);
-        sc.map.deinit(l.gpa);
+        inline for (.{ &sc.map, &sc.moves, &sc.kept }) |map| {
+            var it = map.valueIterator();
+            while (it.next()) |held| drop(l.gpa, held);
+            map.deinit(l.gpa);
+        }
         sc.frames.deinit(l.gpa);
     }
 
@@ -1524,13 +1708,15 @@ pub const Layout = struct {
     }
 
     pub fn drift(l: *const Layout, scene: u32, f: Frame, node: *const Node, now_ns: u64) [2]f32 {
-        const e = l.find(scene, node.id) orelse return .{ 0, 0 };
         const now = @as(f64, @floatFromInt(now_ns)) / 1e6;
+        const sc = l.scenes.getPtr(scene) orelse return .{ 0, 0 };
         if (f.motion) if (node.style.motion) |m| {
-            const goal = e.motion.view(m, node.style, motion.far_ms, l.reduced);
-            return motion.lookOf(e.motion.view(m, node.style, now, l.reduced), goal).move;
+            const s = sc.moves.getPtr(hash(0, node.id)) orelse return .{ 0, 0 };
+            const goal = s.view(m, node.style, motion.far_ms, l.reduced);
+            return motion.lookOf(s.view(m, node.style, now, l.reduced), goal).move;
         };
         if (!f.scroll) return .{ 0, 0 };
+        const e = l.find(scene, node.id) orelse return .{ 0, 0 };
         var out = e.base;
         for (0..2) |a| {
             var glide = e.glide[a];
@@ -1584,7 +1770,7 @@ pub const Layout = struct {
             l.stale = true;
             return;
         }
-        l.slide(e, before, target, glide, at_ns);
+        l.slide(e, before, target, glide, at_ns -| l.lead_ns);
         e.drift = true;
     }
 
@@ -1683,17 +1869,22 @@ pub const Layout = struct {
         if (!got.found_existing) got.value_ptr.* = .{};
         const sc = got.value_ptr;
         sc.tick +%= 1;
+        if (!got.found_existing) {
+            var moving: u32 = 0;
+            for (task.list) |*node| moving += @intFromBool(node.style.motion != null);
+            sc.moves.ensureTotalCapacity(l.gpa, moving) catch return boxes;
+            sc.frames.ensureTotalCapacityPrecise(l.gpa, 2 * moving) catch return boxes;
+        }
         const start = arena.alloc(u32, n + 1) catch return boxes;
         const flat = arena.alloc(u32, n) catch return boxes;
         const dmemo = arena.alloc(Memo, n) catch return boxes;
         @memset(start, 0);
-        @memset(dmemo, .{});
         for (task.list[1..]) |node| if (node.parent < n) {
             start[node.parent + 1] += 1;
         };
         var slots: u32 = 0;
         for (0..n) |i| {
-            dmemo[i].slot = slots;
+            dmemo[i] = .{ .slot = slots };
             slots += @intFromBool(start[i + 1] != 0);
             start[i + 1] += start[i];
         }
@@ -1704,28 +1895,6 @@ pub const Layout = struct {
             flat[cursor[node.parent]] = @intCast(i);
             cursor[node.parent] += 1;
         };
-        const free = arena.alloc(u2, n) catch return boxes;
-        @memset(free, 0);
-        var back = n;
-        while (back > 0) {
-            back -= 1;
-            const s = task.list[back].style;
-            const block = switch (task.list[back].widget) {
-                .window_list, .popup => false,
-                else => s.writing_mode == .horizontal,
-            };
-            var alone = block and s.height_percent == null and !s.fit and s.grid == null;
-            var placed = !s.center;
-            for (flat[start[back]..start[back + 1]]) |kid| {
-                const kid_style = task.list[kid].style;
-                const pinned = absolute(kid_style);
-                alone = alone and (pinned or (free[kid] != 0 and (s.row or kid_style.grow == 0)));
-                placed = placed and !pinned;
-            }
-            const wide = s.width != null or s.full_width or s.width_percent != null;
-            const fixed = s.height != null and s.height_percent == null and wide;
-            free[back] = if (alone and placed) 2 else if (alone or fixed) 1 else 0;
-        }
         sc.hover = types.none;
         sc.focus = types.none;
         const host = if (l.host.scene == task.scene) l.host.id else "";
@@ -1752,7 +1921,8 @@ pub const Layout = struct {
             .flat = flat[0..start[n]],
             .dmemo = dmemo,
             .fmemo = fmemo,
-            .free = free,
+            .stamp = task.stamp,
+            .fit = l.safeInsets() ++ [1]f32{l.touch.min_press_pt / l.zoom},
             .hover = sc.hover,
             .spare = .{},
             .sheet = if (l.touch.popups == .sheet) task.sheet else null,
@@ -1763,6 +1933,7 @@ pub const Layout = struct {
             var ordered = false;
             for (k) |kid| ordered = ordered or task.list[kid].order >= 0;
             if (ordered) std.sort.insertion(u32, @constCast(k), task.list, orderBefore);
+            if (task.list[i].widget == .window_list) c.recall(@intCast(i));
         }
         const root = c.dims(0, task.area.w, task.area.h);
         const cap = sheet_share * (task.area.h - c.sheet_bottom) + c.sheet_bottom;
@@ -1775,23 +1946,26 @@ pub const Layout = struct {
         const area = task.area;
         const whole: Pass = .{ .clip = area, .local = area, .cull = area, .sight = area };
         c.place(0, boxes[0].rect, whole);
-        const before = sc.map.count();
-        var keys = sc.map.iterator();
-        while (keys.next()) |kv| if (kv.value_ptr.seen != sc.tick) {
-            kv.value_ptr.heights.deinit(l.gpa);
-            sc.map.removeByPtr(kv.key_ptr);
-        };
-        if (sc.map.count() * 4 < sc.map.capacity()) {
-            var most: u32 = 0;
-            var all = l.scenes.valueIterator();
-            while (all.next()) |each| most = @max(most, each.map.capacity());
-            const lean = l.scratch.queryCapacity() / 4;
-            if (sc.map.capacity() == most) _ = l.scratch.reset(.{ .retain_with_limit = lean });
-            const kept = sc.map.cloneContext(l.gpa, units.Hashed{}) catch return boxes;
-            sc.map.deinit(l.gpa);
-            sc.map = kept;
-            sc.frames.shrinkAndFree(l.gpa, sc.frames.items.len);
-        } else if (sc.map.count() != before) sc.map.rehash(units.Hashed{});
+        inline for (.{ &sc.map, &sc.moves, &sc.kept }) |map| {
+            const before = map.count();
+            var held = map.iterator();
+            while (held.next()) |kv| if (kv.value_ptr.seen != sc.tick) {
+                drop(l.gpa, kv.value_ptr);
+                map.removeByPtr(kv.key_ptr);
+            };
+            if (map.count() != before) map.rehash(units.Hashed{});
+        }
         return boxes;
+    }
+
+    pub fn rest(l: *Layout) void {
+        var scenes = l.scenes.valueIterator();
+        while (scenes.next()) |sc| inline for (.{ &sc.map, &sc.moves }) |map| {
+            const roomy = map.count() * 4 < map.capacity();
+            if (roomy) if (map.cloneContext(l.gpa, units.Hashed{})) |kept| {
+                map.deinit(l.gpa);
+                map.* = kept;
+            } else |_| {};
+        };
     }
 };

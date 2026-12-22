@@ -317,6 +317,10 @@ test "a scroll inside the built reach slides the content on the GPU without a re
     const frame: Frame = .{ .tag = 7, .parent = types.none, .node = 0, .scroll = true };
     const owner = fixtures.node("list", .container, &fixtures.plain);
     try std.testing.expectEqual([2]f32{ 0, -300 }, l.drift(1, frame, &owner, 0));
+    l.motions.clearRetainingCapacity();
+    l.lead_ns = 4;
+    try std.testing.expect(l.scrollBy(1, "list", .{ 0, 100 }, null, 9));
+    try std.testing.expectEqual(5, l.motions.items[0].at_ns);
     try std.testing.expect(l.scrollBy(1, "list", .{ 0, 900 }, null, 0));
     try std.testing.expect(l.stale);
 }
@@ -364,6 +368,50 @@ test "a glide at 160 Hz has each visible row one frame before and a far jump ask
         try std.testing.expect(asked.first <= target and target + view <= asked.end);
         try std.testing.expect(asked.end - asked.first <= 3 * view + 4);
         try std.testing.expectApproxEqAbs(800, @abs(e.glide[1].to - e.scroll[1]), 0.1);
+    }
+}
+
+fn stampOf(node: *const Node) u64 {
+    return node.user_data;
+}
+
+test "a stamped row keeps its measure in the next layouts and a new stamp measures it again" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var l: Layout = .{ .gpa = std.testing.allocator, .texts = undefined };
+    defer dropScenes(&l);
+    const wrap: types.Style = .{ .width = 200, .height = 400, .scroll_y = true };
+    const wide: types.Style = .{ .full_width = true };
+    const low: types.Style = .{ .width = 50, .height = 10 };
+    const tall: types.Style = .{ .width = 50, .height = 30 };
+    var all: [42]Node = undefined;
+    all[0] = fixtures.node("wrap", .container, &wrap);
+    all[1] = fixtures.node("list", .{ .window_list = list.flat(20, 0) }, &wide);
+    all[1].parent = 0;
+    for (all[0..2]) |*n| n.end = all.len;
+    for (all[2..], 2..) |*n, at| {
+        const part = at % 2 == 1;
+        n.* = fixtures.node("row", .container, if (part) &low else &wide);
+        n.parent = @intCast(if (part) at - 1 else 1);
+        n.end = @intCast((at | 1) + 1);
+        n.row = (at - 2) / 2;
+        n.user_data = at;
+    }
+    const task: Arrange = .{
+        .scene = 1,
+        .list = &all,
+        .area = .{ .x = 0, .y = 0, .w = 400, .h = 500 },
+        .now_ns = 0,
+        .stamp = &stampOf,
+    };
+    const styles = [_]*const types.Style{ &low, &tall, &tall };
+    for ([_]usize{ 4, 4, 99 }, styles, [_]f32{ 10, 10, 30 }) |stamp, style, height| {
+        all[4].user_data = stamp;
+        all[5].style = style;
+        const boxes = l.arrange(arena.allocator(), task);
+        try std.testing.expectEqual(height, boxes[5].rect.h);
+        try std.testing.expectEqual(boxes[4].rect.y + height, boxes[6].rect.y);
+        try std.testing.expectEqual(20, l.scenes.getPtr(1).?.kept.count());
     }
 }
 
@@ -745,6 +793,43 @@ test "a follow with reach brings the first and the last row to the align point" 
     const plain = arranged(&l, arena.allocator(), &all);
     try std.testing.expectEqual(0, l.find(1, "root").?.scroll[1]);
     try std.testing.expectEqual(0, plain[1].rect.y - plain[0].rect.y);
+}
+
+test "a resized follow list shows its target at once and a new target at one size glides" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var l: Layout = .{ .gpa = std.testing.allocator, .texts = undefined };
+    defer dropScenes(&l);
+    var pane: types.Style = .{
+        .width = 200,
+        .height = 100,
+        .scroll_y = true,
+        .scroll_follow = .{ .identity = "f", .target = "z", .enabled = true },
+    };
+    const row: types.Style = .{ .width = 100, .height = 40 };
+    var all: [10]Node = undefined;
+    all[0] = fixtures.node("root", .container, &pane);
+    for (all[1..], 1..) |*n, at| {
+        const id = if (at == 4) "a" else if (at == 8) "z" else "r";
+        n.* = fixtures.node(id, .container, &row);
+    }
+    adopt(&all);
+    _ = arranged(&l, arena.allocator(), &all);
+    pane.height = 60;
+    const short = arranged(&l, arena.allocator(), &all);
+    try std.testing.expectEqual(270, l.find(1, "root").?.scroll[1]);
+    try std.testing.expect(!l.find(1, "root").?.glide[1].active);
+    try std.testing.expectEqual(10, short[8].rect.y - short[0].rect.y);
+    pane.scroll_follow.?.target = "a";
+    _ = arranged(&l, arena.allocator(), &all);
+    try std.testing.expect(l.find(1, "root").?.glide[1].active);
+    try std.testing.expectEqual(270, l.find(1, "root").?.scroll[1]);
+    try std.testing.expectEqual(110, l.find(1, "root").?.glide[1].to);
+    pane.width = 150;
+    const slim = arranged(&l, arena.allocator(), &all);
+    try std.testing.expectEqual(110, l.find(1, "root").?.scroll[1]);
+    try std.testing.expect(!l.find(1, "root").?.glide[1].active);
+    try std.testing.expectEqual(10, slim[4].rect.y - slim[0].rect.y);
 }
 
 test "a hovered page or tile lights only the play button of the tile under the pointer" {

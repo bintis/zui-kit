@@ -11,6 +11,7 @@ const page_advice = if (@import("builtin").abi.isAndroid())
     .{std.posix.MADV.RANDOM}
 else
     .{std.posix.MADV.DONTNEED};
+const calm_ns = 100 * std.time.ns_per_ms;
 const lookup = switch (@import("builtin").os.tag) {
     .windows => @import("directwrite.zig"),
     .macos, .ios => @import("coretext.zig"),
@@ -145,7 +146,7 @@ pub const Fonts = struct {
     jp: stacks.Families = stacks.jp,
     rested: bool = false,
     inked: bool = false,
-    owed: bool = false,
+    owed_ns: u64 = 0,
     framing: bool = false,
     base: ?usize = null,
     wanted: [8]Want = undefined,
@@ -194,18 +195,23 @@ pub const Fonts = struct {
         if (windows) return;
         f.inked = true;
         f.releaseInked(false);
-        if (@import("builtin").os.tag == .linux) releaseCaches();
+        if (@import("builtin").os.tag == .linux)
+            if (lookup.config != .freed or !f.rested) releaseCaches();
         f.rested = true;
     }
 
     pub fn releaseInked(f: *Fonts, going: bool) void {
-        if (windows or !(f.inked or (f.owed and !going))) return;
+        if (windows or !(f.inked or f.owed_ns != 0)) return;
+        const now_ns = units.clock(.MONOTONIC);
+        const fresh = f.inked;
         f.inked = false;
-        f.owed = going;
+        if (fresh) f.owed_ns = now_ns + calm_ns;
+        const whole = !going or now_ns >= f.owed_ns;
+        if (whole) f.owed_ns = 0 else if (!fresh) return;
         for (f.faces.items) |face| {
             const start = @constCast(face.data.ptr);
             if (face.data.len == 0 or @intFromPtr(start) % std.heap.pageSize() != 0) continue;
-            if (going) {
+            if (!whole) {
                 if (comptime @import("builtin").abi.isAndroid()) continue;
                 const face_hb = c.hb_font_get_face(face.hb);
                 for ([_]*const [4]u8{ "CFF2", "CFF ", "glyf" }) |tag| {

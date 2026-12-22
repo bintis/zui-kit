@@ -197,7 +197,9 @@ pub const Driver = struct {
         try events.watch(&d.wake_watcher, d.wake.fd, .read, .init(d, decodeStep));
         errdefer events.unwatch(&d.wake_watcher);
         const sink: window.Sink = .{ .context = d, .event = onEventCb };
-        d.window = try window.Window.open(gpa, events, options.window, sink);
+        var shown = options.window;
+        shown.trace = options.trace;
+        d.window = try window.Window.open(gpa, events, shown, sink);
     }
 
     pub fn close(d: *Driver) void {
@@ -405,6 +407,7 @@ pub const Driver = struct {
                 _ = d.event_arena.reset(arena_keep);
                 _ = d.painter.arena.reset(arena_keep);
                 _ = d.layout.scratch.reset(arena_keep);
+                d.layout.rest();
                 d.painter.pictureTrim();
                 d.refitting = !d.detached and d.painter.canvas.rest();
             },
@@ -711,6 +714,12 @@ pub const Driver = struct {
     pub fn frame(d: *Driver, ns: u64) void {
         if (d.hidden or d.detached or !d.ready) return d.window.presented(false);
         const style = d.host.style(d.host.context) orelse return d.window.presented(false);
+        if (d.interact.heldUntil()) |due_ns| {
+            d.window.presented(false);
+            d.window.draw_now = true;
+            d.due_ns = @min(d.due_ns, due_ns);
+            return d.events.armAt(d.change_timer, due_ns);
+        }
         if (d.pacer.due(ns, d.interact.input_ns)) |wait_ns| {
             d.window.presented(false);
             return d.window.requestFrame(loop.ceilMs(wait_ns));
@@ -748,6 +757,7 @@ pub const Driver = struct {
             d.layout.mark(&d.layout.focus, if (f) |r| r.scene else 0, if (f) |r| r.id else null);
             d.layout.screen = area;
             d.layout.scale = d.painter.scale;
+            if (@hasDecl(window.Window, "periodNs")) d.layout.lead_ns = d.window.periodNs();
             d.layout.grid = style.look.grid;
             d.layout.table = look.motion;
             d.host.compose(d.host.context, arena, area, ns, &scenes) catch |err| {
@@ -803,6 +813,7 @@ pub const Driver = struct {
 
     fn settle(d: *Driver, drawn: bool, begun: u64, ns: u64) void {
         _ = units.meter.enter(.submit);
+        if (@hasField(window.Window, "input_ns")) d.window.input_ns = d.interact.input_ns;
         d.window.presented(d.painter.shown.drawn);
         if (d.trace and drawn) {
             _ = units.meter.enter(.trace);
@@ -1261,6 +1272,7 @@ test "a press draws at once in the frame gap, frames wait, a press closes an ove
     try std.testing.expect(!d.stale and win.draw_now);
     const inside_gap_ns = d.pacer.at_ns;
     try std.testing.expect(touch.input_ns > inside_gap_ns);
+    try std.testing.expectEqual(touch.input_ns + interact_module.look_hold_ns, touch.hold_ns);
     touch.arrival = false;
     touch.stale = false;
     win.frame_wanted = false;
@@ -1297,6 +1309,17 @@ test "a press draws at once in the frame gap, frames wait, a press closes an ove
     touch.arrival = false;
     d.frame(idle_ns);
     try std.testing.expectEqual(idle_ns - d.pacer.gap_ns, d.pacer.at_ns);
+    const held_ns = d.pacer.at_ns;
+    touch.arrival = false;
+    touch.waiting = true;
+    touch.hold_ns = units.clock(.MONOTONIC) + std.time.ns_per_hour;
+    win.draw_now = false;
+    d.frame(touch.hold_ns);
+    try std.testing.expect(win.draw_now and d.due_ns == touch.hold_ns);
+    try std.testing.expectEqual(held_ns, d.pacer.at_ns);
+    touch.waiting = false;
+    d.frame(touch.hold_ns);
+    try std.testing.expect(d.pacer.at_ns > held_ns);
     win.frame_wanted = false;
     painter.shown.step_ns = 9 * std.time.ns_per_ms;
     d.settle(true, idle_ns, units.clock(.MONOTONIC));

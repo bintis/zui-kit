@@ -336,10 +336,12 @@ pub const Loop = struct {
     }
 
     pub fn arm(loop: *Loop, timer: Timer, delay_ms: u64) void {
-        const state = loop.timerOf(timer);
         const ns = readClock(loop.clock) +| delay_ms *| ns_per_ms;
-        const due = if (delay_ms == 0) ns else ceilMs(ns) *| ns_per_ms;
-        state.due = .{ .ns = due, .order = loop.arm_count };
+        loop.armAt(timer, if (delay_ms == 0) ns else ceilMs(ns) *| ns_per_ms);
+    }
+
+    pub fn armAt(loop: *Loop, timer: Timer, due_ns: u64) void {
+        loop.timerOf(timer).due = .{ .ns = due_ns, .order = loop.arm_count };
         loop.arm_count += 1;
     }
 
@@ -378,7 +380,7 @@ pub const Loop = struct {
 
     pub fn turn(loop: *Loop, timeout_ms: i32) RunError!void {
         if (win) try loop.waitHandles(timeout_ms) else while (true) {
-            const rc = linux.poll(loop.poll_fds.ptr, loop.poll_len, timeout_ms);
+            const rc = loop.wait(timeout_ms);
             switch (linux.errno(rc)) {
                 .SUCCESS => break,
                 .INTR => continue,
@@ -396,6 +398,21 @@ pub const Loop = struct {
         }
         loop.fireSources();
         loop.fireTimers(armed_before);
+    }
+
+    fn wait(loop: *Loop, timeout_ms: i32) usize {
+        const fds = loop.poll_fds[0..loop.poll_len];
+        const whole = mac or timeout_ms <= 0 or loop.clock == .manual;
+        if (whole) return linux.poll(fds.ptr, fds.len, timeout_ms);
+        const most = @as(u64, @intCast(timeout_ms)) * ns_per_ms;
+        const next = loop.nextTimer(std.math.maxInt(u64));
+        const left = if (next) |t| t.due.?.ns -| readClock(loop.clock) else most;
+        const ns = @min(left, most);
+        var limit: linux.timespec = .{
+            .sec = @intCast(ns / std.time.ns_per_s),
+            .nsec = @intCast(ns % std.time.ns_per_s),
+        };
+        return linux.ppoll(fds.ptr, fds.len, &limit, null);
     }
 
     fn waitHandles(loop: *Loop, timeout_ms: i32) RunError!void {
@@ -729,6 +746,18 @@ test "a 0 ms delay waits 0 ms; a later deadline is a whole millisecond and never
     try testing.expectEqual(1, tally.count);
     try testing.expect(tally.fired_ns >= due);
     try testing.expect(loop.now() >= due);
+}
+
+test "armAt keeps the exact time and never fires early" {
+    var loop: Loop = try .init(testing.allocator, .{ .max_sources = 0, .max_timers = 1 });
+    defer loop.deinit();
+    var tally: Tally = .{ .loop = &loop };
+    const timer = try loop.addTimer(.init(&tally, Tally.fire));
+    const due = monotonicNs() + 300_000;
+    loop.armAt(timer, due);
+    try testing.expectEqual(due, loop.timerOf(timer).due.?.ns);
+    try loop.run();
+    try testing.expect(tally.fired_ns >= due);
 }
 
 test "a delay near the maximum saturates and gives no wait limit overflow" {

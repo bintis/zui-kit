@@ -26,6 +26,8 @@ pub const Box = layout.Box;
 pub const Input = types.Input;
 pub const Error = Allocator.Error;
 
+pub const look_hold_ns: u64 = std.time.ns_per_ms;
+
 pub const LiveUpdate = union(enum) {
     range: struct { node: *const Node, value: f64 },
     column: struct { cell: *const Node, slot: u32, width: f64 },
@@ -72,6 +74,27 @@ pub const Sink = struct {
 
 pub const Ref = struct { scene: u32, id: []u8 };
 pub const Hit = struct { s: usize, n: u32 };
+const Spot = struct { frame: u32 = types.none, at: [2]f32 = .{ 0, 0 }, sway: f32 = 0 };
+
+pub fn pagesOf(scenes: []const Scene) usize {
+    if (scenes.len == 0) return 0;
+    const last = scenes[scenes.len - 1].list;
+    const tipped = last.len != 0 and std.mem.eql(u8, last[0].id, "tooltip");
+    return scenes.len - @intFromBool(tipped);
+}
+
+fn swayOf(m: *const types.Motion) f32 {
+    if (m.layout != null or m.timeline != null) return std.math.inf(f32);
+    var far: f32 = 0;
+    for ([_]?[2]f32{
+        if (m.enter) |e| e.translation else null,
+        if (m.exit) |e| e.translation else null,
+        if (m.hover) |h| h.translation else null,
+    }) |move| if (move) |t| {
+        far += @max(@abs(t[0]), @abs(t[1]));
+    };
+    return 4 * far;
+}
 
 pub fn inside(r: Rect, p: [2]f32) bool {
     return p[0] >= r.x and p[1] >= r.y and p[0] < r.x + r.w and p[1] < r.y + r.h;
@@ -85,6 +108,8 @@ pub const Interact = struct {
     layout: *layout.Layout,
     sink: Sink,
     scenes: []const Scene = &.{},
+    pages: usize = 0,
+    turn: enum { whole, tip, owed } = .whole,
     rows: std.HashMapUnmanaged(u64, Rows, units.Hashed, 80) = .empty,
     stamp: u32 = 0,
     stale: bool = false,
@@ -93,11 +118,13 @@ pub const Interact = struct {
     arrival: bool = false,
     input_ns: u64 = 0,
     point: [2]f32 = .{ 0, 0 },
+    wheel: ?struct { at: [2]f32, on: ?Hit } = null,
     hover: ?Ref = null,
     tip: struct { id: u64 = 0, text: []const u8 = "" } = .{},
     press: ?Ref = null,
     released: ?Ref = null,
     waiting: bool = false,
+    hold_ns: u64 = 0,
     focus_ref: ?Ref = null,
     lens: ?Ref = null,
     keyed: bool = false,
@@ -167,7 +194,12 @@ pub const Interact = struct {
     }
 
     pub fn setScenes(i: *Interact, scenes: []const Scene) void {
+        const pages = pagesOf(scenes);
+        const kept = pages != scenes.len and i.scenes.len != 0 and pages == i.pages;
+        i.turn = if (kept and i.turn != .owed) .tip else .whole;
+        i.pages = pages;
         i.scenes = scenes;
+        i.wheel = null;
         if (i.tip.id != 0) i.tip.text = found: {
             for (scenes) |sc| for (sc.list) |n| {
                 if (n.tip.len != 0 and hash(0, n.tip) == i.tip.id) break :found n.tip;
@@ -219,12 +251,15 @@ pub const Interact = struct {
                 const built = if (node.end > n + 1) sc.list[node.end - 1].row + 1 else 0;
                 const head = if (built != 0) sc.list[n + 1].row else 0;
                 const covered = built != 0 and head <= rows.first and rows.end <= built;
+                const held = got[0] <= rows.first and rows.end <= got[0] + got[1];
                 const resting = slot.found_existing and moved == 0 and old.rows.top != rows.top;
-                const near = covered and !resting and (moved == 0 or (head <= lo and hi <= built));
+                const ample = got[0] <= rows.first -| 8 and
+                    @min(wl.total, rows.end +| 8) <= got[0] + got[1];
+                const near = !resting and (if (moved == 0) covered else ample);
                 if (slot.found_existing) {
                     const same = std.meta.eql(old.rows, rows);
                     const laid = old.laid.first == rows.first and old.laid.end == rows.end;
-                    if (covered and !laid) {
+                    if ((covered or held) and !laid) {
                         handler.mark_dirty(handler.context);
                         i.redraw();
                     }
@@ -249,6 +284,8 @@ pub const Interact = struct {
         };
         if (urgent) i.input_ns = units.clock(.MONOTONIC);
         if (urgent) i.win.draw_now = true;
+        const tap = e == .press or e == .release or e == .key;
+        if (urgent) i.hold_ns = if (tap) i.input_ns +| look_hold_ns else 0;
         const began = e == .touch and e.touch.phase == .down;
         if (urgent and (e == .press or e == .key or began)) i.waiting = false;
         if (i.down and (e == .leave or (e == .press and e.press.button == 1))) {
@@ -280,7 +317,7 @@ pub const Interact = struct {
             .frame, .close, .disconnected, .token, .appearance, .paste_image => {},
             .lifecycle, .surface, .insets, .keyboard => {},
         }
-        if (!lost) return;
+        if (!lost or i.layout.pointed.key == 0) return;
         const menu = ptr.openPopup(i) orelse return;
         const sc = i.scenes[menu.s];
         if (sc.handler) |h| if (h.is_dirty(h.context)) return;
@@ -296,8 +333,13 @@ pub const Interact = struct {
     pub const cycle = kbd.cycle;
 
     pub fn takeArrival(i: *Interact) bool {
+        i.wheel = null;
         defer i.arrival = false;
         return i.arrival;
+    }
+
+    pub fn heldUntil(i: *const Interact) ?u64 {
+        return if (i.waiting and units.clock(.MONOTONIC) < i.hold_ns) i.hold_ns else null;
     }
 
     pub fn redraw(i: *Interact) void {
@@ -415,27 +457,54 @@ pub const Interact = struct {
         return true;
     }
 
+    fn spotOf(i: *const Interact, sc: Scene, spots: []Spot, frame: u32, p: [2]f32, now: u64) Spot {
+        if (frame == types.none) return .{ .at = p };
+        const held = &spots[frame % spots.len];
+        if (held.frame == frame) return held.*;
+        const f = sc.frames[frame];
+        const node = &sc.list[f.node];
+        var out = i.spotOf(sc, spots, f.parent, p, now);
+        const moves = if (f.motion) node.style.motion else null;
+        const sway: f32 = if (moves) |m| swayOf(m) else 0;
+        if (f.scroll or std.math.isInf(sway)) {
+            const d = i.layout.drift(sc.id, f, node, now);
+            out.at = .{ out.at[0] - d[0], out.at[1] - d[1] };
+        } else out.sway += sway;
+        out.frame = frame;
+        held.* = out;
+        return out;
+    }
+
     pub fn hit(i: *const Interact, p: [2]f32) ?Hit {
         const now = units.clock(.MONOTONIC);
         var best: ?Hit = null;
         var top: i32 = 0;
-        for (i.scenes, 0..) |sc, s| for (sc.boxes, sc.list, 0..) |b, *node, n| {
-            if (!b.shown) continue;
-            const q = i.rest(sc, b.frame, p, now);
-            if (!inside(b.pressArea(), q)) continue;
-            const slid = b.frame != types.none and sc.frames[b.frame].scroll;
-            const kept = if (slid)
-                inside(b.local, q) and i.framed(sc, b.frame, p, now)
-            else
-                inside(b.clip, q);
-            if (!kept) continue;
-            const passive = sc.handler != null and node.widget == .container and
-                !node.interactive and node.style.background[3] == 0 and
-                !node.style.scroll_x and !node.style.scroll_y and !(n == 0 and b.sheet);
-            if (passive) continue;
-            if (best != null and b.layer < top) continue;
-            best, top = .{ .{ .s = s, .n = @intCast(n) }, b.layer };
-        };
+        for (i.scenes, 0..) |sc, s| {
+            var spots: [16]Spot = @splat(.{});
+            var spot: Spot = .{ .at = p };
+            for (sc.boxes, sc.list, 0..) |*b, *node, n| {
+                if (!b.shown or (best != null and b.layer < top)) continue;
+                if (b.frame != spot.frame) spot = i.spotOf(sc, &spots, b.frame, p, now);
+                const area = b.pressArea();
+                const sway = spot.sway;
+                const near = [2]f32{ area.w + 2 * sway, area.h + 2 * sway };
+                const wide: Rect =
+                    .{ .x = area.x - sway, .y = area.y - sway, .w = near[0], .h = near[1] };
+                if (!inside(wide, spot.at)) continue;
+                const passive = sc.handler != null and node.widget == .container and
+                    !node.interactive and node.style.background[3] == 0 and
+                    !node.style.scroll_x and !node.style.scroll_y and !(n == 0 and b.sheet);
+                if (passive) continue;
+                const q = if (sway == 0) spot.at else i.rest(sc, b.frame, p, now);
+                if (!inside(area, q)) continue;
+                const slid = b.frame != types.none and sc.frames[b.frame].scroll;
+                const kept = if (slid)
+                    inside(b.local, q) and i.framed(sc, b.frame, p, now)
+                else
+                    inside(b.clip, q);
+                if (kept) best, top = .{ .{ .s = s, .n = @intCast(n) }, b.layer };
+            }
+        }
         return best;
     }
 
@@ -477,6 +546,7 @@ pub const Interact = struct {
             out.input = input;
         }
         if (ev == .press) i.waiting = out.pending;
+        if (out.changed) i.hold_ns = 0;
         const opens = ev == .press and (node.widget == .choice or node.widget == .menu);
         const quiet = !out.handled and !out.changed and !out.pending;
         if (sc.handler != null and !opens and quiet) return;
@@ -709,6 +779,32 @@ test "a point over a sliding list is tested at the place where the row is drawn"
     try std.testing.expectEqual(@as(u32, 0), i.hit(.{ 50, 10 }).?.n);
 }
 
+test "a point is tested at the place where a hover lift draws the tile" {
+    const lift: types.Motion = .{ .hover = .{ .translation = .{ 0, 8 } } };
+    const lifted: types.Style = .{ .motion = &lift };
+    const root = fixtures.node("root", .container, &fixtures.plain);
+    const list = [_]Node{ root, fixtures.node("tile", .{ .button = "" }, &lifted) };
+    var boxes = [_]Box{ fixtures.box(0, 0, 100, 100, 0), fixtures.box(0, 0, 100, 20, 0) };
+    boxes[1].frame = 0;
+    const frames = [_]layout.Frame{.{ .tag = 9, .parent = types.none, .node = 1, .motion = true }};
+    var l: layout.Layout = .{ .gpa = std.testing.allocator, .texts = undefined };
+    defer {
+        l.forget(1);
+        l.scenes.deinit(l.gpa);
+    }
+    try l.scenes.put(l.gpa, 1, .{});
+    try l.scenes.getPtr(1).?.moves.put(l.gpa, hash(0, "tile"), .{
+        .ready = true,
+        .hovered = true,
+        .hover = .{ .at = 1e14, .to = 1, .active = true },
+    });
+    const scenes = [_]Scene{.{ .id = 1, .list = &list, .boxes = &boxes, .frames = &frames }};
+    const i = fixtures.interact(std.testing.allocator, .{ .layout = &l, .scenes = &scenes });
+    try std.testing.expectEqual(@as(u32, 1), i.hit(.{ 50, 25 }).?.n);
+    try std.testing.expectEqual(@as(u32, 0), i.hit(.{ 50, 4 }).?.n);
+    try std.testing.expectEqual(@as(u32, 0), i.hit(.{ 50, 60 }).?.n);
+}
+
 test "a point over a list that slid back on the GPU hits the row drawn there" {
     const frame: types.Style = .{ .width = 100, .height = 100, .scroll_y = true };
     const row: types.Style = .{ .width = 100, .height = 20, .background = .{ 0, 0, 0, 1 } };
@@ -797,6 +893,24 @@ test "a press inside a clipped row of a list that slid on the GPU hits the contr
     try std.testing.expectEqual(@as(u32, 4), i.hit(.{ 15, 30 }).?.n);
     try std.testing.expectEqual(@as(u32, 3), i.hit(.{ 60, 30 }).?.n);
     try std.testing.expectEqual(@as(u32, 6), i.hit(.{ 15, 70 }).?.n);
+}
+
+test "a tip over kept pages is painted alone, then the pages get their paint" {
+    const list = [_]Node{fixtures.button("go")};
+    const tip = [_]Node{fixtures.node("tooltip", .container, &fixtures.plain)};
+    const boxes = [_]Box{fixtures.box(0, 0, 10, 10, 0)};
+    const scenes = [_]Scene{
+        .{ .id = 1, .list = &list, .boxes = &boxes },
+        .{ .id = 2, .list = &tip, .boxes = &boxes },
+    };
+    var i = fixtures.interact(std.testing.allocator, .{});
+    for ([_]usize{ 1, 2, 1, 0, 2 }, [_]bool{ false, true, false, false, false }) |count, alone| {
+        i.setScenes(scenes[0..count]);
+        try std.testing.expectEqual(alone, i.turn == .tip);
+    }
+    i.turn = .owed;
+    i.setScenes(&scenes);
+    try std.testing.expect(i.turn == .whole);
 }
 
 test "a covered list asks one more frame when its rows move and sends its top row at rest" {

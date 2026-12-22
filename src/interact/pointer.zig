@@ -754,7 +754,9 @@ pub fn motion(i: *Interact, arena: Allocator, p: window.Pointer) void {
 
 pub fn scroll(i: *Interact, s: window.Scroll) bool {
     const p = [2]f32{ s.x, s.y };
-    const h = i.hit(p) orelse return false;
+    const held = if (i.wheel) |w| std.meta.eql(w.at, p) else false;
+    if (!held) i.wheel = .{ .at = p, .on = i.hit(p) };
+    const h = i.wheel.?.on orelse return false;
     var delta = [2]f32{ s.dx, s.dy };
     var lines = s.lines;
     if (s.modifiers.shift and delta[0] == 0) delta, lines = .{ .{ s.dy, 0 }, .{ s.lines[1], 0 } };

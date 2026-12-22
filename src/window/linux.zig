@@ -6,6 +6,7 @@ const c = @import("wayland");
 const Registry = ?*c.struct_wl_registry;
 const Interface = [*c]const c.struct_wl_interface;
 const Name = [*:0]const u8;
+const units = @import("../units.zig");
 const w = @import("window.zig");
 const appearance_mod = @import("appearance.zig");
 const keyboard = @import("keyboard.zig");
@@ -48,6 +49,14 @@ const Axis = struct {
     has_wide: [2]bool = .{ false, false },
     source: u32 = 99,
     pending: bool = false,
+};
+
+const Commit = struct {
+    feedback: ?*c.struct_wp_presentation_feedback = null,
+    callback: ?*c.struct_wl_callback = null,
+    input_ns: u64 = 0,
+    sent_ns: u64 = 0,
+    done_ns: u64 = 0,
 };
 
 pub const Window = struct {
@@ -131,6 +140,11 @@ pub const Window = struct {
     clip: clipboard.State = .{},
     ime: input_method.State = .{},
     popup: panel.State = .{},
+    trace: bool = false,
+    presentation: ?*c.struct_wp_presentation = null,
+    input_ns: u64 = 0,
+    commits: [4]Commit = @splat(.{}),
+    commit_at: usize = 0,
 
     pub fn open(
         gpa: std.mem.Allocator,
@@ -157,6 +171,7 @@ pub const Window = struct {
             .min_height = options.min_height,
             .windowed_width = options.width,
             .windowed_height = options.height,
+            .trace = options.trace,
         };
         errdefer win.close();
         win.app_id = try gpa.dupe(u8, options.app_id);
@@ -215,6 +230,8 @@ pub const Window = struct {
         if (win.toplevel) |t| c.xdg_toplevel_destroy(t);
         if (win.xdg_surface) |x| c.xdg_surface_destroy(x);
         if (win.frame_callback) |f| c.wl_callback_destroy(f);
+        for (win.commits) |at| if (at.feedback) |f| c.wp_presentation_feedback_destroy(f);
+        if (win.presentation) |p| c.wp_presentation_destroy(p);
         if (win.wl_surface) |s| c.wl_surface_destroy(s);
         _ = c.wl_display_flush(win.display);
         c.wl_display_disconnect(win.display);
@@ -285,6 +302,12 @@ pub const Window = struct {
     }
 
     pub fn presented(win: *Window, committed: bool) void {
+        if (committed and win.presentation != null) {
+            const at = &win.commits[win.commit_at];
+            at.sent_ns = units.clock(.MONOTONIC);
+            at.input_ns = win.input_ns;
+            win.commit_at = (win.commit_at + 1) % win.commits.len;
+        }
         if (win.frame_pending) {
             win.frame_pending = false;
             if (!committed) {
@@ -305,7 +328,18 @@ pub const Window = struct {
             _ = c.wl_callback_add_listener(win.frame_callback, &frame_listener, win);
             win.frame_pending = true;
         };
+        if (win.presentation != null and win.wl_surface != null) win.follow();
         win.emit(.{ .frame = win.events.now() });
+    }
+
+    fn follow(win: *Window) void {
+        const at = &win.commits[win.commit_at];
+        if (at.feedback == null or at.sent_ns != 0) {
+            if (at.feedback) |f| c.wp_presentation_feedback_destroy(f);
+            at.* = .{ .feedback = c.wp_presentation_feedback(win.presentation, win.wl_surface) };
+            _ = c.wp_presentation_feedback_add_listener(at.feedback, &feedback_listener, win);
+        }
+        at.callback = if (win.frame_pending) win.frame_callback else null;
     }
 
     pub fn blurBehind(win: *Window, on: bool) bool {
@@ -632,6 +666,8 @@ fn global(win: *Window, registry: Registry, id: u32, iface: Name, version: u32) 
         win.seat_version = @min(version, 8);
         bind(&win.seat, registry, id, &c.wl_seat_interface, win.seat_version);
         _ = c.wl_seat_add_listener(win.seat, &seat_listener, win);
+    } else if (win.trace and equal(n, "wp_presentation")) {
+        bind(&win.presentation, registry, id, &c.wp_presentation_interface, 1);
     } else if (equal(n, "wl_data_device_manager")) {
         bind(&win.clip.manager, registry, id, &c.wl_data_device_manager_interface, 1);
     } else if (equal(n, "zwp_text_input_manager_v3")) {
@@ -731,6 +767,10 @@ const fractional_listener = listener(
 fn frameDone(data: ?*anyopaque, callback: ?*c.struct_wl_callback, _: u32) callconv(.c) void {
     const win = self(data);
     c.wl_callback_destroy(callback);
+    if (win.presentation != null) for (&win.commits) |*at| {
+        const own = at.done_ns == 0 and same(at.callback, callback);
+        if (own) at.done_ns = units.clock(.MONOTONIC);
+    };
     win.frame_callback = null;
     win.draw_now = false;
     win.mapped = true;
@@ -742,6 +782,43 @@ fn frameDone(data: ?*anyopaque, callback: ?*c.struct_wl_callback, _: u32) callco
 }
 
 const frame_listener = listener(c.struct_wl_callback_listener, .{ .done = &frameDone });
+
+const Feedback = ?*c.struct_wp_presentation_feedback;
+
+fn commitShown(
+    data: ?*anyopaque,
+    feedback: Feedback,
+    sec_hi: u32,
+    sec_lo: u32,
+    nsec: u32,
+    _: u32,
+    _: u32,
+    _: u32,
+    flags: u32,
+) callconv(.c) void {
+    const sec = (@as(u64, sec_hi) << 32) | sec_lo;
+    writeShown(self(data), feedback, .{ sec * std.time.ns_per_s + nsec, flags });
+}
+
+fn commitDropped(data: ?*anyopaque, feedback: Feedback) callconv(.c) void {
+    writeShown(self(data), feedback, @splat(0));
+}
+
+fn writeShown(win: *Window, feedback: Feedback, shown: [2]u64) void {
+    for (&win.commits) |*at| if (at.feedback == feedback) {
+        if (at.sent_ns != 0) std.debug.print("shown\tinput_ns={d}\tcommit_ns={d}\tcb_ns={d}" ++
+            "\tat_ns={d}\tflags={d}\n", .{
+            at.input_ns, at.sent_ns, at.done_ns, shown[0], shown[1],
+        });
+        at.* = .{};
+    };
+    c.wp_presentation_feedback_destroy(feedback);
+}
+
+const feedback_listener = listener(
+    c.struct_wp_presentation_feedback_listener,
+    .{ .presented = &commitShown, .discarded = &commitDropped },
+);
 
 fn surfaceEnter(data: ?*anyopaque, _: ?*anyopaque, output: ?*anyopaque) callconv(.c) void {
     const win = self(data);

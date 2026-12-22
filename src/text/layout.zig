@@ -18,6 +18,7 @@ const Allocator = std.mem.Allocator;
 const Style = text.Style;
 const Rect = text.Rect;
 const Held = std.HashMapUnmanaged(u64, *Layout, units.Hashed, 80);
+const kept_turns = 4;
 
 pub const Text = struct {
     gpa: Allocator,
@@ -31,6 +32,7 @@ pub const Text = struct {
     turn: u16 = 1,
     shaped: u16 = 0,
     ahead: bool = false,
+    revision: u32 = 0,
     pub const shaped_most = 96;
 
     pub fn open(gpa: Allocator, painter: *paint.Painter) text.Error!*Text {
@@ -60,6 +62,7 @@ pub const Text = struct {
     }
 
     fn clear(t: *Text) void {
+        t.revision +%= 1;
         for ([_]*Held{ &t.layouts, &t.shapes }) |map| {
             var it = map.valueIterator();
             while (it.next()) |l| l.*.destroy(t.gpa);
@@ -95,10 +98,11 @@ pub const Text = struct {
         for (t.atlas.pages.items) |*page| page.used = false;
         t.atlas.torn = false;
         if (t.layouts.count() <= most) return;
+        const age: u16 = if (most == 0) 0 else kept_turns;
         for ([_]*Held{ &t.layouts, &t.shapes }) |map| {
             const before = map.count();
             var it = map.iterator();
-            while (it.next()) |entry| if (entry.value_ptr.*.seen != t.turn) {
+            while (it.next()) |entry| if (t.turn -% entry.value_ptr.*.seen > age) {
                 entry.value_ptr.*.destroy(t.gpa);
                 map.removeByPtr(entry.key_ptr);
             };
@@ -108,6 +112,7 @@ pub const Text = struct {
 
     pub fn trim(t: *Text, hidden: bool) void {
         const loaded = t.fonts.makeWanted();
+        t.revision +%= @intFromBool(loaded);
         for ([_]*Held{ &t.layouts, &t.shapes }) |map| {
             var held = map.valueIterator();
             while (held.next()) |l| {
@@ -160,10 +165,30 @@ pub const Text = struct {
         return hash(base, style.language);
     }
 
+    fn looseKey(base: u64) u64 {
+        return (base ^ @as(u32, @bitCast(std.math.inf(f32)))) *% 0x9E3779B97F4A7C15;
+    }
+
+    pub fn touch(t: *Text, base: u64) void {
+        const held = t.layouts.get(looseKey(base)) orelse return;
+        held.seen = t.turn;
+        if (held.source) |s| s.seen = t.turn;
+    }
+
     fn layout(t: *Text, bytes: []const u8, limit: f32, block: f32, style: *const Style) ?*Layout {
+        return t.laid(styleKey(bytes, style), bytes, limit, block, style);
+    }
+
+    fn laid(
+        t: *Text,
+        base: u64,
+        bytes: []const u8,
+        limit: f32,
+        block: f32,
+        style: *const Style,
+    ) ?*Layout {
         if (!(style.size > 0)) return null;
-        const base = styleKey(bytes, style);
-        const loose = (base ^ @as(u32, @bitCast(std.math.inf(f32)))) *% 0x9E3779B97F4A7C15;
+        const loose = looseKey(base);
         const start = style.alignment == .start;
         const flat = style.writing_mode == .horizontal;
         const near = if (start or !style.wrap) t.layouts.get(loose) else null;
@@ -190,9 +215,9 @@ pub const Text = struct {
         _ = t.scratch.reset(.retain_capacity);
         const arena = t.scratch.allocator();
         const source = t.shapes.get(base) orelse fresh: {
-            units.note("shapes");
             t.shaped +|= @intFromBool(t.ahead or t.shaped < shaped_most);
             if (t.ahead and t.shaped > shaped_most) return null;
+            units.note("shapes");
             if (!std.unicode.utf8ValidateSlice(bytes)) return null;
             const shaped = shape.shape(&t.fonts, t.buffer, arena, bytes, style) catch return null;
             const paragraph = shaped orelse return null;
@@ -240,15 +265,22 @@ pub const Text = struct {
     }
 
     pub fn draw(t: *Text, bytes: []const u8, rect: Rect, style: *const Style) void {
+        t.drawAs(0, bytes, rect, style);
+    }
+
+    pub fn drawAs(t: *Text, key: u64, bytes: []const u8, rect: Rect, style: *const Style) void {
         const alpha = style.color[3] * style.alpha;
         if (bytes.len == 0 or !(rect.w > 0) or !(rect.h > 0) or !(alpha > 0)) return;
+        const base = if (key != 0) key else styleKey(bytes, style);
         const direct = style.alignment == .start and !style.wrap;
-        const free = if (!direct and style.writing_mode == .horizontal)
-            t.layout(bytes, std.math.inf(f32), 0, style)
+        const flat = style.writing_mode == .horizontal;
+        const free = if (!direct and flat)
+            t.laid(base, bytes, std.math.inf(f32), 0, style)
         else
             null;
         const fits = if (free) |f| f.width <= rect.w + 0.0625 and f.height <= rect.h else false;
-        const l = if (fits) free.? else t.area(bytes, rect.w, rect.h, style) orelse return;
+        const box: [2]f32 = if (flat) .{ rect.w, rect.h } else .{ rect.h, rect.w };
+        const l = if (fits) free.? else t.laid(base, bytes, box[0], box[1], style) orelse return;
         const shift: f32 = if (fits) (rect.w - l.width) * @as(f32, switch (style.alignment) {
             .start => 0,
             .center => 0.5,
@@ -326,6 +358,20 @@ test "a rest trim keeps the layouts of the last frame at each rest and drops the
     try std.testing.expectEqual(@as(u32, 1), t.layouts.count());
     t.trim(false);
     try std.testing.expectEqual(@as(u32, 0), t.layouts.count());
+}
+
+test "a trim over the cap keeps the layouts of the last turns" {
+    const gpa = std.testing.allocator;
+    const t = try Text.open(gpa, undefined);
+    defer t.close();
+    for ([_]u16{ 0, kept_turns, kept_turns + 1 }, 0..) |age, key| {
+        const held = try gpa.create(Layout);
+        held.* = .{ .seen = t.turn -% age };
+        try t.layouts.put(gpa, key, held);
+    }
+    t.trimLayouts(1);
+    try std.testing.expectEqual(@as(u32, 2), t.layouts.count());
+    try std.testing.expect(t.layouts.get(2) == null);
 }
 
 test "a hidden rest trim keeps the layouts of the last frame without their atlas slots" {
