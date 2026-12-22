@@ -151,6 +151,7 @@ pub const Window = struct {
     input_ns: u64 = 0,
     commits: [4]Commit = @splat(.{}),
     commit_at: usize = 0,
+    first_ns: u64 = 0,
 
     pub fn open(
         gpa: std.mem.Allocator,
@@ -266,6 +267,7 @@ pub const Window = struct {
         win.hidden = true;
         win.configured = false;
         win.mapped = false;
+        win.first_ns = 0;
         win.sent_valid = false;
         win.frame_wanted = false;
         win.draw_now = false;
@@ -345,6 +347,8 @@ pub const Window = struct {
         }
         if (win.wl_surface == null) return;
         if (committed) {
+            const first = !win.hidden and !win.mapped and win.first_ns == 0;
+            if (first) win.first_ns = units.clock(.MONOTONIC);
             if (win.hidden) {
                 c.wl_surface_attach(win.wl_surface, null, 0, 0);
                 c.wl_surface_commit(win.wl_surface);
@@ -830,6 +834,11 @@ fn frameDone(data: ?*anyopaque, callback: ?*c.struct_wl_callback, _: u32) callco
     win.draw_now = false;
     win.frames.vsync_ns = win.events.now();
     win.frames.timed = false;
+    if (win.first_ns != 0) std.log.scoped(.window).info(
+        "first commit at {d} ns, frame callback {d} us later",
+        .{ win.first_ns, (units.clock(.MONOTONIC) -| win.first_ns) / std.time.ns_per_us },
+    );
+    win.first_ns = 0;
     win.mapped = true;
     if (win.focused) win.focus_settled = true;
     if (win.frame_wanted) {
