@@ -31,6 +31,8 @@ pub const Edit = struct {
     local: bool = false,
     echo: [16]u8 = undefined,
     echo_len: u8 = 0,
+    sent: [8]u64 = undefined,
+    sent_len: u8 = 0,
     ctl: controls.Edit = undefined,
 
     pub fn deinit(e: *Edit, gpa: Allocator) void {
@@ -100,6 +102,7 @@ fn load(i: *Interact, n: *const Node) void {
     i.ed.anchor = i.ed.caret;
     i.ed.scroll_y = 0;
     i.ed.local = false;
+    i.ed.sent_len = 0;
     i.ed.selecting = false;
     i.ed.history.clear(i.gpa);
     i.ed.history.push(i.gpa, i.ed.buf.items, i.ed.caret, i.ed.anchor, nowNs(&i.ed)) catch {};
@@ -155,6 +158,9 @@ fn flush(i: *Interact, h: Hit) void {
     defer arena.deinit();
     const text = arena.allocator().dupe(u8, i.ed.buf.items) catch return;
     i.ed.local = false;
+    const at: u8 = @min(i.ed.sent_len, i.ed.sent.len - 1);
+    i.ed.sent[at] = std.hash.Wyhash.hash(0, text);
+    i.ed.sent_len = at + 1;
     i.send(arena.allocator(), h.s, h.n, .edit, .{ .text = text });
 }
 
@@ -168,10 +174,18 @@ pub fn leave(i: *Interact) void {
 pub fn refresh(i: *Interact) void {
     const h = current(i) orelse return;
     const v = value(&i.scenes[h.s].list[h.n]);
-    if (!std.mem.eql(u8, v, i.ed.seen.items)) {
+    const fresh = !std.mem.eql(u8, v, i.ed.seen.items);
+    const sent = i.ed.sent[0..i.ed.sent_len];
+    const at = std.mem.lastIndexOfScalar(u64, sent, std.hash.Wyhash.hash(0, v));
+    const newer: []const u64 = if (at) |n| sent[n + 1 ..] else &.{};
+    if (fresh or (at != null and !i.waiting)) {
+        std.mem.copyForwards(u64, sent[0..newer.len], newer);
+        i.ed.sent_len = @intCast(newer.len);
+    }
+    if (fresh) {
         i.ed.seen.clearRetainingCapacity();
         i.ed.seen.appendSlice(i.gpa, v) catch {};
-        if (!i.ed.local and !std.mem.eql(u8, v, i.ed.buf.items)) {
+        if (newer.len == 0 and !i.ed.local and !std.mem.eql(u8, v, i.ed.buf.items)) {
             i.ed.buf.clearRetainingCapacity();
             i.ed.buf.appendSlice(i.gpa, v) catch {};
             const len: u32 = @intCast(i.ed.buf.items.len);
@@ -678,6 +692,72 @@ test "edit integrates coalescing undo/redo and resets history on focus switch" {
     i.focus(1, "b");
     try std.testing.expect(!i.ed.history.canUndo());
     try std.testing.expectEqualStrings("seed", i.ed.buf.items);
+}
+
+test "an older answer keeps the newer letters and a text of the host wins" {
+    if (!@hasField(window.Window, "ime")) return error.SkipZigTest;
+    const gpa = std.testing.allocator;
+    var events: @import("loop").Loop = try .init(gpa, .{});
+    defer events.deinit();
+    var win = try fixtures.idleWindow(&events);
+    win.gpa = gpa;
+    defer win.ime.text.deinit(gpa);
+    var painter: @import("../paint/paint.zig").Painter = .{
+        .gpa = gpa,
+        .canvas = undefined,
+        .scene = undefined,
+        .arena = .init(gpa),
+        .scale = 1,
+        .zoom = 1,
+        .trace = false,
+    };
+    const unsized: types.Style = .{ .font_size = 0 };
+    var list = [_]Node{fixtures.node("q", fixtures.input(""), &unsized)};
+    const query = &list[0].widget.text_input;
+    query.edit_on_change = true;
+    const boxes = [_]root.Box{fixtures.box(0, 0, 100, 30, 0)};
+    const scenes = [_]root.Scene{.{ .id = 1, .handler = null, .list = &list, .boxes = &boxes }};
+    var sink_state: TestSink = .{};
+    var i = fixtures.interact(gpa, .{
+        .win = &win,
+        .painter = &painter,
+        .sink = .{
+            .context = &sink_state,
+            .outcome = TestSink.outcome,
+            .key = TestSink.keyFn,
+            .picture = TestSink.picture,
+        },
+        .scenes = &scenes,
+    });
+    defer {
+        i.assign(&i.focus_ref, 0, null);
+        i.ed.deinit(gpa);
+    }
+    i.focus(1, "q");
+    const steps = [_]struct { typed: []const u8 = "", host: []const u8, shown: []const u8 }{
+        .{ .typed = "ab", .host = "a", .shown = "ab" },
+        .{ .typed = "c", .host = "ab", .shown = "abc" },
+        .{ .host = "abc", .shown = "abc" },
+        .{ .host = "ab", .shown = "ab" },
+        .{ .typed = "x", .host = "", .shown = "" },
+    };
+    for (steps) |now| {
+        for (now.typed) |letter| typed(&i, &.{letter});
+        query.value = now.host;
+        i.setScenes(&scenes);
+        try std.testing.expectEqualStrings(now.shown, i.ed.buf.items);
+    }
+    for ([_]bool{ true, false }, [_][]const u8{ "", "d" }) |waiting, shown| {
+        query.value = "";
+        i.setScenes(&scenes);
+        typed(&i, "d");
+        deleteAround(&i, .{ 1, 0 });
+        i.waiting = waiting;
+        i.setScenes(&scenes);
+        query.value = "d";
+        i.setScenes(&scenes);
+        try std.testing.expectEqualStrings(shown, i.ed.buf.items);
+    }
 }
 
 test "edit supports macOS Cmd and Option bindings while Linux uses Ctrl and ignores Super" {

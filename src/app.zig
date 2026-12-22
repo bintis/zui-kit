@@ -473,7 +473,8 @@ pub const Driver = struct {
             },
             2 => {
                 d.warmGlass();
-                d.painter.fitScene() catch |err| {
+                const quiet = units.clock(.MONOTONIC) -| d.interact.input_ns >= quiet_ns;
+                d.painter.fitScene(quiet) catch |err| {
                     log.warn("the scene lists keep their size: {s}", .{@errorName(err)});
                 };
             },
