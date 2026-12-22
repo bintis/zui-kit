@@ -27,7 +27,7 @@ const kappa = 0.5522847498;
 const depth_limit = 64;
 const layer_limit = 8;
 const icon_ops = 256;
-const keep_bytes = 192 << 10;
+const keep_bytes = 64 << 10;
 
 const Push = struct { tag: zui.Tag = 0, group: zui.Group };
 const Op = union(enum) { item: struct { tag: zui.Tag, value: zui.Item }, push: Push, pop };
@@ -825,10 +825,13 @@ pub const Painter = struct {
     pub fn fitScene(p: *Painter) Allocator.Error!void {
         const s = p.scene;
         inline for (@typeInfo(@TypeOf(s.now)).@"struct".field_names) |name| {
-            if (comptime std.mem.eql(u8, name, "gradients")) continue;
             const now = &@field(s.now, name);
             const before = &@field(s.before, name);
-            const room = @max(2 * now.items.len, keep_bytes / @sizeOf(@TypeOf(now.items[0])));
+            var used = now.items.len;
+            if (comptime std.mem.eql(u8, name, "gradients")) {
+                for (s.now.instances.items) |one| used += one.flags & 1;
+            }
+            const room = @max(2 * used, keep_bytes / @sizeOf(@TypeOf(now.items[0])));
             try fitList(s.gpa, before, room, false);
             try fitList(s.gpa, now, room, true);
         }
@@ -1037,7 +1040,7 @@ test "a rest after one build of a small page frees the blocks of a larger page" 
     };
     const pages = [_]u32{ 6000, 6000, 100, 100, 6000, 100, 100, 3000, 1500, 3000, 1500, 3000 };
     const builds = [_]u32{ 2, 2, 1, 1000, 1, 1, 2, 2, 1, 1, 3, 3 };
-    const calls = [_]?usize{ null, 0, 4, 0, null, 2, 0, null, 0, 0, 0, 0 };
+    const calls = [_]?usize{ null, 0, 6, 0, null, 3, 0, null, 0, 0, 0, 0 };
     for (0..24) |step| {
         const at = if (step < 8) step else 8 + step % 4;
         const before = counted.allocations + counted.resize_index;
