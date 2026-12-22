@@ -80,6 +80,7 @@ pub const Painter = struct {
     covers: ?struct { *paint.decoder.Queue, loop.WakerRef } = null,
     held: zui.Memory = .{},
     parked: u64 = 0,
+    adopted: usize = 0,
     stage: Stage = .{},
 
     pub fn open(gpa: Allocator, trace: bool, win: *window.Window) paint.Error!*Painter {
@@ -168,11 +169,17 @@ pub const Painter = struct {
         const t = c.target;
         if (p.shown.more or p.shown.step_ns != std.math.maxInt(u64)) return false;
         if (t.recording or t.changed() or t.unread > 0) return false;
-        if (c.atlas.textures.uploads.items.len > 0) return false;
+        const x = &c.atlas.textures;
+        if (x.running or x.uploads.items.len > 0) return false;
         for (&c.scenes) |*s| {
             if (s.moved or s.fresh or s.whole or s.damage.items.len > 0) return false;
         }
         return std.meta.eql(p.cleared, p.ground());
+    }
+
+    pub fn spent(p: *const Painter) bool {
+        const x = &p.canvas.atlas.textures;
+        return x.running and x.uploaded + p.adopted > paint.decoder.ready_bytes;
     }
 
     fn ground(p: *const Painter) zui.Color {
@@ -704,6 +711,7 @@ pub const Painter = struct {
     pub fn pictureAdopt(p: *Painter, key: []const u8, image: pictures.Image) Allocator.Error!void {
         const was = units.meter.enter(.picture);
         defer _ = units.meter.enter(was);
+        p.adopted = image.data.len;
         try p.canvas.atlas.picture(key, .{
             .format = .rgba8,
             .width = image.width,
@@ -1066,7 +1074,16 @@ test "a frame with no change does not reach the canvas" {
     painter.cleared = painter.ground();
     painter.show();
     try std.testing.expect(painter.drawn() and !painter.shown.drawn);
-    try std.testing.expectEqual(0, canvas.atlas.textures.frame);
+    const x = &canvas.atlas.textures;
+    try std.testing.expectEqual(0, x.frame);
+    x.running = true;
+    x.uploaded = 1 << 20;
+    painter.adopted = 1 << 20;
+    try std.testing.expect(!painter.spent() and !painter.unchanged());
+    painter.adopted += 1;
+    try std.testing.expect(painter.spent());
+    x.running = false;
+    try std.testing.expect(!painter.spent() and painter.unchanged());
     canvas.damage(.{ .w = 4, .h = 4 });
     try std.testing.expect(!painter.unchanged());
 }

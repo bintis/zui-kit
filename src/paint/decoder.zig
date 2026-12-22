@@ -32,7 +32,7 @@ pub fn hashOf(url: []const u8) u64 {
 
 const near = 4;
 const wait_ns = 250 * std.time.ns_per_ms;
-const ready_bytes = 2 << 20;
+pub const ready_bytes = 2 << 20;
 const picture_bytes = pictures.edge * pictures.edge * 4;
 
 pub const Queue = struct {
