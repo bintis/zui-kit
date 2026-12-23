@@ -94,7 +94,33 @@ pub const Queue = struct {
         unreachable;
     }
 
+    fn tellAbsent(q: *Queue, to: loop.WakerRef, now: []const u64) void {
+        const now_ns = units.clock(.MONOTONIC);
+        var longest_ns: u64 = 0;
+        var counts: [3]usize = @splat(0);
+        {
+            while (!q.lock.tryLock()) std.atomic.spinLoopHint();
+            defer q.lock.unlock();
+            for (now) |hash| {
+                const at = q.indexOf(to, hash);
+                const pushed_ns = if (at) |index| q.items.items[index].pushed_ns else now_ns;
+                longest_ns = @max(longest_ns, now_ns -| pushed_ns);
+                const read = for (q.done.items) |ask| {
+                    if (ask.hash == hash and ask.to.same(to)) break true;
+                } else false;
+                const queued = at != null or q.turning[0] == hash;
+                counts[if (read) 1 else if (queued) 0 else 2] += 1;
+            }
+        }
+        const line = "paint at {d} ns with {d} covers not drawn: {d} wait for the read, longest " ++
+            "{d} us, {d} read, {d} without a request";
+        const us = std.time.ns_per_us;
+        const values = .{ now_ns, now.len, counts[0], longest_ns / us, counts[1], counts[2] };
+        std.log.scoped(.app).info(line, values);
+    }
+
     pub fn follow(q: *Queue, to: loop.WakerRef, was: []const u64, now: []const u64) void {
+        if (was.len == 0 and now.len != 0) q.tellAbsent(to, now);
         while (!q.lock.tryLock()) std.atomic.spinLoopHint();
         defer q.lock.unlock();
         var back = false;
