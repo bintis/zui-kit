@@ -125,6 +125,7 @@ pub const Queue = struct {
     pub fn tell(q: *Queue, held: *usize, bytes: usize) void {
         const was = held.*;
         held.* = bytes;
+        pictures.drawn_ns.store(units.clock(.MONOTONIC), .monotonic);
         _ = q.uploading.fetchAdd(bytes -% was, .monotonic);
         if (bytes < was) if (q.data) |waker| waker.wake();
     }

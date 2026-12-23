@@ -37,24 +37,43 @@ pub const Shape = struct {
     }
 };
 
-pub fn encode(out: []u8, shape: Shape, pixels: []u8) void {
-    @memset(out, 0);
-    out[0..4].* = mark.*;
-    std.mem.writeInt(u32, out[4..8], shape.width, .little);
-    std.mem.writeInt(u32, out[8..12], shape.height, .little);
-    var size = [2]u32{ shape.width, shape.height };
-    var to: usize = head_bytes;
-    for (0..shape.levels) |level| {
-        if (level > 0) halve(pixels, &size);
-        const across = (shape.side >> @intCast(level)) / 4;
-        for (0..across) |row| for (0..across) |column| {
-            if (4 * column < size[0] and 4 * row < size[1]) {
-                out[to..][0..16].* = coded(texelsAt(pixels, size, column, row));
-            }
-            to += 16;
-        };
+pub const Coder = struct {
+    out: []u8,
+    pixels: []u8,
+    shape: Shape,
+    size: [2]u32,
+    level: u8 = 0,
+    row: u32 = 0,
+    to: usize = head_bytes,
+
+    pub fn init(out: []u8, shape: Shape, pixels: []u8) Coder {
+        @memset(out, 0);
+        out[0..4].* = mark.*;
+        std.mem.writeInt(u32, out[4..8], shape.width, .little);
+        std.mem.writeInt(u32, out[8..12], shape.height, .little);
+        const size = [2]u32{ shape.width, shape.height };
+        return .{ .out = out, .pixels = pixels, .shape = shape, .size = size };
     }
-}
+
+    pub fn next(c: *Coder) bool {
+        if (c.level == c.shape.levels) return false;
+        const across = (c.shape.side >> @intCast(c.level)) / 4;
+        if (c.row == across) {
+            c.level += 1;
+            c.row = 0;
+            if (c.level < c.shape.levels) halve(c.pixels, &c.size);
+            return true;
+        }
+        for (0..across) |column| {
+            if (4 * column < c.size[0] and 4 * c.row < c.size[1]) {
+                c.out[c.to..][0..16].* = coded(texelsAt(c.pixels, c.size, column, c.row));
+            }
+            c.to += 16;
+        }
+        c.row += 1;
+        return true;
+    }
+};
 
 fn halve(pixels: []u8, size: *[2]u32) void {
     const wide = (size[0] + 1) / 2;
@@ -207,7 +226,8 @@ test "a gradient, a solid colour, an alpha edge and noise stay near their source
         }
         var pixels = source;
         var out: [head_bytes + 21_840]u8 = undefined;
-        encode(&out, shape, &pixels);
+        var coder: Coder = .init(&out, shape, &pixels);
+        while (coder.next()) {}
         var sum: f64 = 0;
         for (source, 0..) |wanted, at| {
             const x, const y = .{ (at / 4) % small, at / 4 / small };
@@ -224,7 +244,8 @@ test "a picture that is not square leaves no colour beside it, and a damaged hea
     const shape = Shape.of(100, 60) orelse return error.TestUnexpectedResult;
     var pixels: [100 * 60 * 4]u8 = @splat(255);
     var out: [head_bytes + 21_840]u8 = undefined;
-    encode(&out, shape, &pixels);
+    var coder: Coder = .init(&out, shape, &pixels);
+    while (coder.next()) {}
     const none: [16]u8 = @splat(0);
     const white: [4]u8 = @splat(255);
     for ([_]usize{ 24, 14 * 32 }, [_]usize{ 25, 15 * 32 }) |shown, beside| {

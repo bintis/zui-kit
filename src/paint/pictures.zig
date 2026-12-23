@@ -4,6 +4,7 @@ const std = @import("std");
 const kit_options = @import("kit_options");
 const windows = @import("builtin").os.tag == .windows;
 const phone = @import("builtin").abi.isAndroid() or @import("builtin").os.tag == .ios;
+const direct = @import("builtin").os.tag == .linux and !phone;
 const map_flags: c_int = if (@import("builtin").os.tag == .linux) 0x8002 else 2;
 
 pub const formats = @import("formats.zig");
@@ -14,6 +15,7 @@ pub const pages = std.heap.page_allocator;
 
 pub const edge = 512;
 pub var compresses: std.atomic.Value(bool) = .init(!phone);
+pub var drawn_ns: std.atomic.Value(u64) = .init(0);
 
 pub const Image = struct {
     width: u32,
@@ -265,12 +267,11 @@ fn extraFormat(bytes: []const u8, limit: u32) ?Image {
     return if (limit > 0) reduce(img, limit) else img;
 }
 
-pub fn compress(image: Image) ?[]u8 {
+pub fn coding(image: Image) ?blocks.Coder {
     if (!compresses.load(.monotonic) or image.borrowed or image.block_levels != 0) return null;
     const shape = blocks.Shape.of(image.width, image.height) orelse return null;
     const out = pages.alloc(u8, blocks.head_bytes + shape.bytes) catch return null;
-    blocks.encode(out, shape, @constCast(image.data));
-    return out;
+    return blocks.Coder.init(out, shape, @constCast(image.data));
 }
 
 pub const BlockFile = struct {
@@ -278,20 +279,18 @@ pub const BlockFile = struct {
     shape: blocks.Shape,
 
     pub fn find(gpa: Allocator, path: []const u8) ?BlockFile {
-        if (comptime @import("builtin").os.tag != .linux or phone) return null;
+        if (comptime !direct) return null;
         const found = opened(gpa, path) orelse return null;
         var head: [blocks.head_bytes]u8 = undefined;
-        const fine = compresses.load(.monotonic) and readAt(found.descriptor, &head, 0);
+        const fine = compresses.load(.monotonic) and readHeld(found.descriptor, &head, 0);
         const shape = if (fine) blocks.Shape.read(&head, found.size) else null;
-        if (shape != null and isCached(found)) {
-            return .{ .descriptor = found.descriptor, .shape = shape.? };
-        }
+        if (shape) |held| return .{ .descriptor = found.descriptor, .shape = held };
         _ = close(found.descriptor);
         return null;
     }
 
     pub fn fill(file: BlockFile, out: []u8) bool {
-        return if (windows) false else readAt(file.descriptor, out, blocks.head_bytes);
+        return if (comptime direct) readHeld(file.descriptor, out, blocks.head_bytes) else false;
     }
 
     pub fn end(file: BlockFile) void {
@@ -412,10 +411,6 @@ pub fn isResident(gpa: Allocator, path: []const u8) bool {
     if (@import("builtin").os.tag != .linux) return true;
     const found = opened(gpa, path) orelse return true;
     defer _ = close(found.descriptor);
-    return isCached(found);
-}
-
-fn isCached(found: Opened) bool {
     const whole = viewOf(found, 2) orelse return true;
     defer unmap(whole);
     if (isHeld(whole)) return true;
@@ -440,6 +435,17 @@ fn readTexture(file: anytype, size: usize) ?Image {
     }
     const levels: u8 = if (coded) |shape| shape.levels else 0;
     return .{ .width = box[0], .height = box[1], .data = data, .block_levels = levels };
+}
+
+fn readHeld(descriptor: c_int, out: []u8, offset: i64) bool {
+    const linux = std.os.linux;
+    const part = [1]linux.iovec{.{ .base = out.ptr, .len = out.len }};
+    const got = linux.preadv2(descriptor, &part, part.len, offset, linux.RWF.NOWAIT);
+    return switch (linux.errno(got)) {
+        .SUCCESS => got == out.len,
+        .OPNOTSUPP => readAt(descriptor, out, @intCast(offset)),
+        else => false,
+    };
 }
 
 fn readAt(file: anytype, out: []u8, offset: usize) bool {
@@ -565,8 +571,10 @@ test "a texture or block file is read into owned pages, a short or damaged one g
     @memset(data, 200);
     const plain: Image = .{ .width = 100, .height = 60, .data = data };
     defer plain.release();
-    const coded = compress(plain) orelse return error.SkipZigTest;
+    var coder = coding(plain) orelse return error.SkipZigTest;
+    const coded = coder.out;
     defer pages.free(coded);
+    while (coder.next()) {}
     try tmp.dir.writeFile(io, .{ .sub_path = "a.2", .data = coded });
     const read = fromFile(gpa, path) orelse return error.TestUnexpectedResult;
     defer read.release();
