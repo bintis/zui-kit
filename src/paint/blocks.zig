@@ -210,9 +210,9 @@ test "a gradient, a solid colour, an alpha edge and noise stay near their source
         encode(&out, shape, &pixels);
         var sum: f64 = 0;
         for (source, 0..) |wanted, at| {
-            const x, const y = .{ at / 4 % small, at / 4 / small };
-            const code = out[head_bytes + (y / 4 * small / 4 + x / 4) * 16 ..][0..16].*;
-            const off = @as(i32, decoded(code)[y % 4 * 4 + x % 4][at % 4]) - wanted;
+            const x, const y = .{ (at / 4) % small, at / 4 / small };
+            const code = out[head_bytes + ((y / 4) * (small / 4) + x / 4) * 16 ..][0..16].*;
+            const off = @as(i32, decoded(code)[(y % 4) * 4 + x % 4][at % 4]) - wanted;
             try std.testing.expect(@abs(off) <= most);
             sum += @floatFromInt(off * off);
         }
