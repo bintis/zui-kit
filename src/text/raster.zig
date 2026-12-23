@@ -57,7 +57,6 @@ pub const Ring = struct {
     fresh: u32 = 0,
     live: u32 = 0,
     library: c.FT_Library = null,
-    guard: std.atomic.Mutex = .unlocked,
     outline: outlines.Outline = .{},
     faces: [8]Open = @splat(.{}),
     served: std.atomic.Value(u64) = .init(0),
@@ -273,11 +272,15 @@ pub const Ring = struct {
     }
 
     fn make(r: *Ring, gpa: Allocator, job: *Job) bool {
+        if (r.library == null and c.FT_Init_FreeType(&r.library) != 0) {
+            r.library = null;
+            return false;
+        }
         const font = job.font orelse return false;
         var pixels: std.ArrayList(u8) = .empty;
         defer pixels.deinit(gpa);
         const box = (if (job.data.len == 0)
-            r.outline.raster(gpa, r.opened() orelse return false, font, job.id, job.size, &pixels)
+            r.outline.raster(gpa, r.library, font, job.id, job.size, &pixels)
         else
             r.hinted(gpa, job, &pixels)) orelse return false;
         const owned = pixels.toOwnedSlice(gpa) catch |err| {
@@ -287,21 +290,6 @@ pub const Ring = struct {
         job.pixels = owned.ptr;
         job.box = box;
         return true;
-    }
-
-    fn lock(r: *Ring) void {
-        while (!r.guard.tryLock()) std.atomic.spinLoopHint();
-    }
-
-    fn opened(r: *Ring) c.FT_Library {
-        r.lock();
-        defer r.guard.unlock();
-        return r.shared();
-    }
-
-    fn shared(r: *Ring) c.FT_Library {
-        if (r.library == null and c.FT_Init_FreeType(&r.library) != 0) r.library = null;
-        return r.library;
     }
 
     fn faceOf(r: *Ring, job: *const Job) ?*Open {
@@ -314,17 +302,13 @@ pub const Ring = struct {
         if (held.ft != null) _ = c.FT_Done_Face(held.ft);
         held.* = .{};
         const length: c.FT_Long = @intCast(job.data.len);
-        const library = r.shared() orelse return null;
-        const made = c.FT_New_Memory_Face(library, job.data.ptr, length, job.index, &held.ft);
+        const made = c.FT_New_Memory_Face(r.library, job.data.ptr, length, job.index, &held.ft);
         if (made != 0) return null;
         held.font = job.font;
         return held;
     }
 
-    pub fn hinted(r: *Ring, gpa: Allocator, job: *const Job, pixels: *std.ArrayList(u8)) ?Box {
-        r.lock();
-        defer r.guard.unlock();
-        pixels.clearRetainingCapacity();
+    fn hinted(r: *Ring, gpa: Allocator, job: *const Job, pixels: *std.ArrayList(u8)) ?Box {
         const held = r.faceOf(job) orelse return null;
         if (held.size != job.size) _ = c.FT_Set_Char_Size(held.ft, 0, @intCast(job.size), 72, 72);
         held.size = job.size;
@@ -353,9 +337,7 @@ pub const Ring = struct {
         if (!r.spare.load(.seq_cst)) return;
         if (r.bench.cmpxchgStrong(idle, closing, .seq_cst, .seq_cst) != null) return;
         if (r.spare.swap(false, .seq_cst)) {
-            r.lock();
             if (r.faces[0].font == null) r.shut();
-            r.guard.unlock();
             r.outline.deinit(gpa);
         }
         r.bench.store(idle, .seq_cst);
