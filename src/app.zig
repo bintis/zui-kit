@@ -18,6 +18,7 @@ const layout_module = @import("layout/layout.zig");
 const controls = @import("layout/controls.zig");
 const motion = @import("layout/motion.zig");
 const interact_module = @import("interact/interact.zig");
+const pointer = @import("interact/pointer.zig");
 const overlays = @import("overlays.zig");
 
 const Allocator = std.mem.Allocator;
@@ -854,14 +855,17 @@ pub const Driver = struct {
             const slot_ns = if (d.layout.lead_ns > 0) d.layout.lead_ns else look_ns;
             i.hold_ns = i.input_ns +| (@min(slot_ns, look_ns) -| d.cost_ns);
         }
-        if (i.heldUntil()) |held_ns| {
+        const rows_due = if (d.stale) null else pointer.rowsDue(i, ns);
+        if (i.heldUntil() orelse rows_due) |held_ns| {
             d.window.presented(false);
             d.window.draw_now = true;
             d.due_ns = @min(d.due_ns, held_ns);
             return d.events.armAt(d.change_timer, d.due_ns);
         }
         const asked_ns = @max(i.input_ns, i.hover_ns);
-        d.painter.answers = ns -| asked_ns <= @max(d.layout.lead_ns, look_ns);
+        const early_ns = pointer.rows_ns / 4;
+        const most_ns = if (d.layout.stale) early_ns else @max(d.layout.lead_ns, look_ns);
+        d.painter.answers = ns -| asked_ns <= most_ns;
         if (d.foldNs() orelse d.pacer.due(ns, asked_ns)) |wait_ns| {
             d.window.presented(false);
             return d.window.requestFrame(loop.ceilMs(wait_ns));

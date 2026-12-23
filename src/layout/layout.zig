@@ -1808,6 +1808,7 @@ pub const Layout = struct {
         return (l.find(scene, id) orelse return 0).tags[1];
     }
 
+    pub const eyed = list.eyed;
     pub const foresee = list.foresee;
     pub const widen = list.widen;
     pub const prepare = list.prepare;

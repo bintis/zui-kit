@@ -46,6 +46,7 @@ pub const Drag = struct {
     tapped_at: [2]f32 = .{ 0, 0 },
     tapped_ms: u64 = 0,
 };
+pub const rows_ns = 1700 * std.time.ns_per_us;
 const edge_zone = [2]f32{ -1, 8 };
 const move_slop: f32 = 4;
 const widths = [2]f32{ 44, 640 };
@@ -790,6 +791,19 @@ pub fn scrollFrom(i: *Interact, from: Hit, delta: [2]f32, step: ?[2]f32) bool {
         if (node.parent == types.none or node.widget == .popup) return false;
         h.n = node.parent;
     }
+}
+
+pub fn rowsDue(i: *Interact, now_ns: u64) ?u64 {
+    const until_ns = i.input_ns +| rows_ns;
+    if (!i.layout.stale or now_ns >= until_ns) return null;
+    if (i.layout.foresee(now_ns)) i.setScenes(i.scenes);
+    for (i.scenes) |sc| for (sc.list) |*node| if (node.widget == .window_list) {
+        const shown = i.layout.eyed(sc.id, node.id) orelse continue;
+        const have = node.widget.window_list.ranges;
+        const got = if (have.len != 0) have[0] else continue;
+        if (shown[0] < got.start or shown[1] > got.start + got.len) return until_ns;
+    };
+    return null;
 }
 
 pub fn files(i: *Interact, arena: Allocator, paths: []const []const u8) void {

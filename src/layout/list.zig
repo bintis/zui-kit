@@ -245,6 +245,14 @@ pub fn foresee(l: *layout.Layout, now_ns: u64) bool {
     return changed;
 }
 
+pub fn eyed(l: *const layout.Layout, scene: u32, id: []const u8) ?[2]u64 {
+    const sc = l.scenes.getPtr(scene) orelse return null;
+    const e = sc.map.getPtr(layout.hash(0, id)) orelse return null;
+    const by = sc.map.getPtr(e.under) orelse return null;
+    if (e.rows == null or by.glide[1].active) return null;
+    return visible(e.geo, by.scroll[1] + e.spans[0], by.scroll[1] + e.spans[1]);
+}
+
 pub fn widen(l: *layout.Layout, again: bool) bool {
     var short = false;
     var scenes = l.scenes.valueIterator();
@@ -252,7 +260,8 @@ pub fn widen(l: *layout.Layout, again: bool) bool {
         if (sc.wide == sc.tick) continue;
         var entries = sc.map.valueIterator();
         while (entries.next()) |e| {
-            const fixed = e.seen != sc.tick or e.pinned or e.target != null;
+            const led = e.target != null and !e.paused;
+            const fixed = e.seen != sc.tick or e.pinned or led;
             if (fixed or (e.rested and !again)) continue;
             const glide = e.glide[1];
             const at: f32 = if (glide.active) @floatCast(glide.to) else e.scroll[1];

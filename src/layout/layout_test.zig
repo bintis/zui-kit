@@ -393,6 +393,15 @@ test "a list at rest gets rows past its view once and its first wheel step needs
     try std.testing.expect(l.rows(1, "list").?.end > opened.end);
     try std.testing.expect(!l.widen(true) and !l.stale);
     try std.testing.expect(l.scrollBy(1, "wrap", .{ 0, 0 }, .{ 0, 1 }, 0) and !l.stale);
+    try std.testing.expect(l.eyed(1, "list") == null);
+    l.scrollTo(1, "wrap", .{ 0, 8000 }, 0);
+    try std.testing.expectEqual([2]u64{ 400, 420 }, l.eyed(1, "list").?);
+    const e = l.find(1, "wrap").?;
+    e.target = .{ 0, 20 };
+    e.paused = false;
+    try std.testing.expect(!l.widen(true));
+    e.paused = true;
+    try std.testing.expect(l.widen(true));
 }
 
 test "a scroll past the built rows asks for the new rows before the layout and not after it" {
@@ -411,7 +420,7 @@ test "a scroll past the built rows asks for the new rows before the layout and n
     const wide: types.Style = .{ .full_width = true };
     const line: types.Style = .{ .width = 200, .height = 20 };
     var wl = list.flat(1000, 0);
-    wl.ranges = &.{.{ .start = 0, .len = 1000 }};
+    wl.ranges = &.{.{ .start = 0, .len = 400 }};
     var scenes = [_]@import("../interact/interact.zig").Scene{
         .{ .id = 1, .handler = stub.handler(), .list = &.{}, .boxes = &.{} },
     };
@@ -441,6 +450,11 @@ test "a scroll past the built rows asks for the new rows before the layout and n
         try std.testing.expect(!stub.stale);
         if (notches != 0) try std.testing.expectEqual(told, l.rows(1, "list").?);
     }
+    const pointer = @import("../interact/pointer.zig");
+    try std.testing.expect(pointer.rowsDue(&i, 0) == null);
+    l.scrollTo(1, "wrap", .{ 0, 10_000 }, 0);
+    try std.testing.expectEqual(pointer.rows_ns, pointer.rowsDue(&i, 0).?);
+    try std.testing.expect(pointer.rowsDue(&i, pointer.rows_ns) == null);
 }
 
 fn stampOf(node: *const Node) u64 {
