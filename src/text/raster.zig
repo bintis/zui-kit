@@ -127,11 +127,6 @@ pub const Ring = struct {
         };
     }
 
-    pub fn wait(r: *Ring, hint: u16) void {
-        if (hint == 0 or hint > capacity) return;
-        settle(&r.states[hint - 1]);
-    }
-
     pub fn map(r: *Ring, path: []const u8) void {
         var open: ?*File = null;
         for (&r.files) |*file| {

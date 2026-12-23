@@ -321,8 +321,9 @@ pub const Atlas = struct {
                     const made = if (old.page != -1) old.* else made: {
                         const face = a.fonts.faceAt(g.face) orelse break :blk .{ .page = -2 };
                         const own = pass == 1 and (!ahead or a.spent < glyph_budget_ns);
-                        if (pass == 2 and !ahead) if (a.jobs) |q| q.glyphs.wait(old.x);
-                        break :made a.rasterize(face, g.id, size26, old.x, own);
+                        const drawn = a.rasterize(face, g.id, size26, old.x, own);
+                        if (drawn.page != -1 or pass != 2 or ahead) break :made drawn;
+                        break :made a.rasterize(face, g.id, size26, 0, true);
                     };
                     if (made.page == -1) break :blk made;
                     a.slots.getPtr(key).?.* = made;
