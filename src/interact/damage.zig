@@ -16,6 +16,7 @@ const Rect = units.Rect;
 const Shadow = types.Shadow;
 const Node = types.Node;
 const none = types.none;
+const log = std.log.scoped(.app);
 
 const Open = struct {
     frame: u32 = none,
@@ -74,7 +75,10 @@ pub fn arrive(i: *root.Interact, urls: []const []const u8) void {
         }
     };
     if (!i.arrival or !complete) return;
-    if (i.used and i.gap_ns == std.math.maxInt(u64)) i.win.draw_now = true;
+    if (!i.used or i.gap_ns != std.math.maxInt(u64)) return;
+    i.win.draw_now = true;
+    const since_us = (units.clock(.MONOTONIC) -| i.input_ns) / std.time.ns_per_us;
+    if (since_us < std.time.us_per_s) log.info("covers in {d} us after the press", .{since_us});
 }
 
 pub fn missing(i: *root.Interact, scene: u32, node: *const Node) void {

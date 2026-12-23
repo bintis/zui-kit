@@ -417,13 +417,14 @@ pub const Ctx = struct {
     fn scrolled(c: *Ctx, i: u32, parent: u32, local: Rect, round: f32) u32 {
         const e = c.entry(i);
         for (0..2) |a| e.pace[a] = if (controls.barSpan(&c.all[i], &c.boxes[i], a)) |v| v[1] else 0;
-        if (e.drift or !std.meta.eql(e.base, e.scroll)) {
+        const apart = !std.meta.eql(e.base, e.scroll);
+        if (e.drift or apart) {
             const glide = e.glide[0].active or e.glide[1].active;
             var rest = e.base;
             for (&rest, e.glide, e.scroll) |*r, g, at| r.* = if (g.active) r.* else at;
             c.l.slide(e, e.scroll, rest, glide, c.at_ns);
         }
-        e.drift = false;
+        e.drift = apart;
         return c.enter(.{
             .tag = e.tags[0],
             .parent = parent,

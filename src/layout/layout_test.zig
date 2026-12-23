@@ -1232,7 +1232,7 @@ test "a new jump request on a list in a scroll box puts its row at the top once"
     try std.testing.expectEqual(40, l.find(1, "wrap").?.scroll[1]);
 }
 
-test "a list in a scroll box gives its first visible row as the top row" {
+test "a list in a scroll box gives its top row and a jump puts its GPU shift back to zero" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     var l: Layout = .{ .gpa = std.testing.allocator, .texts = undefined };
@@ -1257,6 +1257,13 @@ test "a list in a scroll box gives its first visible row as the top row" {
     const rows = l.rows(1, "list").?;
     try std.testing.expectEqual(101, rows.top);
     try std.testing.expect(rows.first <= rows.top and rows.top < rows.end);
+    for ([_]f32{ 2035, 2055, 9000 }, [_]usize{ 0, 4, 2 }) |to, sent| {
+        l.motions.clearRetainingCapacity();
+        l.scrollTo(1, "wrap", .{ 0, to }, 0);
+        _ = l.arrange(arena.allocator(), task);
+        try std.testing.expectEqual(sent, l.motions.items.len);
+    }
+    try std.testing.expectEqual([2]f32{ 0, 0 }, l.motions.items[0].to);
 }
 
 test "the held rows fill the view until the asked rows arrive" {
