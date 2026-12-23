@@ -101,7 +101,7 @@ pub const Text = struct {
         } else q.glyphs.sweep(q.gpa, true);
         for (t.atlas.pages.items) |*page| page.used = false;
         t.atlas.torn = false;
-        if (t.layouts.count() <= most) return;
+        if (t.layouts.count() <= if (soon) 2 * most else most) return;
         const age: u16 = if (most == 0) 0 else kept_turns;
         for ([_]*Held{ &t.layouts, &t.shapes }) |map| {
             const before = map.count();
@@ -401,6 +401,9 @@ test "a trim over the cap keeps the layouts of the last turns" {
         held.* = .{ .seen = t.turn -% age };
         try t.layouts.put(gpa, key, held);
     }
+    t.foreseen = t.turn;
+    t.trimLayouts(2);
+    try std.testing.expectEqual(@as(u32, 3), t.layouts.count());
     t.trimLayouts(1);
     try std.testing.expectEqual(@as(u32, 2), t.layouts.count());
     try std.testing.expect(t.layouts.get(2) == null);
