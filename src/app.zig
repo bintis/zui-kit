@@ -655,6 +655,7 @@ pub const Driver = struct {
         }
         if (d.rest_step != 0) d.events.arm(d.rest_timer, release_ms);
         d.text.fonts.release();
+        _ = d.layout.scratch.reset(arena_keep);
         if (d.host.rest) |f| f(d.host.context);
     }
 
