@@ -5,7 +5,8 @@ const types = @import("../types.zig");
 const tokens = @import("../tokens.zig");
 const paint = @import("../paint/paint.zig");
 const zui = @import("zui");
-const Rect = @import("../units.zig").Rect;
+const units = @import("../units.zig");
+const Rect = units.Rect;
 const Motion = types.Motion;
 const Style = types.Style;
 const Timeline = types.TransformTimeline;
@@ -109,6 +110,8 @@ const by_presence: u8 = 4;
 const by_line: u8 = 8;
 const by_hover: u8 = 16;
 pub const far_ms: f64 = 1e15;
+const small_shift: f32 = 7;
+const small_growth: f32 = 0.11;
 const css_ease = tokens.motion.css;
 pub const Moment = struct { now: f64, reduced: bool = false, hovered: bool = false };
 
@@ -393,17 +396,28 @@ pub const State = struct {
     }
 };
 
-pub fn fades(canvas: *const zui.Canvas) bool {
+pub fn stepNs(canvas: *const zui.Canvas) u64 {
     const target = canvas.target;
-    if (canvas.atlas.textures.pending() or target.changed() or target.unread > 0) return false;
+    if (canvas.atlas.textures.pending() or target.changed() or target.unread > 0) return 0;
+    var shifts = false;
+    var grows = false;
     for (&canvas.scenes) |*scene| {
         for (scene.owned.items) |o| {
-            const shifts = o.property == .translation or o.property == .scale;
-            if (shifts and o.track.repeat != 0 and !o.track.rested()) return false;
+            const t = o.track;
+            if (t.repeat == 0 or t.rested()) continue;
+            const most: f32 = switch (o.property) {
+                .translation => small_shift,
+                .scale => small_growth,
+                .opacity, .tone => continue,
+            };
+            const way = @max(@abs(t.to[0] - t.from[0]), @abs(t.to[1] - t.from[1]));
+            if (t.curve != .cubic or way > most) return 0;
+            if (o.property == .scale) grows = true else shifts = true;
         }
-        for (scene.going.items) |g| if (!std.meta.eql(g.from.rect, g.to.rect)) return false;
+        for (scene.going.items) |g| if (!std.meta.eql(g.from.rect, g.to.rect)) return 0;
     }
-    return true;
+    if (shifts) return units.shift_step_ns;
+    return if (grows) 0 else units.fade_step_ns;
 }
 
 const still: types.Motion = .{};
@@ -721,7 +735,7 @@ test "a loop sent while its node is hidden is sent again when the node is shown"
     try std.testing.expectEqual(@as(u64, 970_000_000), scaled.at_ns);
 }
 
-test "a colour ease and an opacity change are fades, and every second step still draws the end" {
+test "fades and small shifts step with free slots, and the late steps still draw the end" {
     var heap: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer heap.deinit();
     const size: zui.Size = .{ .width = 100, .height = 50, .scale = 1 };
@@ -738,7 +752,7 @@ test "a colour ease and an opacity change are fades, and every second step still
         } });
         scene.end();
         _ = scene.advance(0);
-        try std.testing.expectEqual(x == 0, fades(canvas));
+        try std.testing.expectEqual(if (x == 0) units.fade_step_ns else 0, stepNs(canvas));
     }
     const ms = std.time.ns_per_ms;
     var at: u64 = 20 * ms;
@@ -750,11 +764,26 @@ test "a colour ease and an opacity change are fades, and every second step still
         .curve = curve,
     };
     try scene.animate(7, change, at);
-    while (scene.advance(at)) : (at += 8 * ms) try std.testing.expect(fades(canvas));
+    while (scene.advance(at)) : (at += 8 * ms)
+        try std.testing.expectEqual(units.fade_step_ns, stepNs(canvas));
     try std.testing.expectEqual(36 * ms, at);
     try std.testing.expectEqual(0, scene.now.nodes.items[0].shade);
-    change.property = .translation;
-    change.to = .{ 9, 0 };
+    change.property = .scale;
+    change.to = .{ 0.96, 0.96 };
     try scene.animate(7, change, at);
-    try std.testing.expect(!fades(canvas));
+    try std.testing.expectEqual(0, stepNs(canvas));
+    change.property = .translation;
+    for ([_]f32{ 9, 6 }, [_]u64{ 0, units.shift_step_ns }) |way, step_ns| {
+        change.to = .{ way, 0 };
+        try scene.animate(7, change, at);
+        try std.testing.expectEqual(step_ns, stepNs(canvas));
+    }
+    while (scene.advance(at)) : (at += 9 * ms)
+        try std.testing.expectEqual(units.shift_step_ns, stepNs(canvas));
+    try std.testing.expectEqual(54 * ms, at);
+    try std.testing.expectEqual(6, scene.now.nodes.items[0].delta[4]);
+    change.curve = .{ .decay = .{ .time_constant_ms = 40 } };
+    change.to = .{ 0, 0 };
+    try scene.animate(7, change, at);
+    try std.testing.expectEqual(0, stepNs(canvas));
 }

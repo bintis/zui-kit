@@ -1037,10 +1037,12 @@ pub const Driver = struct {
         const again = d.stale or d.interact.arrival or d.painter.moving();
         const step_ns = d.painter.shown.step_ns +| ns;
         const step_ms = loop.ceilMs(step_ns -| units.clock(.MONOTONIC));
-        const spare = again and !d.stale and !d.interact.arrival and d.painter.shown.drawn and
+        const calm_view = again and !d.stale and !d.interact.arrival and d.painter.shown.drawn and
             d.interact.glided_ns != d.interact.input_ns and
-            d.layout.lead_ns -% 1 < 8 * std.time.ns_per_ms and motion.fades(d.painter.canvas);
-        if (spare) d.due_ns = gate.spareNs(units.clock(.MONOTONIC), d.layout.lead_ns);
+            d.layout.lead_ns -% 1 < 8 * std.time.ns_per_ms;
+        const pace_ns = if (calm_view) motion.stepNs(d.painter.canvas) else 0;
+        const spare = pace_ns != 0;
+        if (spare) d.due_ns = gate.spareNs(units.clock(.MONOTONIC), d.layout.lead_ns, pace_ns);
         d.images.faded(spare, d.painter.moving(), ns, d.window);
         if (step_ns != never and !spare) d.window.requestFrame(step_ms);
         if (spare or d.painter.due_ns != never) d.timed();
@@ -1492,15 +1494,15 @@ test "a press draws at once in the frame gap, frames wait, a press closes an ove
     const owned = &painter.canvas.scene(0).owned;
     try owned.append(a, .{ .tag = 1, .property = .scale, .track = .rest(.scale) });
     owned.items[0].track.to = .{ 0, 0 };
-    const kinds = [_]@FieldType(zui.Motion, "property"){ .scale, .opacity, .opacity };
-    for (kinds, [_]u64{ 4, 4, 16 }) |property, ms| {
+    const kinds = [_]zui.Property{ .scale, .translation, .opacity, .opacity };
+    for (kinds, [_]u64{ 4, 4, 4, 16 }) |property, ms| {
         owned.items[0].property, lay.lead_ns = .{ property, ms * std.time.ns_per_ms };
         painter.shown = .{ .drawn = true, .more = true, .instances = 0, .draws = 0 };
         d.due_ns, win.frame_wanted = .{ never, false };
         const begun = units.clock(.MONOTONIC);
         d.settle(true, begun, begun);
         const spared = d.due_ns != never and d.due_ns > begun + lay.lead_ns;
-        try std.testing.expectEqual(property == .opacity and ms == 4, spared);
+        try std.testing.expectEqual(property != .scale and ms == 4, spared);
         try std.testing.expect(spared != win.frame_wanted);
     }
     owned.clearRetainingCapacity();

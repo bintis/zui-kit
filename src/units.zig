@@ -38,7 +38,8 @@ pub const FramePacer = struct {
         return null;
     }
 };
-const fade_step_ns = 17 * std.time.ns_per_ms;
+pub const fade_step_ns: u64 = 17 * std.time.ns_per_ms;
+pub const shift_step_ns: u64 = 13 * std.time.ns_per_ms;
 const fade_lead_ns = 3 * std.time.ns_per_ms;
 
 pub const FrameGate = struct {
@@ -85,9 +86,9 @@ pub const FrameGate = struct {
         if (drawn) g.shown_ns = g.begun_ns;
     }
 
-    pub fn spareNs(g: FrameGate, now_ns: u64, period_ns: u64) u64 {
+    pub fn spareNs(g: FrameGate, now_ns: u64, period_ns: u64, step_ns: u64) u64 {
         const shown_ns = @max(now_ns, (g.vsync_ns orelse 0) + period_ns);
-        const slots = @max(1, fade_step_ns / @max(period_ns, 1));
+        const slots = @max(1, step_ns / @max(period_ns, 1));
         return shown_ns + slots * period_ns -| fade_lead_ns;
     }
 
@@ -458,14 +459,19 @@ test "FramePacer paces frames, locks phase on late ticks, and yields to urgent i
 
 test "a fade frame starts three milliseconds before the refresh of the next sixtieth second" {
     var g: FrameGate = .{};
-    const wait_ns = 13_000_000;
-    for ([_]u64{ 4_000_000, 8_000_000, 16_000_000 }) |period_ns| {
+    for ([_][3]u64{
+        .{ 4_000_000, fade_step_ns, 13_000_000 },
+        .{ 8_000_000, fade_step_ns, 13_000_000 },
+        .{ 16_000_000, fade_step_ns, 13_000_000 },
+        .{ 4_000_000, shift_step_ns, 9_000_000 },
+    }) |case| {
+        const period_ns, const step_ns, const wait_ns = case;
         g.vsync_ns = null;
         const now_ns = 3 * period_ns;
-        try std.testing.expectEqual(now_ns + wait_ns, g.spareNs(now_ns, period_ns));
+        try std.testing.expectEqual(now_ns + wait_ns, g.spareNs(now_ns, period_ns, step_ns));
         g.vsync_ns = now_ns - period_ns / 2;
         const late_ns = now_ns + period_ns / 2 + wait_ns;
-        try std.testing.expectEqual(late_ns, g.spareNs(now_ns, period_ns));
+        try std.testing.expectEqual(late_ns, g.spareNs(now_ns, period_ns, step_ns));
     }
 }
 
