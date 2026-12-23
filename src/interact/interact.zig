@@ -209,6 +209,7 @@ pub const Interact = struct {
     arrival: bool = false,
     input_ns: u64 = 0,
     gap_ns: u64 = std.math.maxInt(u64),
+    first_run: bool = false,
     point: [2]f32 = .{ 0, 0 },
     wheel: ?struct { at: [2]f32, on: ?Hit } = null,
     hover: ?Ref = null,
@@ -348,7 +349,7 @@ pub const Interact = struct {
                 const was = if (slot.found_existing) old.laid.first else rows.first;
                 const moved = @max(was, rows.first) - @min(was, rows.first);
                 const lead_ns = i.layout.lead_ns;
-                const fast = i.gap_ns <= lead_ns + lead_ns / 2;
+                const fast = !i.first_run and i.gap_ns <= lead_ns + lead_ns / 2;
                 const size = rows.end - rows.first;
                 i.hopped = i.hopped or (fast and 2 * moved >= size);
                 const held = got[0] <= rows.first and rows.end <= got[0] + got[1];
@@ -396,6 +397,7 @@ pub const Interact = struct {
             const at_ns = units.clock(.MONOTONIC);
             const run = e == .motion or e == .scroll;
             i.gap_ns = if (run) at_ns -| i.input_ns else std.math.maxInt(u64);
+            i.first_run = run and i.hold_ns != 0;
             i.input_ns = at_ns;
             i.win.draw_now = true;
         }
@@ -910,6 +912,11 @@ test "a wheel step with no glide keeps its input gap and a gliding step drops it
         l.reduced = still;
         i.event(l.gpa, .{ .scroll = step });
         try std.testing.expectEqual(still, i.gap_ns != std.math.maxInt(u64));
+    }
+    i.hold_ns = 1;
+    for ([_]bool{ true, false }) |first| {
+        i.event(l.gpa, .{ .scroll = step });
+        try std.testing.expectEqual(first, i.first_run);
     }
 }
 

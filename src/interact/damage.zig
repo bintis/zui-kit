@@ -96,8 +96,24 @@ pub fn missing(i: *root.Interact, scene: u32, node: *const Node) void {
 
 fn asks(i: *root.Interact, sc: root.Scene) void {
     const past = i.passing and i.drag.axis != null and onScene(i.press, sc.id);
-    if (past or i.hopped or sc.boxes.len == 0) return;
-    for (sc.list, sc.boxes) |*node, *box| if (box.shown and !box.hidden) missing(i, sc.id, node);
+    if (past or sc.boxes.len == 0) return;
+    for (sc.list, sc.boxes) |*node, *box| if (box.shown and !box.hidden) {
+        if (!i.hopped) missing(i, sc.id, node) else if (!reads(i, node)) return;
+    };
+}
+
+fn reads(i: *root.Interact, node: *const Node) bool {
+    const p = i.painter;
+    var urls = urlsOf(node);
+    while (urls.next()) |url| {
+        if (url.len == 0 or p.pictureSize(url) != null) return true;
+        const now_ns = units.clock(.MONOTONIC);
+        const late = now_ns -| i.input_ns >= ptr.covers_ns;
+        if (late or now_ns -| p.begun_ns >= ptr.covers_ns / 20) return false;
+        const from: usize = if (std.mem.startsWith(u8, url, "file://")) 7 else 0;
+        if (p.pictureRead(url, url[from..])) return true;
+    }
+    return true;
 }
 
 pub fn owe(i: *root.Interact) void {
@@ -489,6 +505,8 @@ pub fn paintAll(i: *root.Interact) bool {
     p.scene = p.canvas.scene(1);
     defer p.scene = p.canvas.scene(0);
     if (!p.begin(dirty[a..b])) return false;
+    const late = p.begun_ns -| i.input_ns >= ptr.covers_ns;
+    i.hopped = i.hopped or (late and begun_ns != 0 and i.drag.axis != null);
     const pages = i.scenes[0..root.pagesOf(i.scenes)];
     for (if (alone) i.scenes[pages.len..] else i.scenes) |sc| asks(i, sc);
     for (i.scenes[pages.len..]) |sc| for (tiers) |tier| walk(i, sc, tier[0], tier[1]);
