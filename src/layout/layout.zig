@@ -223,8 +223,9 @@ pub fn aim(e: *Entry, ax: usize, now: f64, dense: ?f32) void {
         glide.at = now;
         glide.from = e.scroll[ax];
     }
-    const held = !e.pinned and !glide.active and @abs(e.base[ax] - to) <= view and
-        to >= 2 * view and lo <= to and to <= hi;
+    const clear = e.rows == null or @min(e.base[ax], to) >= head_band;
+    const held = clear and !e.pinned and !e.jumped and !glide.active and
+        @abs(e.base[ax] - to) <= view and lo <= to and to <= hi;
     if (!held) e.base[ax] = if (e.pinned) e.scroll[ax] else to;
     const way: f32 = if (e.paused and dense != null) e.way[ax] else 0;
     const low, const high = .{ @min(e.scroll[ax], e.base[ax]), @max(e.scroll[ax], e.base[ax]) };
@@ -1611,7 +1612,8 @@ pub const Ctx = struct {
             };
             const full = !scrolling and fl.geo.total <= 64;
             const eye = next.clip;
-            const lag = if (!scrolling or e.glide[a].active) 0 else e.scroll[a] - scroll[a];
+            const box = c.sc.map.getPtr(c.scroller(next.frame));
+            const lag = if (box) |b| if (b.glide[a].active) 0 else b.scroll[a] - b.base[a] else 0;
             const near = (if (across) eye.x - shown.x else eye.y - shown.y) + off + lag;
             const from = near + fl.geo.pitch / 2;
             const top = if (variable)

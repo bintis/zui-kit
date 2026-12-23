@@ -1282,8 +1282,15 @@ test "a list in a scroll box gives its top row and a jump puts its GPU shift bac
         l.scrollTo(1, "wrap", .{ 0, to }, 0);
         _ = l.arrange(arena.allocator(), task);
         try std.testing.expectEqual(sent, l.motions.items.len);
+        const seen: u64 = @intFromFloat((to + 10) / 20);
+        try std.testing.expectEqual(seen, l.rows(1, "list").?.top);
     }
     try std.testing.expectEqual([2]f32{ 0, 0 }, l.motions.items[0].to);
+    for ([_]f32{ 100, 120, 140 }) |to| {
+        l.scrollTo(1, "wrap", .{ 0, to }, 0);
+        _ = l.arrange(arena.allocator(), task);
+    }
+    try std.testing.expectEqual(120, l.find(1, "wrap").?.base[1]);
 }
 
 test "the held rows fill the view until the asked rows arrive" {

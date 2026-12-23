@@ -245,8 +245,7 @@ pub fn foresee(l: *layout.Layout, now_ns: u64) bool {
             to.scroll[1] = std.math.clamp(to.scroll[1], 0, to.limit[1]);
             layout.aim(&to, 1, now, e.dense);
             const r = visible(e.geo, to.reach[1][0] + e.spans[0], to.reach[1][1] + e.spans[1]);
-            const own = e == by and !to.glide[1].active;
-            const eye = e.spans[2] + if (own) to.scroll[1] else to.base[1];
+            const eye = e.spans[2] + if (to.glide[1].active) to.base[1] else to.scroll[1];
             e.rows = .{ .first = r[0], .end = r[1], .top = visible(e.geo, eye, eye)[0] };
             changed = changed or r[0] != old.first or r[1] != old.end;
         }
