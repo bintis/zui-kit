@@ -93,7 +93,7 @@ pub const Painter = struct {
     reads: [3]u64 = @splat(0),
     stage: Stage = .{},
 
-    pub threadlocal var work: [4]u64 = @splat(0);
+    pub threadlocal var work: [11]u64 = @splat(0);
 
     pub fn open(gpa: Allocator, trace: bool, win: *window.Window) paint.Error!*Painter {
         const surface = win.surface();
@@ -150,6 +150,7 @@ pub const Painter = struct {
         p.absent[0].count = 0;
         p.begun_ns = units.clock(.MONOTONIC);
         p.paint_cpu = units.clock(.THREAD_CPUTIME_ID);
+        work[8] -%= units.faults(.thread);
         p.covers_until_ns = if (p.answers) p.begun_ns + cover_wait_ns else 0;
         p.due_ns = std.math.maxInt(u64);
         for (damage) |rect| {
@@ -163,7 +164,8 @@ pub const Painter = struct {
     pub fn present(p: *Painter, motions: []const paint.Motion) bool {
         while (p.top > 0) p.restore();
         p.release();
-        p.scene.end();
+        p.endScene();
+        work[8] +%= units.faults(.thread);
         p.counted = p.scene == p.canvas.scene(0);
         var whole = !p.scene.failed;
         for (motions) |m| p.animate(m) catch {
@@ -177,6 +179,12 @@ pub const Painter = struct {
             p.reads = @splat(0);
         }
         return whole;
+    }
+
+    pub fn endScene(p: *Painter) void {
+        work[7] -%= units.clock(.THREAD_CPUTIME_ID);
+        p.scene.end();
+        work[7] +%= units.clock(.THREAD_CPUTIME_ID);
     }
 
     pub fn show(p: *Painter) void {
@@ -232,25 +240,39 @@ pub const Painter = struct {
             units.clock(.MONOTONIC),
             units.faults(.thread),
         };
-        const laid_ns, const shaped, const glyph_ns, const read_ns = work;
+        const use = work;
         work = @splat(0);
         const all_us = (p.image[0] - cpu) / us;
-        if (cpu == 0 or all_us <= slow_us) return;
+        const paint_us = (sent_cpu - p.paint_cpu) / us;
+        if (cpu == 0 or (all_us <= slow_us and paint_us <= slow_us / 3)) return;
+        const held = &p.canvas.scene(0).now;
         const line = "image at {d} ns: {d} us of CPU in {d} us, {d} before the paint, " ++
             "{d} in the paint, {d} to send it, pages in {d}, layout {d}, {d} texts shaped, " ++
-            "glyphs {d}, cover reads {d}";
+            "glyphs {d}, cover reads {d}; the paint: {d} to ask for covers, " ++
+            "{d} for {d} pictures, {d} to end the scenes, pages in {d}, " ++
+            "{d} nodes drawn, {d} out of view, {d} groups, {d} items, {d} eased";
         std.log.scoped(.app).info(line, .{
             p.image[1],
             all_us,
             (p.image[1] - ns) / us,
             (p.paint_cpu -| cpu) / us,
-            (sent_cpu - p.paint_cpu) / us,
+            paint_us,
             (p.image[0] - sent_cpu) / us,
             p.image[2] - faults,
-            laid_ns / us,
-            shaped,
-            glyph_ns / us,
-            read_ns / us,
+            use[0] / us,
+            use[1],
+            use[2] / us,
+            use[3] / us,
+            use[4] / us,
+            use[5] / us,
+            use[6],
+            use[7] / us,
+            use[8],
+            use[9],
+            use[10],
+            held.nodes.items.len,
+            held.items.items.len,
+            held.eased.items.len,
         });
     }
 
@@ -837,12 +859,15 @@ pub const Painter = struct {
         var key = rest.first();
         if (dest.w <= 0 or dest.h <= 0) return p.canvas.atlas.pictureSize(key) != null;
         const was = units.meter.enter(.picture);
+        const from_ns = units.clock(.MONOTONIC);
         const ready = while (true) {
             if (p.canvas.pictureUse(key) != null or p.claim(key)) break true;
             if (p.canvas.atlas.pictureSize(key) != null) p.late(key) else p.miss(key);
             key = rest.next() orelse break false;
         };
         if (ready) p.canvas.atlas.textures.keep(key, p.levels[p.top].home);
+        work[5] += units.clock(.MONOTONIC) -| from_ns;
+        work[6] += 1;
         _ = units.meter.enter(was);
         if (p.trace) p.tracePicture(key, dest, ready);
         const arena = p.arena.allocator();

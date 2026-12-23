@@ -343,6 +343,8 @@ fn walk(i: *root.Interact, sc: root.Scene, lo: i32, hi: i32) void {
             state.hovered = state.hovered or (grows and hover_at > n and hover_at < node.end);
             state.focused = state.focused or (grows and focus_at > n and focus_at < node.end);
             const grown = box.own != box.frame;
+            @TypeOf(i.painter.*).work[9] += 1;
+            @TypeOf(i.painter.*).work[10] += @intFromBool(box.ahead);
             i.painter.save();
             if (box.local.w < layout.unbounded.w) i.painter.clip(box.local, box.round);
             if (grown) {
@@ -525,14 +527,17 @@ pub fn paintAll(i: *root.Interact) bool {
     i.hopped = i.hopped or (late and begun_ns != 0 and i.drag.axis != null);
     const pages = i.scenes[0..root.pagesOf(i.scenes)];
     const shut = p.isShut(p.begun_ns);
+    const work = &@TypeOf(p.*).work;
+    work[4] -%= units.clock(.THREAD_CPUTIME_ID);
     for (if (alone) i.scenes[pages.len..] else i.scenes) |sc| asks(i, sc, shut);
+    work[4] +%= units.clock(.THREAD_CPUTIME_ID);
     for (i.scenes[pages.len..]) |sc| for (tiers) |tier| walk(i, sc, tier[0], tier[1]);
     if (alone) {
         if (p.present(i.layout.motions.items)) i.layout.motions.clearRetainingCapacity();
         i.arrival = true;
         return p.drawn();
     }
-    p.scene.end();
+    p.endScene();
     for (i.layout.motions.items) |m| p.animate(m) catch {};
     p.scene = p.canvas.scene(0);
     p.scene.begin();
