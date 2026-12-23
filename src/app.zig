@@ -800,6 +800,7 @@ pub const Driver = struct {
         const moved = event == .scroll or (event == .motion and d.interact.down);
         if (moved) {
             d.moves.start(if (@hasField(window.Window, "moved_ms")) d.window.moved_ms else null);
+            if (d.stale and d.interact.passing) d.stale, d.interact.stale = .{ false, true };
         }
         d.interact.event(arena, scaled);
         const taps = event == .press or event == .release or event == .key;
@@ -811,8 +812,7 @@ pub const Driver = struct {
         if (d.interact.close_asked) return d.host.close(d.host.context, .requested);
         if (d.interact.key_left) {
             d.interact.key_left = false;
-            const leaves = comptime @hasDecl(window.Window, "keyLeft");
-            if (leaves) d.window.keyLeft(event.key.code);
+            if (comptime @hasDecl(window.Window, "keyLeft")) d.window.keyLeft(event.key.code);
         }
         if (!d.interact.down and d.zoom != d.painter.zoom) {
             _ = d.applyDisplay(.{ .zoom = d.zoom });
@@ -974,7 +974,7 @@ pub const Driver = struct {
             if (d.tap_ns == d.interact.input_ns and d.fed_ns != d.tap_ns)
                 trace_lines.tellTap(d.tap_ns, marks, d.tap_cpu, d.idle, d.text.atlas.spent);
             d.fed_ns = d.interact.input_ns;
-            d.moves.drew(ns);
+            d.moves.drew(ns, d.interact.passing);
             d.hoverShown(ns);
         }
         defer if (d.painter.shown.drawn and !d.reported) {
@@ -1510,7 +1510,7 @@ test "a press draws at once in the frame gap, frames wait, a press closes an ove
     d.due_ns, win.frame_wanted = .{ 1, false };
     d.timed();
     try std.testing.expect(win.frame_wanted and d.due_ns == never);
-    touch.stale = false;
+    touch.passing, touch.stale, d.stale = .{ true, false, true };
     touch.arrival = false;
     win.frame_wanted = false;
     const still: window.Scroll = .{
@@ -1523,7 +1523,7 @@ test "a press draws at once in the frame gap, frames wait, a press closes an ove
         .modifiers = .{},
     };
     d.onEvent(.{ .scroll = still });
-    try std.testing.expect(d.moves.inputs == 0);
+    try std.testing.expect(d.moves.inputs == 0 and touch.stale and !d.stale);
 }
 
 test "a rest after new input waits one rest delay, starts at the first step and does no work" {

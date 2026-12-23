@@ -80,6 +80,7 @@ pub const Moves = struct {
     frames: u32 = 0,
     late: u32 = 0,
     missed: u32 = 0,
+    bare: u32 = 0,
     starved: bool = false,
     first: [5]u64 = @splat(0),
     worst: [5]u64 = @splat(0),
@@ -96,7 +97,7 @@ pub const Moves = struct {
         m.cpu_ns, m.faults = .{ units.clock(.THREAD_CPUTIME_ID), units.faults(.thread) };
     }
 
-    pub fn drew(m: *Moves, ns: u64) void {
+    pub fn drew(m: *Moves, ns: u64, bare: bool) void {
         const now = [2]u64{ units.clock(.THREAD_CPUTIME_ID), units.clock(.MONOTONIC) };
         var load: [2]u64 = undefined;
         for (&load, now, m.shown) |*spent, at, was| spent.* = (at -| was) / std.time.ns_per_us;
@@ -114,6 +115,7 @@ pub const Moves = struct {
         if (took[0] > m.worst[0]) m.worst = took;
         m.late += @intFromBool(took[0] > 3000);
         m.frames += 1;
+        m.bare += @intFromBool(bare);
         m.from_ns, m.starved = .{ 0, false };
     }
 
@@ -121,8 +123,9 @@ pub const Moves = struct {
         const log = std.log.scoped(.app);
         if (m.frames != 0) log.info("moves at {d} ns: {d} inputs, {d} frames, {d} over 3000 us, " ++
             "{d} tries with no image; commit us, frame start us, cpu us, pages in, sent ms ago: " ++
-            "first {any}, slowest {any}; most cpu us between two images, over us {any}", .{
-            m.at_ns, m.inputs, m.frames, m.late, m.missed, m.first, m.worst, m.load,
+            "first {any}, slowest {any}; most cpu us between two images, over us {any}; " ++
+            "{d} without their rows", .{
+            m.at_ns, m.inputs, m.frames, m.late, m.missed, m.first, m.worst, m.load, m.bare,
         });
         m.* = .{};
     }
@@ -315,15 +318,17 @@ pub const Interact = struct {
                 const moved = @max(was, rows.first) - @min(was, rows.first);
                 const lead_ns = i.layout.lead_ns;
                 const fast = i.gap_ns <= lead_ns + lead_ns / 2;
-                i.hopped = i.hopped or (fast and 2 * moved >= rows.end - rows.first);
+                const size = rows.end - rows.first;
+                i.hopped = i.hopped or (fast and 2 * moved >= size);
                 const held = got[0] <= rows.first and rows.end <= got[0] + got[1];
                 const past = i.drag.axis != null and !held;
-                const lead = if (past) 8 else 16 + @min(moved, (rows.end - rows.first) / 2);
+                const near_by: u64 = if (moved < size) 8 else 2;
+                const lead = if (past) near_by else 16 + @min(moved, size / 2);
                 const lo = rows.first -| lead;
                 const hi = @min(wl.total, rows.end +| lead);
                 const built = if (node.end > n + 1) sc.list[node.end - 1].row + 1 else 0;
-                const head = if (built != 0) sc.list[n + 1].row else 0;
-                const covered = built != 0 and head <= rows.first and rows.end <= built;
+                const covered = built != 0 and sc.list[n + 1].row <= rows.first and
+                    rows.end <= built;
                 i.passing = i.passing or (i.drag.axis != null and !covered);
                 const resting = slot.found_existing and moved == 0 and old.rows.top != rows.top;
                 const ample = got[0] <= rows.first -| 8 and
@@ -1141,6 +1146,12 @@ test "a covered list asks one more frame when its rows move and sends its top ro
         i.setScenes(&scenes);
     }
     try std.testing.expect(i.hopped);
+    i.drag.axis = 1;
+    for ([_]u64{ 120, 125 }, [_][3]u64{ .{ 118, 135, 0 }, .{ 117, 146, 0 } }) |first, want| {
+        map.getPtr(hash(0, "list")).?.rows = .{ .first = first, .end = first + 13 };
+        i.setScenes(&scenes);
+        try std.testing.expectEqual(want, mock.rows.?);
+    }
 }
 
 test {
@@ -1158,11 +1169,12 @@ test "the time of a move with no image counts from the first try, a move with no
     m.from_ns = 1;
     m.start(null);
     try std.testing.expectEqual(@as(u64, 1), m.from_ns);
-    m.drew(1);
+    m.drew(1, true);
     try std.testing.expect(!m.starved and m.frames == 1 and m.inputs == 3 and m.late == 1);
+    try std.testing.expectEqual(1, m.bare);
     try std.testing.expectEqual(m.first, m.worst);
     try std.testing.expectEqual(0, m.load[0]);
     m.shown[0] = 1;
-    m.drew(1);
+    m.drew(1, false);
     try std.testing.expect(m.frames == 1 and m.load[0] > 0);
 }

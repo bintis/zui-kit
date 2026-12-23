@@ -517,7 +517,7 @@ pub fn paintAll(i: *root.Interact) bool {
         i.layout.motions.clearRetainingCapacity();
     } else i.arrival = true;
     const scrolled = begun_ns != 0 and begun_ns -| i.input_ns < 4 * ptr.rows_ns;
-    if (scrolled) i.layout.paced[1] = units.clock(.MONOTONIC) -| begun_ns;
+    if (scrolled and i.passing) i.layout.paced[1] = units.clock(.MONOTONIC) -| begun_ns;
     owe(i);
     turnStage(i);
     if (!i.waiting) i.touchRef(i.released);
