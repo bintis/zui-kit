@@ -446,8 +446,9 @@ pub const Interact = struct {
             .scroll => |s| {
                 const calm = !i.stale;
                 lost = ptr.scroll(i, s);
-                const slid = !i.layout.stale and i.layout.motions.items.len == 0;
-                if (calm and slid and i.stale) i.stale, i.unhovered, i.gap_ns = .{ false, true, 0 };
+                const slid = calm and i.stale and !i.layout.stale;
+                if (slid and i.layout.motions.items.len == 0)
+                    i.stale, i.unhovered, i.gap_ns = .{ false, true, 0 };
             },
             .files => |paths| ptr.files(i, arena, paths),
             .key => |k| kbd.key(i, arena, k),
@@ -1027,6 +1028,8 @@ test "a point over a list that slid back on the GPU hits the row drawn there" {
     };
     _ = l.arrange(a, task);
     try std.testing.expect(l.scrollBy(1, "list", .{ 0, 100 }, null, 0));
+    _ = l.arrange(a, task);
+    try std.testing.expect(l.widen(true));
     var scenes = [_]Scene{.{ .id = 1, .list = &list, .boxes = l.arrange(a, task) }};
     scenes[0].frames = l.frames(1);
     l.stale = false;
@@ -1076,6 +1079,8 @@ test "a press inside a clipped row of a list that slid on the GPU hits the contr
     };
     _ = l.arrange(a, task);
     try std.testing.expect(l.scrollBy(1, "list", .{ 0, 60 }, null, 0));
+    _ = l.arrange(a, task);
+    try std.testing.expect(l.widen(true));
     var scenes = [_]Scene{.{ .id = 1, .list = &list, .boxes = l.arrange(a, task) }};
     scenes[0].frames = l.frames(1);
     l.stale = false;
