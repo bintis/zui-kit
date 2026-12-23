@@ -897,8 +897,7 @@ pub const Painter = struct {
         return true;
     }
 
-    pub fn fitScene(p: *Painter, quiet: bool) Allocator.Error!void {
-        const s = p.scene;
+    pub fn fitScene(s: *zui.Scene, quiet: bool) Allocator.Error!void {
         const least: usize = if (quiet) keep_bytes / 4 else keep_bytes;
         inline for (@typeInfo(@TypeOf(s.now)).@"struct".field_names) |name| {
             const now = &@field(s.now, name);
@@ -911,6 +910,10 @@ pub const Painter = struct {
         const eased_room = @max(2 * s.now.eased.items.len, spare);
         try fitList(s.gpa, &s.passing, eased_room, false);
         try fitList(s.gpa, &s.going, eased_room, true);
+        inline for (.{ &s.owned, &s.sent, &s.damage }) |list| {
+            const room = @max(2 * list.items.len, least / @sizeOf(@TypeOf(list.items[0])));
+            try fitList(s.gpa, list, room, true);
+        }
     }
 
     pub fn maskCreate(p: *Painter, width: u32, height: u32, colored: bool) ?u32 {
@@ -1135,13 +1138,6 @@ test "a rest after one build of a small page frees the blocks of a larger page" 
     defer scene.deinit();
     var plain: zui.Scene = .init(std.testing.allocator, &textures, 1);
     defer plain.deinit();
-    var painter: Painter = .{
-        .gpa = std.testing.allocator,
-        .canvas = undefined,
-        .scene = &scene,
-        .arena = .init(std.testing.allocator),
-        .trace = false,
-    };
     const pages = [_]u32{ 6000, 6000, 100, 100, 6000, 100, 100, 3000, 1500, 3000, 1500, 3000 };
     const builds = [_]u32{ 2, 2, 1, 1000, 1, 1, 2, 2, 1, 1, 3, 3 };
     const calls = [_]?usize{ null, 0, 6, 0, null, 3, 0, null, 0, 0, 0, 0 };
@@ -1162,7 +1158,7 @@ test "a rest after one build of a small page frees the blocks of a larger page" 
                 }
                 s.end();
             }
-            try painter.fitScene(false);
+            try Painter.fitScene(&scene, false);
         }
         const made = counted.allocations + counted.resize_index - before;
         const frees = counted.deallocations - freed;
@@ -1184,10 +1180,10 @@ test "a rest after one build of a small page frees the blocks of a larger page" 
         const rect: Rect = .{ .w = 1, .h = 1 };
         scene.item(0, .{ .box = .{ .rect = rect, .fill = .{ .color = @splat(1) } } });
         scene.end();
-        try painter.fitScene(false);
+        try Painter.fitScene(&scene, false);
     }
     const held = counted.allocated_bytes - counted.freed_bytes;
-    try painter.fitScene(true);
+    try Painter.fitScene(&scene, true);
     try std.testing.expect(counted.allocated_bytes - counted.freed_bytes < held);
     try std.testing.expectEqual(1, scene.now.items.items.len);
 }
