@@ -97,8 +97,8 @@ pub const Ring = struct {
         return .{ r.served.swap(0, .monotonic), r.served_ns.swap(0, .monotonic) };
     }
 
-    pub fn kick(r: *Ring, data: loop.WakerRef) void {
-        if (r.fresh < batch) return;
+    pub fn kick(r: *Ring, data: loop.WakerRef, soon: bool) void {
+        if (r.fresh < @as(u32, if (soon) 1 else batch)) return;
         r.fresh = 0;
         if (!r.awake.swap(true, .acq_rel)) data.wake();
     }

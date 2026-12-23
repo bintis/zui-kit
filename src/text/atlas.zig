@@ -138,7 +138,7 @@ pub const Atlas = struct {
         return @intFromFloat(size * a.painter.scale * 64 + 0.5);
     }
 
-    pub fn post(a: *Atlas, l: *const Layout, size: f32) void {
+    pub fn post(a: *Atlas, l: *const Layout, size: f32, soon: bool) void {
         const q = a.jobs orelse return;
         const size26 = a.sized(size);
         for (l.glyphs) |g| {
@@ -155,7 +155,7 @@ pub const Atlas = struct {
                 continue;
             held.x = q.glyphs.post(q.gpa, job) orelse break;
         }
-        q.glyphs.kick(q.data.?);
+        q.glyphs.kick(q.data.?, soon);
     }
 
     pub fn rest(a: *Atlas) void {
@@ -336,7 +336,7 @@ pub const Atlas = struct {
             const kept = a.stamp ^ (@as(u64, size26) << 40) == stamp and open == 0;
             a.torn = a.torn or !kept;
             l.stamp = if (kept) stamp else 0;
-            if (open != 0 and !spare) return a.post(l, size);
+            if (open != 0 and !spare) return a.post(l, size, false);
         }
         a.queue.clearRetainingCapacity();
         a.queue.ensureTotalCapacity(a.gpa, glyphs.len) catch return;

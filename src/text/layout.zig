@@ -282,7 +282,7 @@ pub const Text = struct {
         const count = if (style.size > 0) t.layouts.count() else 0;
         const base = if (key != 0) key else styleKey(bytes, style);
         const l = t.laid(base, bytes, width, 0, style) orelse return .{ 0, 0 };
-        if (t.layouts.count() != count) t.atlas.post(l, style.size);
+        if (t.layouts.count() != count) t.atlas.post(l, style.size, t.foreseen == t.turn);
         return .{ l.width, l.height };
     }
 
