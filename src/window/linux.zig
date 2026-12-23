@@ -723,7 +723,7 @@ fn global(win: *Window, registry: Registry, id: u32, iface: Name, version: u32) 
         win.seat_version = @min(version, 8);
         bind(&win.seat, registry, id, &c.wl_seat_interface, win.seat_version);
         _ = c.wl_seat_add_listener(win.seat, &seat_listener, win);
-    } else if ((win.trace or win.panel_mode) and equal(n, "wp_presentation")) {
+    } else if (win.trace and equal(n, "wp_presentation")) {
         bind(&win.presentation, registry, id, &c.wp_presentation_interface, 1);
     } else if (equal(n, "wl_data_device_manager")) {
         bind(&win.clip.manager, registry, id, &c.wl_data_device_manager_interface, 1);
