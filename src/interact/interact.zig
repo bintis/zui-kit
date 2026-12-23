@@ -321,8 +321,9 @@ pub const Interact = struct {
                 const size = rows.end - rows.first;
                 i.hopped = i.hopped or (fast and 2 * moved >= size);
                 const held = got[0] <= rows.first and rows.end <= got[0] + got[1];
-                const past = i.drag.axis != null and !held;
-                const near_by: u64 = if (moved < size) 8 else 2;
+                const hops = moved >= size and i.layout.eyed(sc.id, node.id) != null;
+                const past = !held and (hops or i.drag.axis != null);
+                const near_by: u64 = if (moved < size) 8 else 0;
                 const lead = if (past) near_by else 16 + @min(moved, size / 2);
                 const lo = rows.first -| lead;
                 const hi = @min(wl.total, rows.end +| lead);
@@ -1146,8 +1147,11 @@ test "a covered list asks one more frame when its rows move and sends its top ro
         i.setScenes(&scenes);
     }
     try std.testing.expect(i.hopped);
-    i.drag.axis = 1;
-    for ([_]u64{ 120, 125 }, [_][3]u64{ .{ 118, 135, 0 }, .{ 117, 146, 0 } }) |first, want| {
+    try map.put(l.gpa, 0, .{});
+    for ([_]?u1{ 1, 1, null }, [_]u64{ 120, 125, 140 }, [_][3]u64{
+        .{ 120, 133, 0 }, .{ 117, 146, 0 }, .{ 140, 153, 0 },
+    }) |axis, first, want| {
+        i.drag.axis = axis;
         map.getPtr(hash(0, "list")).?.rows = .{ .first = first, .end = first + 13 };
         i.setScenes(&scenes);
         try std.testing.expectEqual(want, mock.rows.?);
