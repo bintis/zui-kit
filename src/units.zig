@@ -39,6 +39,7 @@ pub const FramePacer = struct {
     }
 };
 const fade_step_ns = 17 * std.time.ns_per_ms;
+const fade_lead_ns = 3 * std.time.ns_per_ms;
 
 pub const FrameGate = struct {
     wanted: bool = false,
@@ -87,7 +88,7 @@ pub const FrameGate = struct {
     pub fn spareNs(g: FrameGate, now_ns: u64, period_ns: u64) u64 {
         const shown_ns = @max(now_ns, (g.vsync_ns orelse 0) + period_ns);
         const slots = @max(1, fade_step_ns / @max(period_ns, 1));
-        return shown_ns + slots * period_ns - period_ns / 4;
+        return shown_ns + slots * period_ns -| fade_lead_ns;
     }
 
     pub fn wait(g: FrameGate, bound_ms: u64) u64 {
@@ -448,10 +449,10 @@ test "FramePacer paces frames, locks phase on late ticks, and yields to urgent i
     try std.testing.expectEqual(@as(?u64, null), p.due(tick + 2 * period, 0));
 }
 
-test "a fade frame starts a quarter period before the refresh of the next sixtieth second" {
+test "a fade frame starts three milliseconds before the refresh of the next sixtieth second" {
     var g: FrameGate = .{};
-    const p = [_]u64{ 4_000_000, 8_000_000, 16_000_000 };
-    for (p, [_]u64{ 15_000_000, 14_000_000, 12_000_000 }) |period_ns, wait_ns| {
+    const wait_ns = 13_000_000;
+    for ([_]u64{ 4_000_000, 8_000_000, 16_000_000 }) |period_ns| {
         g.vsync_ns = null;
         const now_ns = 3 * period_ns;
         try std.testing.expectEqual(now_ns + wait_ns, g.spareNs(now_ns, period_ns));
