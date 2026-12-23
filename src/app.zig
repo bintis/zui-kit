@@ -955,12 +955,12 @@ pub const Driver = struct {
         if (@hasField(window.Window, "input_ns")) d.window.input_ns = d.interact.input_ns;
         d.window.presented(d.painter.shown.drawn);
         if (d.painter.shown.drawn) {
+            if (d.sent[0] == 0) d.noteSent();
             if (d.tap_ns == d.interact.input_ns and d.fed_ns != d.tap_ns)
                 trace_lines.tellTap(d.tap_ns, ns, units.clock(.MONOTONIC), d.idle);
             d.fed_ns = d.interact.input_ns;
             d.moves.drew(ns);
             d.hoverShown(ns);
-            if (d.sent[0] == 0) d.noteSent();
         }
         defer if (d.painter.shown.drawn and !d.reported) {
             d.drawn = true;
