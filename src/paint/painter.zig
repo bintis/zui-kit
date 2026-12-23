@@ -30,6 +30,7 @@ const layer_limit = 8;
 const icon_ops = 256;
 const keep_bytes = 64 << 10;
 const cover_wait_ns = 1500 * std.time.ns_per_us;
+const slow_us = 3500;
 
 const Push = struct { tag: zui.Tag = 0, group: zui.Group };
 const Op = union(enum) { item: struct { tag: zui.Tag, value: zui.Item }, push: Push, pop };
@@ -82,10 +83,12 @@ pub const Painter = struct {
     covers_until_ns: u64 = 0,
     answers: bool = false,
     begun_ns: u64 = 0,
+    paint_cpu: u64 = 0,
+    image: [3]u64 = @splat(0),
     held: zui.Memory = .{},
     parked: u64 = 0,
     adopted: usize = 0,
-    reads: [2]u64 = @splat(0),
+    reads: [3]u64 = @splat(0),
     stage: Stage = .{},
 
     pub fn open(gpa: Allocator, trace: bool, win: *window.Window) paint.Error!*Painter {
@@ -142,6 +145,7 @@ pub const Painter = struct {
         p.dirty = false;
         p.absent[0].count = 0;
         p.begun_ns = units.clock(.MONOTONIC);
+        p.paint_cpu = units.clock(.THREAD_CPUTIME_ID);
         p.covers_until_ns = if (p.answers) p.begun_ns + cover_wait_ns else 0;
         p.due_ns = std.math.maxInt(u64);
         for (damage) |rect| {
@@ -162,7 +166,7 @@ pub const Painter = struct {
             whole = false;
         };
         p.flip();
-        if (!p.answers and p.reads[0] != 0) {
+        if (!p.answers and p.reads[0] != 0 and p.reads[2] != p.begun_ns) {
             const values = .{ p.reads[0], p.reads[1] / 1000, p.canvas.atlas.textures.dropped };
             const line = "{d} covers read by the paint in {d} us, {d} left the GPU memory so far";
             std.log.scoped(.app).info(line, values);
@@ -173,6 +177,7 @@ pub const Painter = struct {
 
     pub fn show(p: *Painter) void {
         p.dirty = false;
+        p.paint_cpu = units.clock(.THREAD_CPUTIME_ID);
         if (!p.unchanged()) return p.flip();
         p.shown.drawn = false;
         p.shown.instances, p.shown.draws = .{ 0, 0 };
@@ -209,8 +214,33 @@ pub const Painter = struct {
         p.cleared = color;
         const was = units.meter.enter(.submit);
         defer _ = units.meter.enter(was);
+        const sent_cpu = units.clock(.THREAD_CPUTIME_ID);
         p.shown = p.canvas.frame(units.clock(.MONOTONIC), color);
+        if (p.shown.drawn) p.tellImage(sent_cpu);
         if (p.trace and p.shown.drawn) p.tracePresent();
+    }
+
+    fn tellImage(p: *Painter, sent_cpu: u64) void {
+        const cpu, const ns, const faults = p.image;
+        const us = std.time.ns_per_us;
+        p.image = .{
+            units.clock(.THREAD_CPUTIME_ID),
+            units.clock(.MONOTONIC),
+            units.faults(.thread),
+        };
+        const all_us = (p.image[0] - cpu) / us;
+        if (cpu == 0 or all_us <= slow_us) return;
+        const line = "image at {d} ns: {d} us of CPU in {d} us, {d} before the paint, " ++
+            "{d} in the paint, {d} to send it, pages in {d}";
+        std.log.scoped(.app).info(line, .{
+            p.image[1],
+            all_us,
+            (p.image[1] - ns) / us,
+            (p.paint_cpu -| cpu) / us,
+            (sent_cpu - p.paint_cpu) / us,
+            (p.image[0] - sent_cpu) / us,
+            p.image[2] - faults,
+        });
     }
 
     pub fn setAccess(p: *Painter, access: glass_mod.Access) void {
@@ -740,7 +770,8 @@ pub const Painter = struct {
 
     pub fn pictureRead(p: *Painter, key: []const u8, path: []const u8) bool {
         const from_ns = units.clock(.MONOTONIC);
-        if (from_ns >= p.covers_until_ns) return false;
+        const most_ns: u64 = if (p.answers) cover_wait_ns else cover_wait_ns / 3;
+        if (from_ns -| p.begun_ns >= most_ns) return false;
         const file = pictures.BlockFile.find(p.gpa, path) orelse return false;
         defer file.end();
         const size = [2]u32{ file.shape.width, file.shape.height };
@@ -748,6 +779,7 @@ pub const Painter = struct {
         if (!made) return false;
         p.reads[0] += 1;
         p.reads[1] += units.clock(.MONOTONIC) -| from_ns;
+        p.reads[2] = p.begun_ns;
         return true;
     }
 
