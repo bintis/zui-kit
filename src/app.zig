@@ -32,7 +32,6 @@ const quiet_ns = 2 * std.time.ns_per_s;
 const look_ns = 3 * std.time.ns_per_ms;
 const never = std.math.maxInt(u64);
 const fault_step = 256;
-pub const frame_keep: std.heap.ArenaAllocator.ResetMode = .{ .retain_with_limit = 256 * 1024 };
 
 pub const Error = loop.AddTimerError || loop.WatchError || loop.InitError || window.Error;
 
@@ -904,7 +903,8 @@ pub const Driver = struct {
             d.layout.due = std.math.inf(f64);
             d.layout.busy = false;
             const held = ns -| d.interact.input_ns < quiet_ns;
-            _ = d.frame_arena.reset(if (held) .retain_capacity else frame_keep);
+            const keep: usize = if (held) 768 * 1024 else 256 * 1024;
+            _ = d.frame_arena.reset(.{ .retain_with_limit = keep });
             d.interact.setScenes(&.{});
             const f = d.interact.focus_ref;
             d.layout.mark(&d.layout.focus, if (f) |r| r.scene else 0, if (f) |r| r.id else null);
