@@ -184,6 +184,7 @@ pub const Driver = struct {
     ends: [2]u64 = @splat(0),
     idle: [2]u64 = @splat(0),
     moves: interact_module.Moves = .{},
+    told: trace_lines.Owners = .{},
     faults: u64 = 0,
     refitting: bool = false,
     rest_step: u8 = 0,
@@ -500,8 +501,8 @@ pub const Driver = struct {
         }
         const resumed = d.refitting and d.rest_step == 0;
         d.rest_step += 1;
-        const begun = if (d.trace) units.clock(.MONOTONIC) else 0;
         const from_ns = units.clock(.MONOTONIC);
+        const calm_ns = from_ns -| d.interact.input_ns;
         defer d.idle = .{ from_ns, units.clock(.MONOTONIC) };
         const faulted = if (d.trace) units.faults(.thread) else 0;
         switch (d.rest_step) {
@@ -516,10 +517,10 @@ pub const Driver = struct {
             },
             2 => {
                 d.warmGlass();
-                const quiet = units.clock(.MONOTONIC) -| d.interact.input_ns >= quiet_ns;
-                for (&d.painter.canvas.scenes) |*s| paint.Painter.fitScene(s, quiet) catch |err| {
-                    log.warn("the scene lists keep their size: {s}", .{@errorName(err)});
-                };
+                for (&d.painter.canvas.scenes) |*s| {
+                    paint.Painter.fitScene(s, calm_ns >= quiet_ns) catch |err|
+                        log.warn("the scene lists keep their size: {s}", .{@errorName(err)});
+                }
             },
             3 => {
                 if (d.text.fonts.wanted_n != 0) d.requestFrame();
@@ -527,19 +528,20 @@ pub const Driver = struct {
             },
             else => {
                 if (d.host.rest) |f| f(d.host.context);
+                d.told.tell(d.owners());
                 if (d.release_timer) |t| d.events.disarm(t);
                 d.storePipelines();
             },
         }
         if (d.trace) std.debug.print("rest\tstep={d}\tus={d}\tminflt={d}\n", .{
             d.rest_step,
-            (units.clock(.MONOTONIC) -| begun) / std.time.ns_per_us,
+            (units.clock(.MONOTONIC) -| from_ns) / std.time.ns_per_us,
             units.faults(.thread) -| faulted,
         });
         if (resumed or d.rest_step == 4) d.rest_step = 0;
         if (d.rest_step != 0) return d.events.arm(d.rest_timer, release_ms);
-        d.events.disarm(d.rest_timer);
-        if (d.refitting) d.events.arm(d.rest_timer, features.active.rest_ms);
+        const ms = if (d.refitting) features.active.rest_ms else loop.ceilMs(quiet_ns -| calm_ns);
+        if (ms == 0) d.events.disarm(d.rest_timer) else d.events.arm(d.rest_timer, ms);
         if (d.trace) d.traceMemory(!resumed);
     }
 
@@ -629,9 +631,8 @@ pub const Driver = struct {
         const q = d.decoder orelse return sum;
         while (!q.lock.tryLock()) std.atomic.spinLoopHint();
         defer q.lock.unlock();
-        for (q.done.items) |ask| if (ask.image) |image| {
-            if (!image.borrowed) sum.decoded += image.data.len;
-        };
+        for (q.done.items) |ask| if (ask.image) |image|
+            sum.decoded += if (image.borrowed) 0 else image.data.len;
         return sum;
     }
 
@@ -672,8 +673,7 @@ pub const Driver = struct {
         if (!d.ready) return null;
         const mono = units.clock(.MONOTONIC);
         d.due_ns = @min(d.due_ns, d.painter.due_ns);
-        if (d.painter.due_ns <= mono) d.interact.arrival = true;
-        if (d.painter.due_ns <= mono) d.painter.due_ns = never;
+        if (d.painter.due_ns <= mono) d.interact.arrival, d.painter.due_ns = .{ true, never };
         if (d.due_ns == never) return null;
         if (d.due_ns > mono) return now + @as(i64, @intCast(loop.ceilMs(d.due_ns - mono)));
         d.due_ns = never;

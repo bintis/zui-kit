@@ -65,6 +65,22 @@ pub const Owners = struct {
     xkb: i64 = 0,
     vulkan: u64 = 0,
     maps: u64 = 0,
+
+    pub fn tell(told: *Owners, now: Owners) void {
+        var moved = false;
+        inline for (@typeInfo(Owners).@"struct".field_names) |name| {
+            const step = @as(i128, @field(now, name)) - @field(told, name);
+            moved = moved or @abs(step) >= 128 * 1024;
+        }
+        if (!moved) return;
+        told.* = now;
+        var buffer: [512]u8 = undefined;
+        var w: std.Io.Writer = .fixed(&buffer);
+        units.writeFields(&w, now) catch return;
+        const line = "memory owners at rest: {d} KiB of heap in use{s}";
+        const heap = @divTrunc(units.heapInUse(), 1024);
+        std.log.scoped(.app).info(line, .{ heap, w.buffered() });
+    }
 };
 
 pub fn writeOwners(w: *std.Io.Writer, heap: units.Heap, kit: Owners) std.Io.Writer.Error!void {
@@ -115,6 +131,14 @@ test "a frame trace line keeps its seven leading fields, names each phase, then 
     };
     try writeFrame(&w, @splat(most), &spent, full, top);
     try std.testing.expect(std.mem.endsWith(u8, w.buffered(), "\n"));
+}
+
+test "the owners at rest are told again only after one of them moves by 128 KiB" {
+    var told: Owners = .{ .boxes = 300 * 1024 };
+    told.tell(.{ .boxes = 173 * 1024 });
+    try std.testing.expectEqual(@as(u64, 300 * 1024), told.boxes);
+    told.tell(.{ .boxes = 172 * 1024 });
+    try std.testing.expectEqual(@as(u64, 172 * 1024), told.boxes);
 }
 
 test "a memory trace line ends with the heap values, the kit owners and the notes of the host" {
