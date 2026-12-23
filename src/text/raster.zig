@@ -258,7 +258,7 @@ pub const Ring = struct {
         const cpu, const seen = .{ units.clock(.THREAD_CPUTIME_ID), units.faults(.thread) };
         const made = r.make(gpa, job);
         const took = units.clock(.MONOTONIC) -| begun;
-        if (took > std.time.ns_per_ms) log.info("a glyph job took {d} us, cpu {d} us, faults {d}", .{
+        if (took > std.time.ns_per_ms) log.info("a glyph job took {d} us, cpu {d}, faults {d}", .{
             took / 1000,
             (units.clock(.THREAD_CPUTIME_ID) -| cpu) / 1000,
             units.faults(.thread) -| seen,
