@@ -102,6 +102,20 @@ pub const Tray = struct {
         if (tray.host) |host| try host.update();
     }
 
+    pub fn rehearse(tray: *Tray) void {
+        const host = tray.host orelse return;
+        var failure: dbus.Failure = undefined;
+        _ = host.connection.call(
+            tray.options.bus_name,
+            sni.item_path,
+            sni.item_interface,
+            "ContextMenu",
+            &.{ .{ .int32 = 0 }, .{ .int32 = 0 } },
+            .init(host, Host.rehearsed),
+            &failure,
+        ) catch return;
+    }
+
     fn choose(tray: *Tray) Allocator.Error!void {
         if (tray.host) |host| if (host.closed) {
             tray.host = null;
@@ -265,7 +279,8 @@ const Host = struct {
 
     fn counts(host: *Host) [3]u64 {
         const cpu = units.clock(.THREAD_CPUTIME_ID);
-        return .{ host.tray.loop.now(), cpu, units.faults(.thread) };
+        const usage = std.posix.getrusage(std.posix.rusage.THREAD);
+        return .{ host.tray.loop.now(), cpu, @intCast(usage.majflt) };
     }
 
     fn register(host: *Host, report: bool) void {
@@ -295,6 +310,8 @@ const Host = struct {
             .failure => |failure| .{ .failure = failure },
         });
     }
+
+    fn rehearsed(_: *Host, _: dbus.Outcome([]const dbus.Value)) void {}
 
     fn registerTimedOut(host: *Host) void {
         const tray = host.tray;
@@ -374,7 +391,7 @@ const Host = struct {
                 call.reply(result.reply);
                 const from, const to = .{ host.joined, host.counts() };
                 const line = "the caller joined the bus {d} us before the call: " ++
-                    "cpu {d} us, pages in {d} since then, answered {d} us after the wake";
+                    "cpu {d} us, disk pages {d} since then, answered {d} us after the wake";
                 std.log.scoped(.tray).info(line, .{
                     (to[0] -| from[0]) / std.time.ns_per_us,
                     (to[1] -| from[1]) / std.time.ns_per_us,

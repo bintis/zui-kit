@@ -190,7 +190,7 @@ pub const Driver = struct {
     stale: bool = true,
     drawn: bool = false,
     reported: bool = false,
-    show_ns: u64 = 0,
+    show: [3]u64 = @splat(0),
     trace: bool = false,
     closing: bool = false,
     blur_offered: bool = false,
@@ -350,7 +350,8 @@ pub const Driver = struct {
         d.drawn = false;
         d.reported = false;
         d.tipped = true;
-        d.show_ns = units.clock(.MONOTONIC);
+        const cpu = units.clock(.THREAD_CPUTIME_ID);
+        d.show = .{ units.clock(.MONOTONIC), cpu, units.faults(.thread) };
         if (d.ready) d.painter.canvas.target.whole = true;
         d.window.show();
         if (d.decoder != null) d.wake.wake();
@@ -946,11 +947,16 @@ pub const Driver = struct {
         defer if (d.painter.shown.drawn and !d.reported) {
             d.drawn = true;
             d.reported = true;
-            if (d.show_ns != 0) log.info("window shown: frame {d} us, configure {d} us", .{
-                (units.clock(.MONOTONIC) - d.show_ns) / std.time.ns_per_us,
-                (ns -| d.show_ns) / std.time.ns_per_us,
+            const line = "window shown at {d} ns: frame {d} us, configure {d} us, " ++
+                "cpu {d} us, pages in {d}";
+            if (d.show[0] != 0) log.info(line, .{
+                d.show[0],
+                (units.clock(.MONOTONIC) - d.show[0]) / std.time.ns_per_us,
+                (ns -| d.show[0]) / std.time.ns_per_us,
+                (units.clock(.THREAD_CPUTIME_ID) - d.show[1]) / std.time.ns_per_us,
+                units.faults(.thread) - d.show[2],
             });
-            d.show_ns = 0;
+            d.show[0] = 0;
             if (d.host.first_drawn) |cb| cb(d.host.context);
         };
         if (d.trace and drawn) {
