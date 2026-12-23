@@ -4,7 +4,6 @@ const std = @import("std");
 const linux = std.os.linux;
 const c = @import("wayland");
 const L = @import("linux.zig");
-const units = @import("../units.zig");
 
 const Surface = ?*c.struct_wl_surface;
 const Layer = ?*c.struct_zwlr_layer_surface_v1;
@@ -26,10 +25,7 @@ pub const State = struct {
     namespace: []const u8 = "",
     at: [2]i32 = @splat(0),
     output: ?usize = null,
-    renew_ns: u64 = 0,
     drawn: bool = false,
-    covered: bool = false,
-    seen: ?*c.struct_wl_callback = null,
     dismiss: [8]Dismiss = undefined,
     count: usize = 0,
     hover_dismiss: bool = false,
@@ -44,7 +40,6 @@ const popup_listener = L.listener(
     .{ .configure = &popupConfigure, .closed = &popupClosed },
 );
 const dismiss_listener = L.listener(Listener, .{ .configure = &dismissConfigure });
-const seen_listener = L.listener(c.struct_wl_callback_listener, .{ .done = &popupSeen });
 const Role = struct { name: [*:0]const u8, listener: *const Listener, cover: bool };
 const output_listener = L.listener(c.struct_zxdg_output_v1_listener, .{
     .logical_position = &outputPosition,
@@ -141,16 +136,6 @@ pub fn create(win: *L.Window, output: ?usize) error{Unavailable}!void {
     c.wl_surface_commit(p.parent);
 }
 
-pub fn renew(win: *L.Window) void {
-    const p = &win.popup;
-    if (units.clock(.MONOTONIC) < p.renew_ns) {
-        if (win.timer) |t| win.events.armAt(t, p.renew_ns);
-        return;
-    }
-    create(win, p.output) catch {};
-    win.flush();
-}
-
 pub fn aim(win: *L.Window) error{Unavailable}!void {
     const p = &win.popup;
     if ((p.at[0] != 0 or p.at[1] != 0) and locate(win)) {
@@ -158,7 +143,7 @@ pub fn aim(win: *L.Window) error{Unavailable}!void {
     }
     const spot = place(&p.boxes, p.at, win.width);
     const same = p.count == 1 or (spot.output != null and spot.output == p.output);
-    if (p.layer == null or p.renew_ns != 0 or !same) try create(win, spot.output);
+    if (p.layer == null or !same) try create(win, spot.output);
     c.zwlr_layer_surface_v1_set_anchor(p.layer, if (spot.output == null) 1 | 8 else 1 | 4);
     c.zwlr_layer_surface_v1_set_margin(p.layer, 48, 8, 0, spot.left);
 }
@@ -190,24 +175,12 @@ pub fn place(boxes: []const [4]i32, at: [2]i32, width: u32) Place {
 pub fn sync(win: *L.Window) void {
     const p = &win.popup;
     if (!p.drawn) return;
-    if (!p.covered and p.seen == null) {
-        p.seen = c.wl_surface_frame(p.parent);
-        _ = c.wl_callback_add_listener(p.seen, &seen_listener, win);
-    }
+    for (p.dismiss[0..p.count]) |d| c.wl_surface_commit(d.surface);
     c.wp_viewport_set_destination(p.viewport, @intCast(win.width), @intCast(win.height));
     c.wl_surface_attach(p.parent, p.buffer, 0, 0);
     c.wl_surface_damage(p.parent, 0, 0, @intCast(win.width), @intCast(win.height));
     c.wl_surface_commit(p.parent);
     c.wl_subsurface_set_desync(p.child);
-}
-
-fn popupSeen(data: ?*anyopaque, callback: ?*c.struct_wl_callback, _: u32) callconv(.c) void {
-    const win = L.self(data);
-    const p = &win.popup;
-    c.wl_callback_destroy(callback);
-    p.seen, p.covered = .{ null, true };
-    for (p.dismiss[0..p.count]) |d| c.wl_surface_commit(d.surface);
-    win.flush();
 }
 
 pub fn owns(win: *L.Window, surface: ?*anyopaque) bool {
@@ -264,13 +237,11 @@ fn dismissConfigure(
     c.wp_viewport_set_destination(d.viewport, @intCast(@max(width, 1)), @intCast(@max(height, 1)));
     c.wl_surface_attach(d.surface, d.win.popup.buffer, 0, 0);
     c.wl_surface_damage(d.surface, 0, 0, @intCast(width), @intCast(height));
-    if (d.win.popup.covered) c.wl_surface_commit(d.surface);
+    if (d.win.popup.drawn) c.wl_surface_commit(d.surface);
 }
 
 pub fn unmap(win: *L.Window) void {
     const p = &win.popup;
-    if (p.seen) |v| c.wl_callback_destroy(v);
-    p.seen, p.covered = .{ null, false };
     for (p.dismiss[0..p.count]) |d| {
         if (d.layer) |v| c.zwlr_layer_surface_v1_destroy(v);
         if (d.viewport) |v| c.wp_viewport_destroy(v);
@@ -282,7 +253,6 @@ pub fn unmap(win: *L.Window) void {
     if (p.parent) |v| c.wl_surface_destroy(v);
     p.child, p.layer, p.viewport, p.parent = .{ null, null, null, null };
     p.count = 0;
-    p.renew_ns = 0;
     p.drawn = false;
     p.hover_dismiss = false;
 }
