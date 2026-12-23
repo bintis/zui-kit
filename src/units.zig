@@ -82,6 +82,10 @@ pub const FrameGate = struct {
         if (drawn) g.shown_ns = g.begun_ns;
     }
 
+    pub fn spareNs(g: FrameGate, now_ns: u64, period_ns: u64) u64 {
+        return @max(now_ns, (g.vsync_ns orelse 0) + period_ns) + period_ns * 7 / 4;
+    }
+
     pub fn wait(g: FrameGate, bound_ms: u64) u64 {
         return if (g.silent < 2) bound_ms else bound_ms / 2;
     }
@@ -438,6 +442,14 @@ test "FramePacer paces frames, locks phase on late ticks, and yields to urgent i
     try std.testing.expectEqual(@as(?u64, p.gap_ns - period), p.due(tick + period, 0));
     try std.testing.expectEqual(tick, p.at_ns);
     try std.testing.expectEqual(@as(?u64, null), p.due(tick + 2 * period, 0));
+}
+
+test "a spare slot ends a quarter period before the second refresh after the frame is seen" {
+    var g: FrameGate = .{};
+    try std.testing.expectEqual(1_700, g.spareNs(1_000, 400));
+    g.vsync_ns = 900;
+    try std.testing.expectEqual(2_000, g.spareNs(1_000, 400));
+    try std.testing.expectEqual(2_200, g.spareNs(1_500, 400));
 }
 
 test "FrameGate draws the first frame at once and at most one frame per display refresh" {
