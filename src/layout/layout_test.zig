@@ -459,6 +459,8 @@ test "a scroll past the built rows asks for the new rows before the layout and n
     try std.testing.expect(pointer.rowsDue(&i, pointer.rows_ns) == null);
     l.paced[1] = 3 * std.time.ns_per_ms;
     try std.testing.expect(pointer.rowsDue(&i, 0).? < pointer.rows_ns);
+    i.drag.axis, i.first_run = .{ 1, true };
+    try std.testing.expect(pointer.rowsDue(&i, 0) == null);
 }
 
 fn stampOf(node: *const Node) u64 {

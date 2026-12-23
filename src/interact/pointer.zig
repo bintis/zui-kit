@@ -800,7 +800,8 @@ pub fn scrollFrom(i: *Interact, from: Hit, delta: [2]f32, step: ?[2]f32) bool {
 
 pub fn rowsDue(i: *Interact, now_ns: u64) ?u64 {
     const until_ns = i.input_ns +| @min(rows_ns, commit_ns -| i.layout.paced[1]);
-    if (!i.layout.stale or now_ns >= until_ns) return null;
+    const begins = i.first_run and i.drag.axis != null;
+    if (begins or !i.layout.stale or now_ns >= until_ns) return null;
     if (i.layout.foresee(now_ns)) i.setScenes(i.scenes);
     for (i.scenes) |sc| for (sc.list) |*node| if (node.widget == .window_list) {
         const shown = i.layout.eyed(sc.id, node.id) orelse continue;

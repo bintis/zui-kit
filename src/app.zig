@@ -841,7 +841,7 @@ pub const Driver = struct {
         if (d.fed_ns != d.interact.input_ns or d.interact.drag.local) return null;
         if (d.interact.hover_ns != 0) return null;
         const period_ns = d.layout.lead_ns;
-        if (d.interact.gap_ns > period_ns + period_ns / 2) return null;
+        if (d.interact.drag.axis == null and d.interact.gap_ns > period_ns / 2 * 3) return null;
         const left_ns = d.fed_ns +| period_ns -| units.clock(.MONOTONIC);
         return if (left_ns > 0) left_ns else null;
     }
