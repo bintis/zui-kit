@@ -406,6 +406,8 @@ pub fn press(i: *Interact, arena: Allocator, p: window.Pointer) void {
     if (source) |s| i.assign(&i.drag.source, sc.id, sc.list[s.n].id);
     i.drag.start = i.point;
     if (comptime glass) if (t) |v| grasp(i, v, source == null);
+    const told = i.touch.count == 0 and sc.handler != null;
+    if (t) |v| if (told and i.interactive(v, .down)) i.send(arena, v.s, v.n, .down, .{});
 }
 
 fn heading(i: *const Interact, h: Hit, p: [2]f32) ?struct { head: Head, cell: u32 } {
@@ -1512,6 +1514,7 @@ test "a pointer runs hover actions on entry only; a press on an activate row mar
         .{ .id = "add", .event = .hover, .act = .set },
         .{ .id = "next", .event = .press, .act = .toggle },
         .{ .id = "row", .event = .activate, .act = .toggle },
+        .{ .id = "row", .event = .down, .act = .call },
     };
     var v: Stub = .{ .rules = &rules };
     var state = std.heap.ArenaAllocator.init(gpa);
@@ -1576,6 +1579,13 @@ test "a pointer runs hover actions on entry only; a press on an activate row mar
     try std.testing.expect(i.takeArrival() and !i.stale);
     release(i, arena, .{ .x = 50, .y = 65, .button = 1 });
     try std.testing.expect(i.press == null and v.flag);
+    for ([_]u8{ 0, 1 }, [_][]const u8{ "row", "" }) |touches, sent| {
+        probe.sent = "";
+        i.clicked_ms = 0;
+        i.touch.count = touches;
+        press(i, arena, .{ .x = 50, .y = 65, .button = 1 });
+        try std.testing.expectEqualStrings(sent, probe.sent);
+    }
 }
 
 test "a press and a release ask for a frame at once and keep the look while an answer is due" {

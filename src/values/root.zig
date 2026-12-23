@@ -26,6 +26,7 @@ pub const Event = enum(u16) {
     drop,
     drag,
     hover,
+    down,
 };
 
 pub const Input = struct {
