@@ -682,7 +682,7 @@ pub const Driver = struct {
     }
 
     pub fn timed(d: *Driver) void {
-        const now = wallMs() + 1;
+        const now = wallMs();
         var next: ?i64 = if (d.host.timed) |f| f(d.host.context, now) else null;
         const woken = d.waken(now);
         if (woken) |at| next = @min(next orelse at, at);
@@ -698,8 +698,8 @@ pub const Driver = struct {
         ) else false;
         const tip_due = d.tip_tracker.due_ms;
         if (tip_due != 0) next = @min(next orelse tip_due, tip_due);
-        if (next) |at| d.events.arm(d.change_timer, @intCast(@max(1, at - now)));
-        if (woken) |at| if (at == next) d.events.armAt(d.change_timer, d.due_ns);
+        if (next) |at| d.events.armAt(d.change_timer, if (woken != at) units.clock(.MONOTONIC) +|
+            @as(u64, @intCast(@max(1, at - now))) *| std.time.ns_per_ms else d.due_ns);
         d.tipped = d.tipped or changed;
         if (changed) d.window.requestFrame(0);
     }

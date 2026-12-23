@@ -51,6 +51,8 @@ pub fn tellHover(from_ns: u64, start_ns: u64, now_ns: u64, sent_ms: u32) void {
     std.log.scoped(.app).info(line, .{ from_ns, (start_ns -| from_ns) / us, took_us, sent_ms });
 }
 
+threadlocal var rested: [2]u64 = @splat(0);
+
 pub const Owners = struct {
     faces: u64 = 0,
     layouts: u64 = 0,
@@ -67,6 +69,12 @@ pub const Owners = struct {
     maps: u64 = 0,
 
     pub fn tell(told: *Owners, now: Owners) void {
+        const at: [2]u64 = .{ units.clock(.MONOTONIC), units.clock(.THREAD_CPUTIME_ID) };
+        std.log.scoped(.app).info("render thread at rest: {d} us of CPU in the last {d} ms", .{
+            (at[1] - rested[1]) / std.time.ns_per_us,
+            (at[0] - rested[0]) / std.time.ns_per_ms,
+        });
+        rested = at;
         var moved = false;
         inline for (@typeInfo(Owners).@"struct".field_names) |name| {
             const step = @as(i128, @field(now, name)) - @field(told, name);
@@ -77,6 +85,7 @@ pub const Owners = struct {
         var buffer: [512]u8 = undefined;
         var w: std.Io.Writer = .fixed(&buffer);
         units.writeFields(&w, now) catch return;
+        writeNotes(&w) catch return;
         const line = "memory owners at rest: {d} KiB of heap in use{s}";
         const heap = @divTrunc(units.heapInUse(), 1024);
         std.log.scoped(.app).info(line, .{ heap, w.buffered() });
@@ -86,12 +95,16 @@ pub const Owners = struct {
 pub fn writeOwners(w: *std.Io.Writer, heap: units.Heap, kit: Owners) std.Io.Writer.Error!void {
     try units.writeFields(w, heap);
     try units.writeFields(w, kit);
+    try writeNotes(w);
+    try w.writeByte('\n');
+}
+
+fn writeNotes(w: *std.Io.Writer) std.Io.Writer.Error!void {
     for (&units.notes) |*slot| if (slot.load(.acquire)) |told| {
         for (told.names, &told.bytes) |name, *bytes| {
             if (name.len != 0) try w.print("\t{s}={d}", .{ name, bytes.load(.monotonic) });
         }
     };
-    try w.writeByte('\n');
 }
 
 test "a frame trace line keeps its seven leading fields, names each phase, then the frame times" {
