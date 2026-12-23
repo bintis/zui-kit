@@ -631,8 +631,8 @@ pub const Driver = struct {
         const q = d.decoder orelse return sum;
         while (!q.lock.tryLock()) std.atomic.spinLoopHint();
         defer q.lock.unlock();
-        for (q.done.items) |ask| if (ask.image) |image|
-            sum.decoded += if (image.borrowed) 0 else image.data.len;
+        for (q.done.items) |ask|
+            sum.decoded += if (ask.image) |i| (if (i.borrowed) 0 else i.data.len) else 0;
         return sum;
     }
 
