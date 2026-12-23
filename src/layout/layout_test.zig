@@ -1429,3 +1429,21 @@ test "a node that shows only on hover is shown when the touch layout has no hove
     } else null;
     try std.testing.expectApproxEqAbs(@as(f32, 0.75), seen.?, 0.001);
 }
+
+test "a scene that lost its last scroll area before the rest is arranged again after it" {
+    var l: Layout = .{ .gpa = std.testing.allocator, .texts = undefined };
+    defer dropScenes(&l);
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var all = [_]Node{
+        fixtures.node("root", .container, &fixtures.plain),
+        fixtures.node("row", .container, &fixtures.plain),
+    };
+    adopt(&all);
+    _ = arranged(&l, arena.allocator(), &all);
+    try l.scenes.getPtr(1).?.map.put(l.gpa, hash(0, "list"), .{});
+    _ = arranged(&l, arena.allocator(), &all);
+    try std.testing.expectEqual(null, l.find(1, "list"));
+    l.rest();
+    try std.testing.expectEqual(2, arranged(&l, arena.allocator(), &all).len);
+}
