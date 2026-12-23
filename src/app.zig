@@ -952,7 +952,7 @@ pub const Driver = struct {
         }
         d.settle(d.interact.paint(), begun, ns);
         if (d.painter.shown.drawn) d.cost_ns = @min(units.clock(.MONOTONIC) -| ns, look_ns / 2);
-        if (d.due_ns == never) d.timed();
+        if (d.due_ns == never) d.events.armAt(d.change_timer, ns);
     }
 
     fn hostTheme(d: *Driver) ?tokens.Theme {
@@ -1045,7 +1045,7 @@ pub const Driver = struct {
         if (spare) d.due_ns = gate.spareNs(units.clock(.MONOTONIC), d.layout.lead_ns, pace_ns);
         d.images.faded(spare, d.painter.moving(), ns, d.window);
         if (step_ns != never and !spare) d.window.requestFrame(step_ms);
-        if (spare or d.painter.due_ns != never) d.timed();
+        if (spare or d.painter.due_ns != never) d.events.armAt(d.change_timer, ns);
         const going = d.painter.moving() or @min(step_ns, d.painter.due_ns) != never;
         d.text.fonts.releaseInked(going or again);
         const long = going and ns -| d.interact.input_ns > quiet_ns;

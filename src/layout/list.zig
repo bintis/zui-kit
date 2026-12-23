@@ -315,6 +315,17 @@ pub fn widen(l: *layout.Layout, again: bool) bool {
     return short;
 }
 
+pub fn indexOf(nodes: []const types.Node, id: []const u8) u32 {
+    if (id.len == 0) return types.none;
+    for (nodes, 0..) |*node, n| if (std.mem.eql(u8, node.id, id)) return @intCast(n);
+    return types.none;
+}
+
+pub fn hoverOf(l: *const layout.Layout, scene: u32, nodes: []const types.Node) u32 {
+    const host = if (l.host.scene == scene) l.host.id else "";
+    return indexOf(nodes, if (l.hover.scene == scene) l.hover.id else host);
+}
+
 pub fn settled(
     l: *const layout.Layout,
     scene: u32,
@@ -336,8 +347,17 @@ pub fn settled(
         if (std.mem.indexOfScalar(bool, &tracks, true) != null) return 0;
     }
     var fonts: u32 = 0;
-    for (nodes, boxes) |*node, *box| {
+    var lit: u64 = 0;
+    var c: layout.Ctx = undefined;
+    c.all, c.hover = .{ nodes, hoverOf(l, scene, nodes) };
+    sc.hover = c.hover;
+    for (nodes, boxes, 0..) |*node, *box, n| {
         if (node.widget == .custom and node.widget.custom.measure != null) return 0;
+        const opened = node.widget == .popup and node.widget.popup.open;
+        if (opened) lit = layout.hash(lit, std.mem.asBytes(&c.hover));
+        if (node.style.motion) |m| if (m.hover) |*h| if (c.hovered(@intCast(n), h.ancestor)) {
+            lit = layout.hash(lit, std.mem.asBytes(&n));
+        };
         if (node.label.len == 0) continue;
         fonts = l.texts.revision;
         l.texts.touch(box.text);
@@ -348,10 +368,8 @@ pub fn settled(
     const sizes = l.safeInsets() ++ l.insets ++ l.grid ++
         [_]f32{ r.x, r.y, r.w, r.h, l.zoom, l.scale, l.touch.min_press_pt };
     var sum = layout.hash(layout.hash(0, std.mem.asBytes(&marks)), std.mem.asBytes(&sizes));
-    inline for (.{ &l.hover, &l.host, &l.focus }) |marked| {
-        sum = layout.hash(sum, if (marked.scene == scene) marked.id else "");
-    }
-    return sum | 1;
+    sum = layout.hash(sum, if (l.focus.scene == scene) l.focus.id else "");
+    return layout.hash(sum, std.mem.asBytes(&lit)) | 1;
 }
 
 test "the first layout of a grid gives per_row columns that fill the width" {

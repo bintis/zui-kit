@@ -1925,17 +1925,8 @@ pub const Layout = struct {
             flat[cursor[node.parent]] = @intCast(i);
             cursor[node.parent] += 1;
         };
-        sc.hover, sc.focus = .{ types.none, types.none };
-        const host = if (l.host.scene == task.scene) l.host.id else "";
-        const wanted = if (l.hover.scene == task.scene) l.hover.id else host;
-        const focused = if (l.focus.scene == task.scene) l.focus.id else "";
-        for (task.list, 0..) |*node, i| {
-            const hover_left = wanted.len > 0 and sc.hover == types.none;
-            const focus_left = focused.len > 0 and sc.focus == types.none;
-            if (!hover_left and !focus_left) break;
-            if (hover_left and std.mem.eql(u8, node.id, wanted)) sc.hover = @intCast(i);
-            if (focus_left and std.mem.eql(u8, node.id, focused)) sc.focus = @intCast(i);
-        }
+        sc.hover = list.hoverOf(l, task.scene, task.list);
+        sc.focus = list.indexOf(task.list, if (l.focus.scene == task.scene) l.focus.id else "");
         var c: Ctx = .{
             .l = l,
             .arena = arena,
