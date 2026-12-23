@@ -131,6 +131,7 @@ pub fn rehearse(inter: *interact_module.Interact) void {
     target.whole = true;
     _ = inter.paint();
     inter.win.presented(painter.shown.drawn);
+    target.settle();
     if (target.begin()) |_| {} else |err| log.warn("no image in advance: {t}", .{err});
     target.settle();
     _ = target.trim(0);
