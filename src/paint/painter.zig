@@ -82,6 +82,7 @@ pub const Painter = struct {
     counted: bool = false,
     covers: ?struct { *paint.decoder.Queue, loop.WakerRef } = null,
     covers_until_ns: u64 = 0,
+    left_ns: u64 = 0,
     answers: bool = false,
     begun_ns: u64 = 0,
     paint_cpu: u64 = 0,
@@ -775,11 +776,15 @@ pub const Painter = struct {
         _ = p.canvas.pictureUse(key);
     }
 
+    pub fn isShut(p: *const Painter, now_ns: u64) bool {
+        const until_ns = p.covers_until_ns;
+        return p.answers and p.left_ns != until_ns and now_ns >= until_ns +| cover_late_ns;
+    }
+
     pub fn pictureRead(p: *Painter, key: []const u8, path: []const u8) bool {
         const from_ns = units.clock(.MONOTONIC);
         const most_ns: u64 = if (p.answers) cover_wait_ns else cover_wait_ns / 3;
-        const over = p.answers and from_ns >= p.covers_until_ns +| cover_late_ns;
-        if (over or from_ns -| p.begun_ns >= most_ns) return false;
+        if (p.isShut(from_ns) or from_ns -| p.begun_ns >= most_ns) return false;
         const file = pictures.BlockFile.find(p.gpa, path) orelse return false;
         defer file.end();
         const size = [2]u32{ file.shape.width, file.shape.height };

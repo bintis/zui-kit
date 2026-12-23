@@ -58,7 +58,7 @@ fn urlsOf(node: *const Node) std.mem.SplitIterator(u8, .scalar) {
 pub fn again(i: *root.Interact) void {
     const hidden = if (@hasField(@TypeOf(i.win.*), "hidden")) i.win.hidden else false;
     i.arrival = i.arrival or hidden or !decoder.enabled;
-    if (!hidden) for (i.scenes) |sc| asks(i, sc);
+    if (!hidden) for (i.scenes) |sc| asks(i, sc, false);
 }
 
 pub fn arrive(i: *root.Interact, urls: []const []const u8) void {
@@ -94,11 +94,15 @@ pub fn missing(i: *root.Interact, scene: u32, node: *const Node) void {
     if (absent) missing(i, scene, node);
 }
 
-fn asks(i: *root.Interact, sc: root.Scene) void {
+fn asks(i: *root.Interact, sc: root.Scene, shut: bool) void {
     const past = i.passing and i.drag.axis != null and onScene(i.press, sc.id);
     if (past or sc.boxes.len == 0) return;
-    for (sc.list, sc.boxes) |*node, *box| if (box.shown and !box.hidden) {
-        if (!i.hopped) missing(i, sc.id, node) else if (!reads(i, node)) return;
+    for ([_]bool{ false, true }) |ahead| for (sc.list, sc.boxes) |*node, *box| {
+        if (!box.shown or box.hidden or box.ahead != ahead) continue;
+        if (!i.hopped and !shut) missing(i, sc.id, node) else if (!reads(i, node)) {
+            if (shut) i.hopped, i.painter.left_ns = .{ true, i.painter.covers_until_ns };
+            return;
+        }
     };
 }
 
@@ -510,7 +514,8 @@ pub fn paintAll(i: *root.Interact) bool {
     const late = p.begun_ns -| i.input_ns >= ptr.covers_ns;
     i.hopped = i.hopped or (late and begun_ns != 0 and i.drag.axis != null);
     const pages = i.scenes[0..root.pagesOf(i.scenes)];
-    for (if (alone) i.scenes[pages.len..] else i.scenes) |sc| asks(i, sc);
+    const shut = p.isShut(p.begun_ns);
+    for (if (alone) i.scenes[pages.len..] else i.scenes) |sc| asks(i, sc, shut);
     for (i.scenes[pages.len..]) |sc| for (tiers) |tier| walk(i, sc, tier[0], tier[1]);
     if (alone) {
         if (p.present(i.layout.motions.items)) i.layout.motions.clearRetainingCapacity();
@@ -689,7 +694,7 @@ test "a small picture shows until the large one arrives, and the change damages 
     const scenes = [_]root.Scene{.{ .id = 1, .list = &list, .boxes = &boxes }};
     i.scenes = &scenes;
     i.hopped = true;
-    asks(&i, scenes[0]);
+    asks(&i, scenes[0], false);
     try std.testing.expectEqual(0, host.count);
     i.hopped = false;
     for ([_][]const u8{ "", small, large }) |arrived| {
@@ -709,7 +714,7 @@ test "a small picture shows until the large one arrives, and the change damages 
         }
         target.damaged = 0;
         try std.testing.expect(painter.begin(&.{}));
-        asks(&i, scenes[0]);
+        asks(&i, scenes[0], false);
         for (tiers) |tier| for (i.scenes) |sc| walk(&i, sc, tier[0], tier[1]);
         painter.scene.end();
         try std.testing.expect(!painter.scene.failed);
