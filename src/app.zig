@@ -834,7 +834,6 @@ pub const Driver = struct {
         )) {
             d.tipped = true;
             d.timed();
-            d.window.requestFrame(0);
         } else d.tipped = d.tipped or shut;
         if (d.tipped) d.window.requestFrame(0);
     }
@@ -1040,6 +1039,7 @@ pub const Driver = struct {
             d.interact.glided_ns != d.interact.input_ns and
             d.layout.lead_ns -% 1 < 8 * std.time.ns_per_ms and motion.fades(d.painter.canvas);
         if (spare) d.due_ns = gate.spareNs(units.clock(.MONOTONIC), d.layout.lead_ns);
+        d.images.faded(spare, d.painter.moving(), ns, d.window);
         if (step_ns != never and !spare) d.window.requestFrame(step_ms);
         if (spare or d.painter.due_ns != never) d.timed();
         const going = d.painter.moving() or @min(step_ns, d.painter.due_ns) != never;

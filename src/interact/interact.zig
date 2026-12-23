@@ -138,6 +138,21 @@ pub const Images = struct {
     last_ns: u64 = 0,
     before: Why = .none,
     before_ns: u64 = 0,
+    fade_ns: u64 = 0,
+    steps: u32 = 0,
+
+    pub fn faded(m: *Images, waits: bool, moving: bool, ns: u64, win: *const window.Window) void {
+        if (waits) {
+            if (m.steps == 0) m.fade_ns = ns;
+            m.steps += 1;
+        } else if (m.steps != 0 and !moving) {
+            const at_ms = if (@hasField(window.Window, "moved_ms")) win.moved_ms else 0;
+            const line = "fade from {d} ns: {d} steps, ended at {d} ns, " ++
+                "newest pointer motion at {d} ms";
+            std.log.scoped(.app).info(line, .{ m.fade_ns, m.steps, ns, at_ms });
+            m.steps = 0;
+        }
+    }
 
     pub fn begin(m: *Images, i: *const Interact, composed: bool, tipped: bool) void {
         const drawn: Why = if (i.stale) .layout else if (i.arrival) .paint else .motion;
