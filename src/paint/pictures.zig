@@ -291,7 +291,7 @@ pub const BlockFile = struct {
     }
 
     pub fn fill(file: BlockFile, out: []u8) bool {
-        return readAt(file.descriptor, out, blocks.head_bytes);
+        return if (windows) false else readAt(file.descriptor, out, blocks.head_bytes);
     }
 
     pub fn end(file: BlockFile) void {
