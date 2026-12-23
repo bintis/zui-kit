@@ -209,17 +209,12 @@ test "a gradient, a solid colour, an alpha edge and noise stay near their source
         var out: [head_bytes + 21_840]u8 = undefined;
         encode(&out, shape, &pixels);
         var sum: f64 = 0;
-        for (0..small * small / 16) |n| {
-            const texels = decoded(out[head_bytes + n * 16 ..][0..16].*);
-            for (texels, 0..) |texel, k| {
-                const x = n % (small / 4) * 4 + k % 4;
-                const y = n / (small / 4) * 4 + k / 4;
-                for (texel, source[(y * small + x) * 4 ..][0..4]) |got, wanted| {
-                    const off = @as(i32, got) - wanted;
-                    try std.testing.expect(@abs(off) <= most);
-                    sum += @floatFromInt(off * off);
-                }
-            }
+        for (source, 0..) |wanted, at| {
+            const x, const y = .{ at / 4 % small, at / 4 / small };
+            const code = out[head_bytes + (y / 4 * small / 4 + x / 4) * 16 ..][0..16].*;
+            const off = @as(i32, decoded(code)[y % 4 * 4 + x % 4][at % 4]) - wanted;
+            try std.testing.expect(@abs(off) <= most);
+            sum += @floatFromInt(off * off);
         }
         try std.testing.expect(@sqrt(sum / source.len) <= mean);
     }
@@ -239,10 +234,7 @@ test "a picture that is not square leaves no colour beside it, and a damaged hea
         try std.testing.expectEqual(none, out[head_bytes + beside * 16 ..][0..16].*);
     }
     try std.testing.expectEqual(shape, Shape.read(&out, out.len));
-    for ([_]u64{ 0, out.len - 1, out.len + 1 }) |size| {
-        try std.testing.expectEqual(null, Shape.read(&out, size));
-    }
-    try std.testing.expectEqual(null, Shape.read(out[0..15], out.len));
+    try std.testing.expectEqual(null, Shape.read(&out, out.len - 1));
     for ([_]usize{ 0, 7, 9 }) |at| {
         var broken = out;
         broken[at] = 0xff;

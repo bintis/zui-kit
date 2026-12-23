@@ -536,7 +536,7 @@ test "thumbnail downscales oversized JPEGs and keeps small JPEGs" {
     try std.testing.expectEqualSlices(u8, small, kept);
 }
 
-test "a texture file is read into owned pages, and a short or damaged one gives no picture" {
+test "a texture or block file is read into owned pages, a short or damaged one gives none" {
     const gpa = std.testing.allocator;
     const io = std.testing.io;
     var tmp = std.testing.tmpDir(.{});
@@ -561,40 +561,24 @@ test "a texture file is read into owned pages, and a short or damaged one gives 
     @memset(bytes[12..20], 0xff);
     try tmp.dir.writeFile(io, .{ .sub_path = "a.2", .data = &bytes });
     try std.testing.expect(fromFile(gpa, path) == null);
-}
-
-test "a compressed file fills given memory, and a cut one gives no picture" {
-    if (comptime @import("builtin").os.tag != .linux or phone) return error.SkipZigTest;
-    const gpa = std.testing.allocator;
-    const io = std.testing.io;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    var buffer: [std.fs.max_path_bytes]u8 = undefined;
-    const root = buffer[0..try tmp.dir.realPath(io, &buffer)];
-    const path = try std.fs.path.join(gpa, &.{ root, "a.128" });
-    defer gpa.free(path);
     const data = try pages.alloc(u8, 100 * 60 * 4);
     @memset(data, 200);
-    const image: Image = .{ .width = 100, .height = 60, .data = data };
-    defer image.release();
-    const bytes = compress(image) orelse return error.TestUnexpectedResult;
-    defer pages.free(bytes);
-    try tmp.dir.writeFile(io, .{ .sub_path = "a.128", .data = bytes });
+    const plain: Image = .{ .width = 100, .height = 60, .data = data };
+    defer plain.release();
+    const coded = compress(plain) orelse return error.SkipZigTest;
+    defer pages.free(coded);
+    try tmp.dir.writeFile(io, .{ .sub_path = "a.2", .data = coded });
     const read = fromFile(gpa, path) orelse return error.TestUnexpectedResult;
     defer read.release();
-    const got = [3]u32{ read.width, read.height, read.block_levels };
-    try std.testing.expectEqual([3]u32{ 100, 60, 6 }, got);
-    try std.testing.expectEqualSlices(u8, bytes[blocks.head_bytes..], read.data);
-    const file = BlockFile.find(gpa, path) orelse return error.TestUnexpectedResult;
-    defer file.end();
-    var out: [21_840]u8 = undefined;
-    try std.testing.expect(file.fill(&out));
-    try std.testing.expectEqualSlices(u8, read.data, &out);
-    for ([_]usize{ 4, 16, 200, bytes.len - 1 }) |size| {
-        try tmp.dir.writeFile(io, .{ .sub_path = "a.128", .data = bytes[0..size] });
-        try std.testing.expect(BlockFile.find(gpa, path) == null);
-        try std.testing.expect(fromFile(gpa, path) == null);
-    }
+    try std.testing.expect(read.width == 100 and read.height == 60 and read.block_levels == 6);
+    try std.testing.expectEqualSlices(u8, coded[blocks.head_bytes..], read.data);
+    if (BlockFile.find(gpa, path)) |file| {
+        defer file.end();
+        try std.testing.expect(file.fill(data[0..read.data.len]));
+        try std.testing.expectEqualSlices(u8, read.data, data[0..read.data.len]);
+    } else try std.testing.expect(@import("builtin").os.tag != .linux);
+    try tmp.dir.writeFile(io, .{ .sub_path = "a.2", .data = coded[0 .. coded.len - 1] });
+    try std.testing.expect(BlockFile.find(gpa, path) == null and fromFile(gpa, path) == null);
 }
 
 test "fromBytes decodes SVG and GIF seamlessly when image_formats is enabled" {

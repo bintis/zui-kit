@@ -162,16 +162,13 @@ pub const Painter = struct {
             whole = false;
         };
         p.flip();
-        if (!p.answers) p.tellReads();
+        if (!p.answers and p.reads[0] != 0) {
+            const values = .{ p.reads[0], p.reads[1] / 1000, p.canvas.atlas.textures.dropped };
+            const line = "{d} covers read by the paint in {d} us, {d} left the GPU memory so far";
+            std.log.scoped(.app).info(line, values);
+            p.reads = @splat(0);
+        }
         return whole;
-    }
-
-    fn tellReads(p: *Painter) void {
-        if (p.reads[0] == 0) return;
-        const values = .{ p.reads[0], p.reads[1] / 1000, p.canvas.atlas.textures.dropped };
-        const line = "{d} covers read by the paint in {d} us, {d} left the GPU memory so far";
-        std.log.scoped(.app).info(line, values);
-        p.reads = @splat(0);
     }
 
     pub fn show(p: *Painter) void {
