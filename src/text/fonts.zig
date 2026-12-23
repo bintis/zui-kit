@@ -218,10 +218,10 @@ pub const Fonts = struct {
     pub fn releaseInked(f: *Fonts, going: bool) void {
         if (windows or !(f.inked or f.shaped or f.owed_ns != 0)) return;
         const now_ns = units.clock(.MONOTONIC);
-        const inked, const fresh = .{ f.inked, f.inked or f.shaped };
+        const inked = f.inked;
         f.inked, f.shaped = .{ false, false };
-        if (fresh) f.owed_ns = now_ns + calm_ns;
-        const whole = !fresh and (!going or now_ns >= f.owed_ns);
+        if (f.owed_ns == 0) f.owed_ns = now_ns + calm_ns;
+        const whole = !going or now_ns >= f.owed_ns;
         if (whole) f.owed_ns = 0 else if (!inked) return;
         for (f.faces.items) |face| {
             const start = @constCast(face.data.ptr);
