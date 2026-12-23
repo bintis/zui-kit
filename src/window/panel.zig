@@ -4,6 +4,7 @@ const std = @import("std");
 const linux = std.os.linux;
 const c = @import("wayland");
 const L = @import("linux.zig");
+const units = @import("../units.zig");
 
 const Surface = ?*c.struct_wl_surface;
 const Layer = ?*c.struct_zwlr_layer_surface_v1;
@@ -25,6 +26,7 @@ pub const State = struct {
     namespace: []const u8 = "",
     at: [2]i32 = @splat(0),
     output: ?usize = null,
+    renew_ns: u64 = 0,
     drawn: bool = false,
     covered: bool = false,
     seen: ?*c.struct_wl_callback = null,
@@ -139,6 +141,16 @@ pub fn create(win: *L.Window, output: ?usize) error{Unavailable}!void {
     c.wl_surface_commit(p.parent);
 }
 
+pub fn renew(win: *L.Window) void {
+    const p = &win.popup;
+    if (units.clock(.MONOTONIC) < p.renew_ns) {
+        if (win.timer) |t| win.events.armAt(t, p.renew_ns);
+        return;
+    }
+    create(win, p.output) catch {};
+    win.flush();
+}
+
 pub fn aim(win: *L.Window) error{Unavailable}!void {
     const p = &win.popup;
     if ((p.at[0] != 0 or p.at[1] != 0) and locate(win)) {
@@ -146,7 +158,7 @@ pub fn aim(win: *L.Window) error{Unavailable}!void {
     }
     const spot = place(&p.boxes, p.at, win.width);
     const same = p.count == 1 or (spot.output != null and spot.output == p.output);
-    if (p.layer == null or !same) try create(win, spot.output);
+    if (p.layer == null or p.renew_ns != 0 or !same) try create(win, spot.output);
     c.zwlr_layer_surface_v1_set_anchor(p.layer, if (spot.output == null) 1 | 8 else 1 | 4);
     c.zwlr_layer_surface_v1_set_margin(p.layer, 48, 8, 0, spot.left);
 }
@@ -270,6 +282,7 @@ pub fn unmap(win: *L.Window) void {
     if (p.parent) |v| c.wl_surface_destroy(v);
     p.child, p.layer, p.viewport, p.parent = .{ null, null, null, null };
     p.count = 0;
+    p.renew_ns = 0;
     p.drawn = false;
     p.hover_dismiss = false;
 }

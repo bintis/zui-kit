@@ -303,7 +303,9 @@ pub const Window = struct {
             .decorations = win.decorations,
             .fullscreen = win.fullscreen_requested,
         }) else if (win.popup.drawn or win.popup.layer == null) {
-            panel.create(win, win.popup.output) catch {};
+            const wait_ns: u64 = if (win.popup.drawn) 6 * std.time.ns_per_ms else 0;
+            win.popup.renew_ns = units.clock(.MONOTONIC) + wait_ns;
+            panel.renew(win);
         }
         win.flush();
         keyboard.lost(win);
@@ -660,6 +662,7 @@ fn deliver(win: *Window) void {
         if (c.wl_display_dispatch_pending(win.display) < 0) return lost(win);
         if (win.dead or !win.live) return;
     }
+    if (win.popup.renew_ns != 0) panel.renew(win);
     win.settle();
     if (win.frame_wanted and win.draw_now and win.sent_valid) {
         win.frame_wanted = false;
