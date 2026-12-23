@@ -537,7 +537,8 @@ pub fn paintAll(i: *root.Interact) bool {
         i.layout.motions.clearRetainingCapacity();
     } else i.arrival = true;
     const scrolled = begun_ns != 0 and begun_ns -| i.input_ns < 4 * ptr.rows_ns;
-    if (scrolled and i.passing) i.layout.paced[1] = units.clock(.MONOTONIC) -| begun_ns;
+    const worst_ns = @max(units.clock(.MONOTONIC) -| begun_ns, i.layout.paced[1] / 8 * 7);
+    if (scrolled and i.drag.axis != null) i.layout.paced[1] = worst_ns;
     owe(i);
     turnStage(i);
     if (!i.waiting) i.touchRef(i.released);
