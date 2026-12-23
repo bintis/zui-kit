@@ -179,6 +179,7 @@ pub const Driver = struct {
     fed_ns: u64 = never,
     sent: [3]u64 = @splat(0),
     ends: [2]u64 = @splat(0),
+    idle: [2]u64 = @splat(0),
     moves: interact_module.Moves = .{},
     faults: u64 = 0,
     refitting: bool = false,
@@ -489,6 +490,8 @@ pub const Driver = struct {
         const resumed = d.refitting and d.rest_step == 0;
         d.rest_step += 1;
         const begun = if (d.trace) units.clock(.MONOTONIC) else 0;
+        const from_ns = units.clock(.MONOTONIC);
+        defer d.idle = .{ from_ns, units.clock(.MONOTONIC) };
         const faulted = if (d.trace) units.faults(.thread) else 0;
         switch (d.rest_step) {
             1 => {
@@ -622,6 +625,8 @@ pub const Driver = struct {
     }
 
     fn releasePages(d: *Driver) void {
+        const from_ns = units.clock(.MONOTONIC);
+        defer d.idle = .{ from_ns, units.clock(.MONOTONIC) };
         const release_cpu = if (d.trace) units.clock(.THREAD_CPUTIME_ID) else 0;
         const release_flt = if (d.trace) units.faults(.thread) else 0;
         defer if (d.trace) std.debug.print("release\tat={d}\tus={d}\tminflt={d}\n", .{
@@ -947,6 +952,7 @@ pub const Driver = struct {
         if (@hasField(window.Window, "input_ns")) d.window.input_ns = d.interact.input_ns;
         d.window.presented(d.painter.shown.drawn);
         if (d.painter.shown.drawn) {
+            if (d.tap_ns == d.interact.input_ns and d.fed_ns != d.tap_ns) d.tapShown(ns);
             d.fed_ns = d.interact.input_ns;
             d.moves.drew(ns);
             d.hoverShown(ns);
@@ -1045,6 +1051,20 @@ pub const Driver = struct {
         d.moves.from_ns, d.moves.starved = .{ 0, false };
         if (d.release_timer) |t|
             if (going) d.events.disarm(t) else d.events.arm(t, release_ms);
+    }
+
+    fn tapShown(d: *const Driver, ns: u64) void {
+        const us = std.time.ns_per_us;
+        const now_ns = units.clock(.MONOTONIC);
+        const line = "tap at {d} ns: frame {d}, present {d} us after it, idle work {d} us, " ++
+            "ended {d} us before it";
+        log.info(line, .{
+            d.tap_ns,
+            (ns -| d.tap_ns) / us,
+            (now_ns -| d.tap_ns) / us,
+            (d.idle[1] -| d.idle[0]) / us,
+            (d.tap_ns -| d.idle[1]) / us,
+        });
     }
 
     fn hoverShown(d: *Driver, ns: u64) void {

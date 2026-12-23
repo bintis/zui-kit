@@ -131,6 +131,7 @@ pub const Window = struct {
     sent_valid: bool = false,
     sent: w.Size = .{ .width = 0, .height = 0, .scale = 1 },
     frame_callback: ?*c.struct_wl_callback = null,
+    own_callback: ?*c.struct_wl_callback = null,
     frame_pending: bool = false,
     frames: @import("../units.zig").FrameGate = .{},
     serial: u32 = 0,
@@ -250,6 +251,7 @@ pub const Window = struct {
         if (win.toplevel) |t| c.xdg_toplevel_destroy(t);
         if (win.xdg_surface) |x| c.xdg_surface_destroy(x);
         if (win.frame_callback) |f| c.wl_callback_destroy(f);
+        if (win.own_callback) |f| c.wl_callback_destroy(f);
         for (win.commits) |at| if (at.feedback) |f| c.wp_presentation_feedback_destroy(f);
         if (win.presentation) |p| c.wp_presentation_destroy(p);
         if (win.wl_surface) |s| c.wl_surface_destroy(s);
@@ -272,7 +274,7 @@ pub const Window = struct {
     pub fn hide(win: *Window) void {
         if (win.hidden or win.dead) return;
         win.hidden = true;
-        win.configured = false;
+        win.configured = win.panel_mode and !win.popup.drawn and win.configured;
         win.mapped = false;
         win.first_ns = 0;
         win.sent_valid = false;
@@ -285,13 +287,14 @@ pub const Window = struct {
             if (win.toplevel) |t| c.xdg_toplevel_destroy(t);
             if (win.xdg_surface) |x| c.xdg_surface_destroy(x);
             if (win.frame_callback) |f| c.wl_callback_destroy(f);
+            if (win.own_callback) |f| c.wl_callback_destroy(f);
             c.wl_surface_attach(s, null, 0, 0);
             c.wl_surface_commit(s);
         }
         win.decoration = null;
         win.toplevel = null;
         win.xdg_surface = null;
-        win.frame_callback = null;
+        win.frame_callback, win.own_callback = .{ null, null };
         if (win.wl_surface == null) return;
         win.kick();
         win.focus_settled = false;
@@ -299,7 +302,9 @@ pub const Window = struct {
             .resizable = win.resizable,
             .decorations = win.decorations,
             .fullscreen = win.fullscreen_requested,
-        }) else panel.create(win, win.popup.output) catch {};
+        }) else if (win.popup.drawn or win.popup.layer == null) {
+            panel.create(win, win.popup.output) catch {};
+        }
         win.flush();
         keyboard.lost(win);
     }
@@ -371,10 +376,13 @@ pub const Window = struct {
     }
 
     fn emitFrame(win: *Window) void {
-        if (win.frame_callback == null) if (win.wl_surface) |s| {
+        if (win.wl_surface) |s| if (win.frame_callback == null) {
             win.frame_callback = c.wl_surface_frame(s);
             _ = c.wl_callback_add_listener(win.frame_callback, &frame_listener, win);
             win.frame_pending = true;
+        } else if (win.own_callback == null) {
+            win.own_callback = c.wl_surface_frame(s);
+            _ = c.wl_callback_add_listener(win.own_callback, &own_listener, win);
         };
         if (win.presentation != null and win.wl_surface != null) win.follow();
         win.emit(.{ .frame = win.events.now() });
@@ -840,7 +848,7 @@ fn frameDone(data: ?*anyopaque, callback: ?*c.struct_wl_callback, _: u32) callco
     win.frame_callback = null;
     win.draw_now = win.frame_wanted;
     win.frames.vsync_ns = win.events.now();
-    if (win.frames.seen_ns == 0) win.frames.seen_ns = win.events.now();
+    if (win.own_callback == null and win.frames.seen_ns == 0) win.frames.seen_ns = win.events.now();
     win.frames.timed = !win.frame_wanted;
     if (win.first_ns != 0) std.log.scoped(.window).info(
         "first commit at {d} ns, frame callback {d} us later",
@@ -852,6 +860,15 @@ fn frameDone(data: ?*anyopaque, callback: ?*c.struct_wl_callback, _: u32) callco
 }
 
 const frame_listener = listener(c.struct_wl_callback_listener, .{ .done = &frameDone });
+
+fn ownDone(data: ?*anyopaque, callback: ?*c.struct_wl_callback, _: u32) callconv(.c) void {
+    const win = self(data);
+    c.wl_callback_destroy(callback);
+    win.own_callback = null;
+    if (win.frames.seen_ns == 0) win.frames.seen_ns = win.events.now();
+}
+
+const own_listener = listener(c.struct_wl_callback_listener, .{ .done = &ownDone });
 
 const Feedback = ?*c.struct_wp_presentation_feedback;
 

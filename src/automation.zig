@@ -97,7 +97,11 @@ pub fn execute(
                 null;
             try list.append(arena, .{
                 .capability = try formatCap(arena, sc.id, n.id),
-                .label = if (kind[0] == 'c' or kind[0] == 'i') "" else labelOf(sc.list, at),
+                .label = switch (kind[0]) {
+                    'c', 'i' => "",
+                    's' => n.label,
+                    else => labelOf(sc.list, at),
+                },
                 .x = b.rect.x - shift[0],
                 .y = b.rect.y - shift[1],
                 .w = b.rect.w,
