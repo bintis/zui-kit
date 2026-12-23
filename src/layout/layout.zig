@@ -128,7 +128,6 @@ const Scene = struct {
     moves: std.HashMapUnmanaged(u64, motion.State, units.Hashed, 80) = .empty,
     frames: std.ArrayList(Frame) = .empty,
     kept: std.HashMapUnmanaged(u64, Kept, units.Hashed, 80) = .empty,
-    gone: [3]u32 = @splat(0),
     tick: u32 = 0,
     wide: u32 = 0,
     hover: u32 = types.none,
@@ -1973,16 +1972,14 @@ pub const Layout = struct {
         const area = task.area;
         const whole: Pass = .{ .clip = area, .local = area, .cull = area, .sight = area };
         c.place(0, boxes[0].rect, whole);
-        inline for (.{ &sc.map, &sc.moves, &sc.kept }, 0..) |map, nth| {
+        inline for (.{ &sc.map, &sc.moves, &sc.kept }) |map| {
+            const before = map.count();
             var held = map.iterator();
             while (held.next()) |kv| if (kv.value_ptr.seen != sc.tick) {
                 drop(l.gpa, kv.value_ptr);
                 map.removeByPtr(kv.key_ptr);
-                sc.gone[nth] += 1;
             };
-            const due = sc.gone[nth] * 4 > map.capacity();
-            if (due) map.rehash(units.Hashed{});
-            if (due) sc.gone[nth] = 0;
+            if (map.count() != before) map.rehash(units.Hashed{});
         }
         return boxes;
     }
@@ -1990,10 +1987,10 @@ pub const Layout = struct {
     pub fn rest(l: *Layout) void {
         l.spare.clearAndFree(l.gpa);
         var scenes = l.scenes.valueIterator();
-        while (scenes.next()) |sc| inline for (.{ &sc.map, &sc.moves, &sc.kept }, 0..) |map, nth| {
+        while (scenes.next()) |sc| inline for (.{ &sc.map, &sc.moves, &sc.kept }) |map| {
             if (map.count() * 4 < map.capacity()) if (map.cloneContext(l.gpa, units.Hashed{})) |m| {
                 map.deinit(l.gpa);
-                map.*, sc.gone[nth] = .{ m, 0 };
+                map.* = m;
             } else |_| {};
         };
     }

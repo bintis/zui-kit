@@ -33,7 +33,6 @@ pub const Text = struct {
     turn: u16 = 1,
     shaped: u16 = 0,
     foreseen: ?u16 = null,
-    gone: [2]u32 = @splat(0),
     ahead: bool = false,
     revision: u32 = 0,
     pub const shaped_most = 96;
@@ -105,7 +104,7 @@ pub const Text = struct {
         t.atlas.torn = false;
         if (t.layouts.count() <= if (soon) 2 * most else most) return;
         const age: u16 = if (most == 0) 0 else kept_turns;
-        for ([_]*Held{ &t.layouts, &t.shapes }, 0..) |map, nth| {
+        for ([_]*Held{ &t.layouts, &t.shapes }) |map| {
             const before = map.count();
             var it = map.iterator();
             while (it.next()) |entry| if (t.turn -% entry.value_ptr.*.seen > age) {
@@ -116,10 +115,7 @@ pub const Text = struct {
                 entry.value_ptr.*.destroy(t.gpa);
                 map.removeByPtr(entry.key_ptr);
             };
-            t.gone[nth] += before - map.count();
-            if (map.count() == before or t.gone[nth] * 4 <= map.capacity()) continue;
-            map.rehash(units.Hashed{});
-            t.gone[nth] = 0;
+            if (map.count() != before) map.rehash(units.Hashed{});
         }
     }
 
