@@ -852,8 +852,9 @@ pub const Driver = struct {
         const style = d.host.style(d.host.context) orelse return d.window.presented(false);
         const i = d.interact;
         if (i.holds() and i.hold_ns != 0) {
-            const slot_ns = if (d.layout.lead_ns > 0) d.layout.lead_ns else look_ns;
-            i.hold_ns = i.input_ns +| (@min(slot_ns, look_ns) -| d.cost_ns);
+            const slot_ns = if (d.layout.lead_ns > 0) @min(d.layout.lead_ns, look_ns) else look_ns;
+            const left_ns = if (i.waiting) slot_ns -| d.cost_ns else look_ns / 16;
+            i.hold_ns = i.input_ns +| left_ns;
         }
         const rows_due = if (d.stale) null else pointer.rowsDue(i, ns);
         if (i.heldUntil() orelse rows_due) |held_ns| {
@@ -863,9 +864,8 @@ pub const Driver = struct {
             return d.events.armAt(d.change_timer, d.due_ns);
         }
         const asked_ns = @max(i.input_ns, i.hover_ns);
-        const early_ns = pointer.rows_ns / 4;
-        const most_ns = if (d.layout.stale) early_ns else @max(d.layout.lead_ns, look_ns);
-        d.painter.answers = ns -| asked_ns <= most_ns;
+        const most = if (d.layout.stale) pointer.rows_ns / 4 else @max(d.layout.lead_ns, look_ns);
+        d.painter.answers = ns -| asked_ns <= most;
         const blank = d.fed_ns != i.input_ns and ns -| i.input_ns < d.pacer.gap_ns;
         const paced_ns = if (blank) @max(asked_ns, ns) else asked_ns;
         if (d.foldNs() orelse d.pacer.due(ns, paced_ns)) |wait_ns| {
