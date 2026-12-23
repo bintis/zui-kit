@@ -29,6 +29,7 @@ const depth_limit = 64;
 const layer_limit = 8;
 const icon_ops = 256;
 const keep_bytes = 64 << 10;
+const cover_wait_ns = 1500 * std.time.ns_per_us;
 
 const Push = struct { tag: zui.Tag = 0, group: zui.Group };
 const Op = union(enum) { item: struct { tag: zui.Tag, value: zui.Item }, push: Push, pop };
@@ -78,6 +79,7 @@ pub const Painter = struct {
     absent: [2]Absent = @splat(.{}),
     counted: bool = false,
     covers: ?struct { *paint.decoder.Queue, loop.WakerRef } = null,
+    covers_until_ns: u64 = 0,
     held: zui.Memory = .{},
     parked: u64 = 0,
     adopted: usize = 0,
@@ -135,6 +137,7 @@ pub const Painter = struct {
         p.lost = 0;
         p.dirty = false;
         p.absent[0].count = 0;
+        p.covers_until_ns = units.clock(.MONOTONIC) + cover_wait_ns;
         p.due_ns = std.math.maxInt(u64);
         for (damage) |rect| {
             p.dirty = p.dirty or (rect.w > 0 and rect.h > 0);
@@ -787,7 +790,7 @@ pub const Painter = struct {
     fn claim(p: *Painter, key: []const u8) bool {
         const q, const to = p.covers orelse return false;
         for (p.canvas.atlas.textures.uploads.items) |u| if (u.key != null) return false;
-        var ask = q.claim(to, key) orelse return false;
+        var ask = q.claim(to, key, p.covers_until_ns) orelse return false;
         p.pictureAdopt(key, ask.image.?) catch {};
         ask.image = null;
         q.free(ask);
