@@ -121,6 +121,7 @@ const k32 = struct {
 };
 
 const Mapped = union(enum) { read: Image, whole: []const u8 };
+threadlocal var turbo: ?*anyopaque = null;
 
 fn premultiply(dst: []u8, src: []const u8) void {
     var at: usize = 0;
@@ -196,8 +197,8 @@ fn pngForIco(gpa: Allocator, bytes: []const u8) !formats.Image {
 }
 
 fn jpegDecoded(bytes: []const u8, limit: u32) ?Image {
-    const decoder = tjInitDecompress() orelse return null;
-    defer _ = tjDestroy(decoder);
+    const decoder = turbo orelse tjInitDecompress() orelse return null;
+    turbo = decoder;
     const len: c_ulong = @intCast(bytes.len);
     var size: [2]c_int = undefined;
     var kind: [2]c_int = undefined;
@@ -287,8 +288,8 @@ pub fn fromBytesFullRes(bytes: []const u8) ?Image {
 }
 
 fn jpegFits(bytes: []const u8, limit: u32) bool {
-    const decoder = tjInitDecompress() orelse return false;
-    defer _ = tjDestroy(decoder);
+    const decoder = turbo orelse tjInitDecompress() orelse return false;
+    turbo = decoder;
     var size: [2]c_int = undefined;
     var kind: [2]c_int = undefined;
     const len: c_ulong = @intCast(bytes.len);

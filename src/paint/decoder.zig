@@ -167,8 +167,8 @@ pub const Queue = struct {
 
     fn note(q: *Queue, took_ns: u64) void {
         q.turning = .{ 0, 0 };
-        q.took_ns = took_ns;
         q.served = .{ q.served[0] + 1, q.served[1] + took_ns };
+        q.took_ns = @min(took_ns, q.served[1] / q.served[0]);
         _ = q.made.fetchAdd(1, .release);
         if (q.items.items.len != 0) return;
         const count, const spent_ns = q.served;
