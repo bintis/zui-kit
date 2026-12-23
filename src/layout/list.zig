@@ -279,6 +279,45 @@ pub fn widen(l: *layout.Layout, again: bool) bool {
     return short;
 }
 
+pub fn settled(
+    l: *const layout.Layout,
+    scene: u32,
+    nodes: []const types.Node,
+    boxes: []const layout.Box,
+) u64 {
+    const sc = l.scenes.getPtr(scene) orelse return 0;
+    const pulled = l.touch.popups == .sheet or l.pointed.scene == scene;
+    if (pulled or nodes.len != boxes.len) return 0;
+    var entries = sc.map.valueIterator();
+    while (entries.next()) |e| {
+        const slides = e.glide[0].active or e.glide[1].active or e.drift or e.locate;
+        if (slides or !std.meta.eql(e.base, e.scroll)) return 0;
+    }
+    var moves = sc.moves.valueIterator();
+    while (moves.next()) |s| {
+        const tracks = s.layout.active ++ s.presence.active;
+        if (s.cpu or s.looped or s.opacity.active or s.hover.active) return 0;
+        if (std.mem.indexOfScalar(bool, &tracks, true) != null) return 0;
+    }
+    var fonts: u32 = 0;
+    for (nodes, boxes) |*node, *box| {
+        if (node.widget == .custom and node.widget.custom.measure != null) return 0;
+        if (node.label.len == 0) continue;
+        fonts = l.texts.revision;
+        l.texts.touch(box.text);
+    }
+    const flags = [_]u32{ @intFromBool(l.reduced), @intFromBool(l.touch.hover) };
+    const marks = [_]u32{ sc.tick, sc.wide, fonts, @backingInt(l.table) } ++ flags;
+    const r = l.screen;
+    const sizes = l.safeInsets() ++ l.insets ++ l.grid ++
+        [_]f32{ r.x, r.y, r.w, r.h, l.zoom, l.scale, l.touch.min_press_pt };
+    var sum = layout.hash(layout.hash(0, std.mem.asBytes(&marks)), std.mem.asBytes(&sizes));
+    inline for (.{ &l.hover, &l.host, &l.focus }) |marked| {
+        sum = layout.hash(sum, if (marked.scene == scene) marked.id else "");
+    }
+    return sum | 1;
+}
+
 test "the first layout of a grid gives per_row columns that fill the width" {
     const widths = [_]f32{ 1900, 1200 };
     const counts = [_]u32{ 8, 5, 12 };
