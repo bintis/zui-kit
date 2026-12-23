@@ -8,7 +8,6 @@ const units = @import("../units.zig");
 const features = @import("../features.zig");
 const controls = @import("../layout/controls.zig");
 const layout = @import("../layout/layout.zig");
-const motion = @import("../layout/motion.zig");
 const root = @import("interact.zig");
 const ptr = @import("pointer.zig");
 const decoder = @import("../paint/paint.zig").decoder;
@@ -503,17 +502,6 @@ fn scrimOf(i: *root.Interact, k: usize, s: usize) void {
         } else tiers.len - 1, n };
     } else if (k == 2 and s == 0 and ptr.openPopup(i) != null) .{ 2, 0 } else return;
     if (at[0] == k and at[1] == s) i.painter.fill(i.layout.screen, @splat(0), scrim);
-}
-
-pub fn paces(canvas: *const @import("zui").Canvas) bool {
-    if (motion.fades(canvas)) return true;
-    const target = canvas.target;
-    if (canvas.atlas.textures.pending() or target.changed() or target.unread > 0) return false;
-    for (&canvas.scenes) |*scene| {
-        if (scene.going.items.len != 0) return false;
-        for (scene.owned.items) |o| if (o.track.repeat != 0 and !o.track.rested()) return false;
-    }
-    return true;
 }
 
 pub fn paintAll(i: *root.Interact) bool {

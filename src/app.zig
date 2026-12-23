@@ -16,7 +16,7 @@ const text_module = @import("text/text.zig");
 const fonts = @import("text/fonts.zig");
 const layout_module = @import("layout/layout.zig");
 const controls = @import("layout/controls.zig");
-const damage = @import("interact/damage.zig");
+const motion = @import("layout/motion.zig");
 const interact_module = @import("interact/interact.zig");
 const pointer = @import("interact/pointer.zig");
 const overlays = @import("overlays.zig");
@@ -1038,7 +1038,7 @@ pub const Driver = struct {
         const step_ms = loop.ceilMs(step_ns -| units.clock(.MONOTONIC));
         const spare = again and !d.stale and !d.interact.arrival and d.painter.shown.drawn and
             d.interact.glided_ns != d.interact.input_ns and
-            d.layout.lead_ns -% 1 < 8 * std.time.ns_per_ms and damage.paces(d.painter.canvas);
+            d.layout.lead_ns -% 1 < 8 * std.time.ns_per_ms and motion.fades(d.painter.canvas);
         if (spare) d.due_ns = gate.spareNs(units.clock(.MONOTONIC), d.layout.lead_ns);
         d.images.faded(spare, d.painter.moving(), ns, d.window);
         if (step_ns != never and !spare) d.window.requestFrame(step_ms);

@@ -399,7 +399,7 @@ pub fn fades(canvas: *const zui.Canvas) bool {
     for (&canvas.scenes) |*scene| {
         for (scene.owned.items) |o| {
             const shifts = o.property == .translation or o.property == .scale;
-            if (shifts and !o.track.rested()) return false;
+            if (shifts and o.track.repeat != 0 and !o.track.rested()) return false;
         }
         for (scene.going.items) |g| if (!std.meta.eql(g.from.rect, g.to.rect)) return false;
     }
