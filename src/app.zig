@@ -851,7 +851,7 @@ pub const Driver = struct {
         if (d.hidden or d.detached or !d.ready) return d.window.presented(false);
         const style = d.host.style(d.host.context) orelse return d.window.presented(false);
         const i = d.interact;
-        if (i.waiting and i.hold_ns != 0) {
+        if (i.holds() and i.hold_ns != 0) {
             const slot_ns = if (d.layout.lead_ns > 0) d.layout.lead_ns else look_ns;
             i.hold_ns = i.input_ns +| (@min(slot_ns, look_ns) -| d.cost_ns);
         }
