@@ -1918,7 +1918,7 @@ pub const Layout = struct {
             start[i + 1] += start[i];
         }
         const fmemo = arena.alloc(FlowMemo, slots) catch return boxes;
-        @memset(fmemo, .{});
+        for (fmemo) |*way| way.n, way.last, way.free = .{ 0, 0, unknown };
         const cursor = arena.dupe(u32, start[0..n]) catch return boxes;
         for (task.list[1..], 1..) |*node, i| if (node.parent < n) {
             flat[cursor[node.parent]] = @intCast(i);

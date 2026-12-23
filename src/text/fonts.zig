@@ -160,6 +160,7 @@ pub const Fonts = struct {
     jp: stacks.Families = stacks.jp,
     rested: bool = false,
     inked: bool = false,
+    shaped: bool = false,
     owed_ns: u64 = 0,
     framing: bool = false,
     base: ?usize = null,
@@ -207,7 +208,7 @@ pub const Fonts = struct {
 
     pub fn release(f: *Fonts) void {
         if (windows) return;
-        f.inked, f.owed_ns = .{ false, 1 };
+        f.inked, f.shaped, f.owed_ns = .{ false, false, 1 };
         f.releaseInked(false);
         if (@import("builtin").os.tag == .linux)
             if (lookup.config != .freed or !f.rested) releaseCaches();
@@ -215,13 +216,13 @@ pub const Fonts = struct {
     }
 
     pub fn releaseInked(f: *Fonts, going: bool) void {
-        if (windows or !(f.inked or f.owed_ns != 0)) return;
+        if (windows or !(f.inked or f.shaped or f.owed_ns != 0)) return;
         const now_ns = units.clock(.MONOTONIC);
-        const fresh = f.inked;
-        f.inked = false;
+        const inked, const fresh = .{ f.inked, f.inked or f.shaped };
+        f.inked, f.shaped = .{ false, false };
         if (fresh) f.owed_ns = now_ns + calm_ns;
         const whole = !fresh and (!going or now_ns >= f.owed_ns);
-        if (whole) f.owed_ns = 0 else if (!fresh) return;
+        if (whole) f.owed_ns = 0 else if (!inked) return;
         for (f.faces.items) |face| {
             const start = @constCast(face.data.ptr);
             if (face.data.len == 0 or @intFromPtr(start) % std.heap.pageSize() != 0) continue;

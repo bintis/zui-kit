@@ -166,16 +166,17 @@ pub const Atlas = struct {
     fn rasterize(a: *Atlas, face: *Face, id: u32, size: u32, hint: u16, own: bool) Slot {
         const was = units.meter.enter(.glyph);
         defer _ = units.meter.enter(was);
-        a.fonts.inked = true;
         const job = face.job(id, size);
         if (job) |w| if (a.jobs) |q| if (q.glyphs.take(hint, w.font.?, id, size, own)) |j| {
             if (j) |done| {
+                a.fonts.inked = true;
                 units.note("new_glyphs");
                 defer q.glyphs.finish(q.gpa, hint);
                 return a.store(done.box, false, done.pixels.?, done.box.w);
             }
         } else |_| return .{};
         if (!own) return .{};
+        a.fonts.inked = true;
         units.note("new_glyphs");
         units.note("own");
         const begun = units.clock(.MONOTONIC);
