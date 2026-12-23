@@ -20,7 +20,6 @@ const Node = types.Node;
 const inf = std.math.inf(f32);
 pub const built_slack_views: f32 = 1.25;
 pub const room_views: f32 = 2;
-const room_nodes: f32 = 256;
 const unknown: u8 = 3;
 const lost: [2]f32 = @splat(std.math.nan(f32));
 
@@ -229,7 +228,7 @@ pub fn aim(e: *Entry, ax: usize, now: f64, dense: ?f32) void {
     if (!held) e.base[ax] = if (e.pinned) e.scroll[ax] else to;
     const way: f32 = if (e.paused and dense != null) e.way[ax] else 0;
     const low, const high = .{ @min(e.scroll[ax], e.base[ax]), @max(e.scroll[ax], e.base[ax]) };
-    const cap = if ((dense orelse 0) > 0) @max(view / 4, @abs(way) * room_nodes / dense.?) else inf;
+    const cap = if ((dense orelse 0) > 0) view / 4 else inf;
     const wide = @min(@max(0, room - (high - low)) / 2 + 1, cap);
     const free: f32 = if (e.paused) wide else if (e.rested) @min(wide, view / 4) else 0;
     const pad: f32 = if (e.pinned or e.jumped or limit <= 0) 0 else free;
@@ -1486,7 +1485,8 @@ pub const Ctx = struct {
             const hot = bare or c.hovered(i, if (m.hover) |h| h.ancestor else false);
             const when: motion.Moment = .{ .now = c.now, .reduced = c.l.reduced, .hovered = hot };
             const pose = e.step(m, s, spot, when);
-            const goal = e.view(m, s, motion.far_ms, c.l.reduced);
+            const calm = pose.active == 0 and m.timeline == null;
+            const goal = if (calm) pose else e.view(m, s, motion.far_ms, c.l.reduced);
             const sink = c.sinkOf(n);
             c.launch(e, m, .{ pose, goal }, sink);
             move = goal.translation;

@@ -19,6 +19,7 @@ const Style = text.Style;
 const Rect = text.Rect;
 const Held = std.HashMapUnmanaged(u64, *Layout, units.Hashed, 80);
 const kept_turns = 4;
+const ahead_most = 32;
 
 pub const Text = struct {
     gpa: Allocator,
@@ -225,8 +226,11 @@ pub const Text = struct {
         _ = t.scratch.reset(.retain_capacity);
         const arena = t.scratch.allocator();
         const source = t.shapes.get(base) orelse fresh: {
-            t.shaped +|= @intFromBool(t.ahead or t.shaped < shaped_most);
-            if (t.ahead and t.shaped > shaped_most) return null;
+            if (t.ahead and t.shaped >= ahead_most) {
+                t.shaped = shaped_most + 1;
+                t.atlas.torn = true;
+                return null;
+            }
             units.note("shapes");
             if (!std.unicode.utf8ValidateSlice(bytes)) return null;
             const shaped = shape.shape(&t.fonts, t.buffer, arena, bytes, style) catch return null;
@@ -234,6 +238,7 @@ pub const Text = struct {
             const kept = lines.keep(t.gpa, &paragraph) catch return null;
             kept.early = t.fonts.wanted_n != 0;
             kept.seen = t.turn;
+            t.shaped = @max(t.shaped, @min(t.shaped + 1, shaped_most));
             t.shapes.put(t.gpa, base, kept) catch {
                 kept.destroy(t.gpa);
                 return null;
@@ -476,7 +481,7 @@ test "text in sight is shaped past the cap and text ahead of the sight waits" {
     try std.testing.expectEqual(@as(u16, Text.shaped_most), t.shaped);
     t.ahead = true;
     try std.testing.expect(t.layout("Ahead", 500, 4, &style) == null);
-    try std.testing.expect(t.shaped > Text.shaped_most);
+    try std.testing.expect(t.shaped > Text.shaped_most and t.atlas.torn);
     t.shaped = 0;
     try std.testing.expect(t.layout("Ahead", 500, 4, &style) != null);
 }
