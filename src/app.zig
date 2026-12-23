@@ -1245,10 +1245,10 @@ pub const Driver = struct {
         } else !std.meta.isError(
             std.Io.Dir.cwd().access(std.Io.Threaded.global_single_threaded.io(), path, .{}),
         );
+        if (!ok) d.armRelease();
         if (!ok or !paint.decoder.enabled) return ok;
         const q = d.decoder orelse return ok;
-        const wref = loop.WakerRef.from(d.wake);
-        if (q.push(wref, url, url.len - path.len) catch null) |gone| {
+        if (q.push(.from(d.wake), url, url.len - path.len) catch null) |gone| {
             d.interact.forget(gone.url);
             q.free(gone);
         }

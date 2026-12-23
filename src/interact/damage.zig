@@ -10,6 +10,7 @@ const controls = @import("../layout/controls.zig");
 const layout = @import("../layout/layout.zig");
 const root = @import("interact.zig");
 const ptr = @import("pointer.zig");
+const decoder = @import("../paint/paint.zig").decoder;
 const stage = if (features.active.glass) @import("../glass/stage.zig") else struct {};
 
 const Rect = units.Rect;
@@ -55,10 +56,9 @@ fn urlsOf(node: *const Node) std.mem.SplitIterator(u8, .scalar) {
 }
 
 pub fn again(i: *root.Interact) void {
-    for (i.scenes) |sc| for (sc.list) |*node| {
-        var urls = urlsOf(node);
-        while (urls.next()) |url| i.arrival = i.arrival or (i.asked.get(url) orelse false);
-    };
+    const hidden = if (@hasField(@TypeOf(i.win.*), "hidden")) i.win.hidden else false;
+    i.arrival = i.arrival or hidden or !decoder.enabled;
+    if (!hidden) for (i.scenes) |sc| asks(i, sc);
 }
 
 pub fn arrive(i: *root.Interact, urls: []const []const u8) void {
@@ -527,7 +527,7 @@ pub fn paintAll(i: *root.Interact) bool {
 
 const fixtures = @import("../fixtures.zig");
 
-test "absent picture asked once until new content; failed decode not retried" {
+test "an absent picture is asked once until a retry asks with no paint, a failed one is not" {
     const Count = struct {
         asked: u32 = 0,
         found: bool = false,
@@ -552,9 +552,12 @@ test "absent picture asked once until new content; failed decode not retried" {
     var i: root.Interact = undefined;
     i.gpa = std.testing.allocator;
     i.asked = .empty;
-    i.scenes = &.{};
+    i.arrival, i.passing, i.hopped = .{ false, false, false };
+    var events: @import("loop").Loop = try .init(i.gpa, .{});
+    defer events.deinit();
+    var win = try fixtures.idleWindow(&events);
+    i.win = &win;
     defer {
-        i.retry();
         var it = i.asked.keyIterator();
         while (it.next()) |k| i.gpa.free(k.*);
         i.asked.deinit(i.gpa);
@@ -572,14 +575,25 @@ test "absent picture asked once until new content; failed decode not retried" {
         .flip_y = false,
         .opacity = 1,
     } };
-    const node = fixtures.node("art", widget, &fixtures.plain);
-    missing(&i, 1, &node);
-    missing(&i, 1, &node);
+    const list = [_]Node{fixtures.node("art", widget, &fixtures.plain)};
+    const boxes = [_]layout.Box{fixtures.box(0, 0, 10, 10, 0)};
+    i.scenes = &.{.{ .id = 1, .list = &list, .boxes = &boxes }};
+    missing(&i, 1, &list[0]);
+    missing(&i, 1, &list[0]);
     try std.testing.expectEqual(@as(u32, 1), count.asked);
     i.retry();
-    missing(&i, 1, &node);
     try std.testing.expectEqual(@as(u32, 2), count.asked);
+    try std.testing.expectEqual(!decoder.enabled, i.arrival);
     count.found = true;
+    i.retry();
+    try std.testing.expectEqual(false, i.asked.get("/images/absent.512").?);
+    if (@hasField(@TypeOf(win), "hidden")) {
+        win.hidden = true;
+        i.asked.getPtr("/images/absent.512").?.* = true;
+        i.retry();
+        try std.testing.expect(i.arrival and count.asked == 3);
+        win.hidden = false;
+    }
     const broken: types.Widget = .{ .image = .{
         .url = "/images/broken.512",
         .alt = "",
@@ -590,7 +604,7 @@ test "absent picture asked once until new content; failed decode not retried" {
     missing(&i, 1, &other);
     i.retry();
     missing(&i, 1, &other);
-    try std.testing.expectEqual(@as(u32, 3), count.asked);
+    try std.testing.expectEqual(@as(u32, 4), count.asked);
 }
 
 test "a small picture shows until the large one arrives, and the change damages only its box" {
@@ -733,44 +747,6 @@ test "an arrived picture asks for a new paint only when a node shows its url" {
             try std.testing.expectEqual(now, win.draw_now);
         }
     }
-}
-
-test "a retry asks for a new paint for the urls which were asked while their file was absent" {
-    const gone: types.Widget = .{ .image = .{
-        .url = "/images/gone.256",
-        .alt = "",
-        .flip_y = false,
-        .opacity = 1,
-    } };
-    const bad: types.Widget = .{ .image = .{
-        .url = "/images/bad.256",
-        .alt = "",
-        .flip_y = false,
-        .opacity = 1,
-    } };
-    const list = [_]Node{
-        fixtures.node("a", gone, &fixtures.plain),
-        fixtures.node("b", bad, &fixtures.plain),
-    };
-    var boxes = [_]layout.Box{ fixtures.box(0, 0, 10, 10, 0), fixtures.box(40, 0, 10, 10, 0) };
-    var i: root.Interact = undefined;
-    i.gpa = std.testing.allocator;
-    i.arrival = false;
-    i.asked = .empty;
-    defer {
-        var it = i.asked.keyIterator();
-        while (it.next()) |k| i.gpa.free(k.*);
-        i.asked.deinit(i.gpa);
-    }
-    i.scenes = &.{.{ .id = 1, .handler = null, .list = &list, .boxes = &boxes }};
-    try i.asked.put(i.gpa, try i.gpa.dupe(u8, "/images/bad.256"), false);
-    i.retry();
-    try std.testing.expect(!i.arrival);
-    try i.asked.put(i.gpa, try i.gpa.dupe(u8, "/images/gone.256"), true);
-    i.retry();
-    try std.testing.expect(i.arrival);
-    try std.testing.expect(i.asked.get("/images/gone.256") == null);
-    try std.testing.expect(i.asked.get("/images/bad.256") != null);
 }
 
 test "a flat look gets no added arrival, a liquid look gets one only while a lens moves" {

@@ -83,6 +83,8 @@ pub const Moves = struct {
     starved: bool = false,
     first: [5]u64 = @splat(0),
     worst: [5]u64 = @splat(0),
+    shown: [2]u64 = @splat(0),
+    load: [2]u64 = @splat(0),
 
     pub fn start(m: *Moves, sent_ms: ?u32) void {
         const now_ns = units.clock(.MONOTONIC);
@@ -95,6 +97,11 @@ pub const Moves = struct {
     }
 
     pub fn drew(m: *Moves, ns: u64) void {
+        const now = [2]u64{ units.clock(.THREAD_CPUTIME_ID), units.clock(.MONOTONIC) };
+        var load: [2]u64 = undefined;
+        for (&load, now, m.shown) |*spent, at, was| spent.* = (at -| was) / std.time.ns_per_us;
+        if (m.shown[0] != 0 and load[0] > m.load[0]) m.load = load;
+        m.shown = now;
         if (m.from_ns == 0) return;
         const took = [5]u64{
             (units.clock(.MONOTONIC) -| m.from_ns) / std.time.ns_per_us,
@@ -114,8 +121,8 @@ pub const Moves = struct {
         const log = std.log.scoped(.app);
         if (m.frames != 0) log.info("moves at {d} ns: {d} inputs, {d} frames, {d} over 3000 us, " ++
             "{d} tries with no image; commit us, frame start us, cpu us, pages in, sent ms ago: " ++
-            "first {any}, slowest {any}", .{
-            m.at_ns, m.inputs, m.frames, m.late, m.missed, m.first, m.worst,
+            "first {any}, slowest {any}; most cpu us between two images, over us {any}", .{
+            m.at_ns, m.inputs, m.frames, m.late, m.missed, m.first, m.worst, m.load,
         });
         m.* = .{};
     }
@@ -237,15 +244,16 @@ pub const Interact = struct {
     }
 
     pub fn retry(i: *Interact) void {
-        dmg.again(i);
+        const known = i.asked.count();
         while (true) {
             var it = i.asked.iterator();
             const key = while (it.next()) |e| {
                 if (e.value_ptr.*) break e.key_ptr.*;
-            } else return;
+            } else break;
             _ = i.asked.remove(key);
             i.gpa.free(key);
         }
+        if (i.asked.count() != known) dmg.again(i);
     }
 
     pub fn setScenes(i: *Interact, scenes: []const Scene) void {
@@ -1153,6 +1161,8 @@ test "the time of a move with no image counts from the first try, a move with no
     m.drew(1);
     try std.testing.expect(!m.starved and m.frames == 1 and m.inputs == 3 and m.late == 1);
     try std.testing.expectEqual(m.first, m.worst);
+    try std.testing.expectEqual(0, m.load[0]);
+    m.shown[0] = 1;
     m.drew(1);
-    try std.testing.expectEqual(@as(u32, 1), m.frames);
+    try std.testing.expect(m.frames == 1 and m.load[0] > 0);
 }
