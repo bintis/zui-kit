@@ -13,6 +13,7 @@ pub const Geometry = struct {
     total: u64 = 0,
     extent: f32 = 0,
     cell: f32 = 0,
+    gap: f32 = 0,
 };
 
 pub const HeightCache = struct {
@@ -144,7 +145,14 @@ pub fn geometry(wl: *const types.WindowList, fit: Fit) Geometry {
     const pitch = (if (fit.main > 0) fit.main else wl.estimate) + fit.gap[1];
     const lines: f32 = @floatFromInt(if (total == 0) 0 else (total - 1) / cols + 1);
     const extent = if (lines == 0) 0 else lines * pitch - fit.gap[1];
-    return .{ .cols = cols, .pitch = pitch, .total = total, .extent = extent, .cell = cell };
+    return .{
+        .cols = cols,
+        .pitch = pitch,
+        .total = total,
+        .extent = extent,
+        .cell = cell,
+        .gap = fit.gap[0],
+    };
 }
 
 pub fn start(g: Geometry, index: u64) f32 {
@@ -252,6 +260,34 @@ pub fn eyed(l: *const layout.Layout, scene: u32, id: []const u8) ?[2]u64 {
     const by = sc.map.getPtr(e.under) orelse return null;
     if (e.rows == null or by.glide[1].active) return null;
     return visible(e.geo, by.scroll[1] + e.spans[0], by.scroll[1] + e.spans[1]);
+}
+
+pub fn regrid(
+    l: *const layout.Layout,
+    scene: u32,
+    id: []const u8,
+    per_row: u32,
+    estimate: f32,
+) ?[2]u64 {
+    const sc = l.scenes.getPtr(scene) orelse return null;
+    const e = sc.map.getPtr(layout.hash(0, id)) orelse return null;
+    const old = e.rows orelse return null;
+    if (old.end <= old.first) return null;
+    const held = [2]u64{ old.first, old.end };
+    const by = sc.map.getPtr(e.under) orelse return held;
+    if (by == e or per_row == 0 or per_row == e.geo.cols) return held;
+    var g, var to = .{ e.geo, by.* };
+    g.cols = per_row;
+    const share = @as(f32, @floatFromInt(e.geo.cols)) / @as(f32, @floatFromInt(per_row));
+    g.cell = (g.cell + g.gap) * share - g.gap;
+    if (g.pitch != estimate) g.pitch += g.cell - e.geo.cell;
+    const last = g.total -| 1;
+    const grown = start(g, last) + g.pitch - start(e.geo, last) - e.geo.pitch;
+    to.limit[1] = @max(0, to.limit[1] + grown);
+    to.scroll[1] = @min(to.scroll[1], to.limit[1]);
+    layout.aim(&to, 1, 0, e.dense);
+    const r = visible(g, to.reach[1][0] + e.spans[0], to.reach[1][1] + e.spans[1]);
+    return if (r[1] > r[0]) r else held;
 }
 
 pub fn widen(l: *layout.Layout, again: bool) bool {
@@ -464,6 +500,48 @@ test "the rows built for a window list follow the view and not the length of the
     }
     try std.testing.expectEqual(built[0], built[1]);
     try std.testing.expect(built[1] <= 3 * 400 / 20 + 4);
+}
+
+test "a change of the column count gives the rows that the next layout shows" {
+    const fixtures = @import("../fixtures.zig");
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const wrap: types.Style = .{ .width = 1000, .height = 400, .scroll_y = true };
+    const lines: types.Style = .{ .row = true, .wrap = true, .full_width = true, .gap = 10 };
+    const tiles = [_]types.Style{
+        .{ .full_width = true, .square = true },
+        .{ .full_width = true, .height = 100 },
+    };
+    const steps = [_][2]u32{ .{ 8, 16 }, .{ 8, 4 }, .{ 16, 8 } };
+    for (&tiles, [_]f32{ 240, 110 }) |*tile, estimate| for ([_]u64{ 30, 70, 1000 }) |total| {
+        for ([_]f32{ 0, 2000, 1e6 }) |at| for (steps) |step| {
+            const l = try layout.Layout.open(std.testing.allocator, undefined);
+            defer l.close();
+            var wl = flat(total, 0);
+            wl.per_row, wl.estimate = .{ step[0], estimate };
+            var all = [_]types.Node{
+                fixtures.node("wrap", .container, &wrap),
+                fixtures.node("list", .{ .window_list = wl }, &lines),
+                fixtures.node("tile", .container, tile),
+            };
+            for (&all) |*node| node.end = 3;
+            all[1].parent, all[2].parent = .{ 0, 1 };
+            const task: layout.Arrange = .{
+                .scene = 1,
+                .list = &all,
+                .area = .{ .x = 0, .y = 0, .w = 1000, .h = 500 },
+                .now_ns = 0,
+            };
+            _ = l.arrange(arena.allocator(), task);
+            l.scrollTo(1, "wrap", .{ 0, at }, 0);
+            _ = l.arrange(arena.allocator(), task);
+            const told = regrid(l, 1, "list", step[1], estimate).?;
+            all[1].widget.window_list.per_row = step[1];
+            _ = l.arrange(arena.allocator(), task);
+            const shown = l.rows(1, "list").?;
+            try std.testing.expectEqual([2]u64{ shown.first, shown.end }, told);
+        };
+    };
 }
 
 test "HeightCache tracks variable heights, prefix sums, and visible windows in O(log n)" {
