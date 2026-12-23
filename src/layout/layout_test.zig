@@ -371,6 +371,39 @@ test "a glide at 160 Hz has each visible row one frame before and a far jump ask
     }
 }
 
+test "a list at rest gets rows past its view once and its first wheel step needs no layout" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var l: Layout = .{ .gpa = std.testing.allocator, .texts = undefined };
+    defer dropScenes(&l);
+    const wrap: types.Style = .{ .width = 200, .height = 400, .scroll_y = true };
+    const wide: types.Style = .{ .full_width = true };
+    var all = [_]Node{
+        fixtures.node("wrap", .container, &wrap),
+        fixtures.node("list", .{ .window_list = list.flat(1000, 0) }, &wide),
+    };
+    adopt(&all);
+    _ = arranged(&l, arena.allocator(), &all);
+    const opened = l.rows(1, "list").?;
+    try std.testing.expect(l.widen(true) and l.stale);
+    l.stale = false;
+    try std.testing.expect(!l.widen(true) and !l.stale);
+    _ = arranged(&l, arena.allocator(), &all);
+    l.stale = false;
+    try std.testing.expect(l.rows(1, "list").?.end > opened.end);
+    try std.testing.expect(!l.widen(true) and !l.stale);
+    try std.testing.expect(l.scrollBy(1, "wrap", .{ 0, 0 }, .{ 0, 1 }, 0) and !l.stale);
+    try std.testing.expect(l.eyed(1, "list") == null);
+    l.scrollTo(1, "wrap", .{ 0, 8000 }, 0);
+    try std.testing.expectEqual([2]u64{ 400, 420 }, l.eyed(1, "list").?);
+    const e = l.find(1, "wrap").?;
+    e.target = .{ 0, 20 };
+    e.paused = false;
+    try std.testing.expect(!l.widen(true));
+    e.paused = true;
+    try std.testing.expect(l.widen(true));
+}
+
 test "a scroll past the built rows asks for the new rows before the layout and not after it" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
@@ -387,7 +420,7 @@ test "a scroll past the built rows asks for the new rows before the layout and n
     const wide: types.Style = .{ .full_width = true };
     const line: types.Style = .{ .width = 200, .height = 20 };
     var wl = list.flat(1000, 0);
-    wl.ranges = &.{.{ .start = 0, .len = 1000 }};
+    wl.ranges = &.{.{ .start = 0, .len = 400 }};
     var scenes = [_]@import("../interact/interact.zig").Scene{
         .{ .id = 1, .handler = stub.handler(), .list = &.{}, .boxes = &.{} },
     };
@@ -417,6 +450,15 @@ test "a scroll past the built rows asks for the new rows before the layout and n
         try std.testing.expect(!stub.stale);
         if (notches != 0) try std.testing.expectEqual(told, l.rows(1, "list").?);
     }
+    const e = l.find(1, "wrap").?;
+    try std.testing.expect(e.reach[1][0] == e.scroll[1] and e.reach[1][1] > e.base[1]);
+    const pointer = @import("../interact/pointer.zig");
+    try std.testing.expect(pointer.rowsDue(&i, 0) == null);
+    l.scrollTo(1, "wrap", .{ 0, 10_000 }, 0);
+    try std.testing.expectEqual(pointer.rows_ns, pointer.rowsDue(&i, 0).?);
+    try std.testing.expect(pointer.rowsDue(&i, pointer.rows_ns) == null);
+    l.paced[1] = 3 * std.time.ns_per_ms;
+    try std.testing.expect(pointer.rowsDue(&i, 0).? < pointer.rows_ns);
 }
 
 fn stampOf(node: *const Node) u64 {
@@ -1208,7 +1250,7 @@ test "a new jump request on a list in a scroll box puts its row at the top once"
     try std.testing.expectEqual(40, l.find(1, "wrap").?.scroll[1]);
 }
 
-test "a list in a scroll box gives its first visible row as the top row" {
+test "a list in a scroll box gives its top row and a jump puts its GPU shift back to zero" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     var l: Layout = .{ .gpa = std.testing.allocator, .texts = undefined };
@@ -1233,6 +1275,13 @@ test "a list in a scroll box gives its first visible row as the top row" {
     const rows = l.rows(1, "list").?;
     try std.testing.expectEqual(101, rows.top);
     try std.testing.expect(rows.first <= rows.top and rows.top < rows.end);
+    for ([_]f32{ 2035, 2055, 9000 }, [_]usize{ 0, 4, 2 }) |to, sent| {
+        l.motions.clearRetainingCapacity();
+        l.scrollTo(1, "wrap", .{ 0, to }, 0);
+        _ = l.arrange(arena.allocator(), task);
+        try std.testing.expectEqual(sent, l.motions.items.len);
+    }
+    try std.testing.expectEqual([2]f32{ 0, 0 }, l.motions.items[0].to);
 }
 
 test "the held rows fill the view until the asked rows arrive" {

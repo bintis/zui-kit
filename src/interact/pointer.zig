@@ -32,6 +32,7 @@ pub const Drag = struct {
     grab: f32 = 0,
     local: bool = false,
     head: ?Head = null,
+    told: f64 = 0,
     width: f32 = 0,
     to: u32 = 0,
     wet: bool = false,
@@ -45,6 +46,8 @@ pub const Drag = struct {
     tapped_at: [2]f32 = .{ 0, 0 },
     tapped_ms: u64 = 0,
 };
+pub const rows_ns = 1700 * std.time.ns_per_us;
+const commit_ns = 3200 * std.time.ns_per_us;
 const edge_zone = [2]f32{ -1, 8 };
 const move_slop: f32 = 4;
 const widths = [2]f32{ 44, 640 };
@@ -239,7 +242,8 @@ fn rangeAt(i: *Interact, arena: Allocator, h: Hit) void {
     slide(i, sc, h.n, spot);
     i.repaint();
     const v = units.snapClamp(spot, w.min, w.max, w.step);
-    if (v == units.snapClamp(w.value, w.min, w.max, w.step)) return;
+    if (v == i.drag.told) return;
+    i.drag.told = v;
     var buf: [32]u8 = undefined;
     const text = std.fmt.bufPrint(&buf, "{d}", .{v}) catch return;
     i.send(arena, h.s, h.n, .edit, .{ .text = text });
@@ -386,6 +390,7 @@ pub fn press(i: *Interact, arena: Allocator, p: window.Pointer) void {
     if (ancestor(i, h, isRange)) |r| {
         i.used = true;
         i.assign(&i.press, sc.id, sc.list[r.n].id);
+        i.drag.told = sc.list[r.n].widget.range.value;
         if (comptime glass) grasp(i, r, false);
         return rangeAt(i, arena, r);
     }
@@ -540,16 +545,13 @@ pub fn release(i: *Interact, arena: Allocator, p: window.Pointer) void {
     var buf: [64]u8 = undefined;
     const head = i.drag.head orelse {
         const spot = live orelse return;
-        if (!isRange(&sc.list[at.n])) {
-            handler.clear_live(handler.context);
-            return i.redraw();
+        if (isRange(&sc.list[at.n])) {
+            const w = sc.list[at.n].widget.range;
+            slide(i, sc, at.n, units.snapClamp(spot, w.min, w.max, w.step));
+            _ = handler.finish_live(handler.context);
         }
-        const w = sc.list[at.n].widget.range;
-        const v = units.snapClamp(spot, w.min, w.max, w.step);
-        slide(i, sc, at.n, v);
-        _ = handler.finish_live(handler.context);
-        const text = std.fmt.bufPrint(&buf, "{d}", .{v}) catch return;
-        return i.send(arena, at.s, at.n, .edit, .{ .text = text });
+        handler.clear_live(handler.context);
+        return i.redraw();
     };
     const from = head.slot;
     const to = i.drag.to;
@@ -790,6 +792,19 @@ pub fn scrollFrom(i: *Interact, from: Hit, delta: [2]f32, step: ?[2]f32) bool {
         if (node.parent == types.none or node.widget == .popup) return false;
         h.n = node.parent;
     }
+}
+
+pub fn rowsDue(i: *Interact, now_ns: u64) ?u64 {
+    const until_ns = i.input_ns +| @min(rows_ns, commit_ns -| i.layout.paced[1]);
+    if (!i.layout.stale or now_ns >= until_ns) return null;
+    if (i.layout.foresee(now_ns)) i.setScenes(i.scenes);
+    for (i.scenes) |sc| for (sc.list) |*node| if (node.widget == .window_list) {
+        const shown = i.layout.eyed(sc.id, node.id) orelse continue;
+        const have = node.widget.window_list.ranges;
+        const got = if (have.len != 0) have[0] else continue;
+        if (shown[0] < got.start or shown[1] > got.start + got.len) return until_ns;
+    };
+    return null;
 }
 
 pub fn files(i: *Interact, arena: Allocator, paths: []const []const u8) void {
@@ -1130,7 +1145,7 @@ test "a header cell takes a press on its body or its right edge, a drag gives mo
     try std.testing.expectEqualStrings("", i.tip.text);
 }
 
-test "a range drag follows the pointer, sends each step and the final step; a lost knob drops it" {
+test "a range drag follows the pointer, sends each step once, the release sends no step again" {
     const gpa = std.testing.allocator;
     var state = std.heap.ArenaAllocator.init(gpa);
     defer state.deinit();
@@ -1183,10 +1198,12 @@ test "a range drag follows the pointer, sends each step and the final step; a lo
     try std.testing.expect(v.live.?.held and v.live.?.value > shown);
     try std.testing.expectEqual(v.live.?.value, list[0].widget.range.value);
     release(i, arena, .{ .x = 90.2, .y = 15, .button = 1 });
+    try std.testing.expectEqualStrings("", probe.sent);
+    try std.testing.expect(v.live == null and i.stale);
+    try std.testing.expectApproxEqAbs(@as(f64, 0.96), list[0].widget.range.value, 1e-9);
+    list[0].widget.range.value = 0.951;
+    press(i, arena, .{ .x = 90.2, .y = 15, .button = 1 });
     try std.testing.expectEqualStrings("level", probe.sent);
-    try std.testing.expect(!v.live.?.held);
-    try std.testing.expectApproxEqAbs(@as(f64, 0.96), v.live.?.value, 1e-9);
-    try std.testing.expectEqual(v.live.?.value, list[0].widget.range.value);
     const gone = try arena.dupe(root.Node, &list);
     const lost: root.Scene = .{ .id = 1, .handler = v.handler(), .list = gone, .boxes = &boxes };
     const swapped = [_]root.Scene{lost};
@@ -1594,6 +1611,7 @@ test "a press and a release ask for a frame at once and keep the look while an a
     for (0..2) |_| {
         i.event(arena, .{ .press = at });
         try std.testing.expect(!i.waiting and win.frame_wanted and i.takeArrival());
+        try std.testing.expect(i.heldUntil() != null);
         try std.testing.expect(i.stateOf(1, "go").pressed);
         win.frame_wanted = false;
         i.event(arena, .{ .release = at });

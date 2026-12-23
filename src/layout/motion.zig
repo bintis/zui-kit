@@ -393,6 +393,19 @@ pub const State = struct {
     }
 };
 
+pub fn fades(canvas: *const zui.Canvas) bool {
+    const target = canvas.target;
+    if (canvas.atlas.textures.pending() or target.changed() or target.unread > 0) return false;
+    for (&canvas.scenes) |*scene| {
+        for (scene.owned.items) |o| {
+            const shifts = o.property == .translation or o.property == .scale;
+            if (shifts and !o.track.rested()) return false;
+        }
+        for (scene.going.items) |g| if (!std.meta.eql(g.from.rect, g.to.rect)) return false;
+    }
+    return true;
+}
+
 const still: types.Motion = .{};
 const calm: types.Style = .{};
 const frame: Rect = .{ .x = 0, .y = 0, .w = 100, .h = 50 };
@@ -706,4 +719,42 @@ test "a loop sent while its node is hidden is sent again when the node is shown"
     } else return error.TestUnexpectedResult;
     try std.testing.expectEqual(@as(u16, 0), scaled.repeat);
     try std.testing.expectEqual(@as(u64, 970_000_000), scaled.at_ns);
+}
+
+test "a colour ease and an opacity change are fades, and every second step still draws the end" {
+    var heap: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer heap.deinit();
+    const size: zui.Size = .{ .width = 100, .height = 50, .scale = 1 };
+    const canvas = try @import("../fixtures.zig").canvas(heap.allocator(), size);
+    const scene = canvas.scene(0);
+    const curve: zui.Curve = .{ .cubic = .{ 0, 0, 1, 1 } };
+    for ([_]f32{ 0, 0, 9 }, [_]f32{ 0, 1, 1 }) |x, red| {
+        scene.begin();
+        scene.push(7, .{});
+        scene.item(8, .{ .box = .{
+            .rect = .{ .x = x, .w = 20, .h = 20 },
+            .fill = .{ .color = .{ red, 0, 0, 1 } },
+            .ease = .{ .duration_ms = 10, .curve = curve },
+        } });
+        scene.end();
+        _ = scene.advance(0);
+        try std.testing.expectEqual(x == 0, fades(canvas));
+    }
+    const ms = std.time.ns_per_ms;
+    var at: u64 = 20 * ms;
+    _ = scene.advance(at);
+    var change: zui.Motion = .{
+        .property = .opacity,
+        .to = .{ 0, 0 },
+        .duration_ms = 10,
+        .curve = curve,
+    };
+    try scene.animate(7, change, at);
+    while (scene.advance(at)) : (at += 8 * ms) try std.testing.expect(fades(canvas));
+    try std.testing.expectEqual(36 * ms, at);
+    try std.testing.expectEqual(0, scene.now.nodes.items[0].shade);
+    change.property = .translation;
+    change.to = .{ 9, 0 };
+    try scene.animate(7, change, at);
+    try std.testing.expect(!fades(canvas));
 }

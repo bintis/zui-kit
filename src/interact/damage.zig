@@ -16,6 +16,7 @@ const Rect = units.Rect;
 const Shadow = types.Shadow;
 const Node = types.Node;
 const none = types.none;
+const log = std.log.scoped(.app);
 
 const Open = struct {
     frame: u32 = none,
@@ -61,16 +62,26 @@ pub fn again(i: *root.Interact) void {
 }
 
 pub fn arrive(i: *root.Interact, urls: []const []const u8) void {
-    for (urls) |wanted| i.forget(wanted);
+    var complete = false;
+    for (urls) |wanted| {
+        complete = complete or i.asked.contains(wanted);
+        i.forget(wanted);
+    }
     for (i.scenes) |sc| for (sc.list) |*node| {
         var shown = urlsOf(node);
-        while (shown.next()) |url| for (urls) |wanted| {
-            i.arrival = i.arrival or std.mem.eql(u8, url, wanted);
-        };
+        while (shown.next()) |url| {
+            complete = complete and (i.asked.get(url) orelse true);
+            for (urls) |wanted| i.arrival = i.arrival or std.mem.eql(u8, url, wanted);
+        }
     };
+    if (!i.arrival or !complete) return;
+    if (!i.used or i.gap_ns != std.math.maxInt(u64)) return;
+    i.win.draw_now = true;
+    const since_us = (units.clock(.MONOTONIC) -| i.input_ns) / std.time.ns_per_us;
+    if (since_us < std.time.us_per_s) log.info("covers in {d} us after the press", .{since_us});
 }
 
-fn missing(i: *root.Interact, scene: u32, node: *const Node) void {
+pub fn missing(i: *root.Interact, scene: u32, node: *const Node) void {
     var urls = urlsOf(node);
     const url = while (urls.next()) |each| {
         if (each.len == 0) return;
@@ -81,6 +92,17 @@ fn missing(i: *root.Interact, scene: u32, node: *const Node) void {
     const absent = !i.sink.picture(i.sink.context, scene, url);
     i.asked.put(i.gpa, copy, absent) catch return i.gpa.free(copy);
     if (absent) missing(i, scene, node);
+}
+
+fn asks(i: *root.Interact, sc: root.Scene) void {
+    const past = i.passing and i.drag.axis != null and onScene(i.press, sc.id);
+    if (past or i.hopped or sc.boxes.len == 0) return;
+    for (sc.list, sc.boxes) |*node, *box| if (box.shown and !box.hidden) missing(i, sc.id, node);
+}
+
+pub fn owe(i: *root.Interact) void {
+    if (!i.hopped or !i.painter.drawn()) return;
+    i.hopped, i.arrival = .{ false, true };
 }
 
 fn above(frames: []const layout.Frame, from: u32, frame: u32) bool {
@@ -255,7 +277,6 @@ fn walk(i: *root.Interact, sc: root.Scene, lo: i32, hi: i32) void {
                 const now: controls.State = if (any_state) i.stateOf(sc.id, node.id) else .{};
                 if (!now.pressed and !now.ring) continue;
             }
-            missing(i, sc.id, node);
             const fade: [4]f32 = if (node.style.paint) |p| fadeLengths(p, box.rect) else @splat(0);
             const widest = @reduce(.Max, @as(@Vector(4, f32), fade));
             const blur = if (node.style.paint) |p| p.blur * i.painter.blur_scale else 0;
@@ -356,9 +377,7 @@ fn heads(i: *root.Interact, sc: root.Scene, stack: *Stack, n: usize, at: usize) 
     reach(i, sc, stack, n, box.frame);
     const columns = list.widget.window_list.columns;
     const theme = &i.painter.theme;
-    var ts = controls.textStyle(list);
-    ts.size = 11.5;
-    ts.alignment = .start;
+    var ts = controls.headStyle(list);
     i.painter.save();
     defer i.painter.restore();
     i.painter.clip(box.rect, 0);
@@ -458,6 +477,8 @@ fn scrimOf(i: *root.Interact, k: usize, s: usize) void {
 pub fn paintAll(i: *root.Interact) bool {
     const was = units.meter.enter(.paint);
     defer _ = units.meter.enter(was);
+    const begun_ns = i.layout.paced[0];
+    i.layout.paced[0] = 0;
     const dirty = i.dirty;
     i.dirty = @splat(.{});
     const a: usize = @intFromBool(!(dirty[0].w > 0) and dirty[1].w > 0);
@@ -469,6 +490,7 @@ pub fn paintAll(i: *root.Interact) bool {
     defer p.scene = p.canvas.scene(0);
     if (!p.begin(dirty[a..b])) return false;
     const pages = i.scenes[0..root.pagesOf(i.scenes)];
+    for (if (alone) i.scenes[pages.len..] else i.scenes) |sc| asks(i, sc);
     for (i.scenes[pages.len..]) |sc| for (tiers) |tier| walk(i, sc, tier[0], tier[1]);
     if (alone) {
         if (p.present(i.layout.motions.items)) i.layout.motions.clearRetainingCapacity();
@@ -494,6 +516,9 @@ pub fn paintAll(i: *root.Interact) bool {
     if (p.present(i.layout.motions.items)) {
         i.layout.motions.clearRetainingCapacity();
     } else i.arrival = true;
+    const scrolled = begun_ns != 0 and begun_ns -| i.input_ns < 4 * ptr.rows_ns;
+    if (scrolled) i.layout.paced[1] = units.clock(.MONOTONIC) -| begun_ns;
+    owe(i);
     turnStage(i);
     if (!i.waiting) i.touchRef(i.released);
     if (i.painter.drawn() and !i.waiting) i.assign(&i.released, 0, null);
@@ -628,6 +653,10 @@ test "a small picture shows until the large one arrives, and the change damages 
     const boxes = [_]layout.Box{ fixtures.box(20, 30, 60, 60, 0), fixtures.box(90, 30, 9, 9, 0) };
     const scenes = [_]root.Scene{.{ .id = 1, .list = &list, .boxes = &boxes }};
     i.scenes = &scenes;
+    i.hopped = true;
+    asks(&i, scenes[0]);
+    try std.testing.expectEqual(0, host.count);
+    i.hopped = false;
     for ([_][]const u8{ "", small, large }) |arrived| {
         if (arrived.len != 0) {
             if (pictures.getPtr(small)) |old| old.seen = @splat(0);
@@ -645,6 +674,7 @@ test "a small picture shows until the large one arrives, and the change damages 
         }
         target.damaged = 0;
         try std.testing.expect(painter.begin(&.{}));
+        asks(&i, scenes[0]);
         for (tiers) |tier| for (i.scenes) |sc| walk(&i, sc, tier[0], tier[1]);
         painter.scene.end();
         try std.testing.expect(!painter.scene.failed);
@@ -690,6 +720,19 @@ test "an arrived picture asks for a new paint only when a node shows its url" {
     try std.testing.expect(!i.arrival);
     arrive(&i, &.{"/images/a.256"});
     try std.testing.expect(i.arrival);
+    var events: @import("loop").Loop = try .init(i.gpa, .{});
+    defer events.deinit();
+    var win = try fixtures.idleWindow(&events);
+    defer i.asked.deinit(i.gpa);
+    const urls = [_][]const u8{ "/images/a.256", "/images/b.256" };
+    for ([_]u64{ 0, std.math.maxInt(u64) }) |gap_ns| {
+        i.win, i.used, i.gap_ns = .{ &win, true, gap_ns };
+        for (urls) |url| try i.asked.put(i.gpa, try i.gpa.dupe(u8, url), false);
+        for (urls, [_]bool{ false, gap_ns != 0 }) |url, now| {
+            arrive(&i, &.{url});
+            try std.testing.expectEqual(now, win.draw_now);
+        }
+    }
 }
 
 test "a retry asks for a new paint for the urls which were asked while their file was absent" {

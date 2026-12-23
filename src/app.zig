@@ -5,6 +5,7 @@ const builtin = @import("builtin");
 const loop = @import("loop");
 const types = @import("types.zig");
 const tokens = @import("tokens.zig");
+const trace_lines = @import("trace_lines.zig");
 const units = @import("units.zig");
 const zui = @import("zui");
 const features = @import("features.zig");
@@ -15,7 +16,9 @@ const text_module = @import("text/text.zig");
 const fonts = @import("text/fonts.zig");
 const layout_module = @import("layout/layout.zig");
 const controls = @import("layout/controls.zig");
+const motion = @import("layout/motion.zig");
 const interact_module = @import("interact/interact.zig");
+const pointer = @import("interact/pointer.zig");
 const overlays = @import("overlays.zig");
 
 const Allocator = std.mem.Allocator;
@@ -26,6 +29,7 @@ const release_ms = 30;
 const blank_frame_ms = 4;
 const retry_ns = 500 * std.time.ns_per_us;
 const quiet_ns = 2 * std.time.ns_per_s;
+const look_ns = 3 * std.time.ns_per_ms;
 const never = std.math.maxInt(u64);
 const fault_step = 256;
 pub const frame_keep: std.heap.ArenaAllocator.ResetMode = .{ .retain_with_limit = 256 * 1024 };
@@ -168,10 +172,17 @@ pub const Driver = struct {
     change_timer: loop.Timer = undefined,
     rest_timer: loop.Timer = undefined,
     rest_ns: u64 = 0,
+    wide_ns: u64 = never,
+    tap_ns: u64 = never,
+    tap_cpu: u64 = 0,
+    cost_ns: u64 = 0,
     insets: [4]f32 = @splat(0),
     keyboard: units.Rect = .{},
     due_ns: u64 = never,
     fed_ns: u64 = never,
+    sent: [3]u64 = @splat(0),
+    ends: [2]u64 = @splat(0),
+    idle: [2]u64 = @splat(0),
     moves: interact_module.Moves = .{},
     faults: u64 = 0,
     refitting: bool = false,
@@ -183,7 +194,7 @@ pub const Driver = struct {
     stale: bool = true,
     drawn: bool = false,
     reported: bool = false,
-    show_ns: u64 = 0,
+    show: [3]u64 = @splat(0),
     trace: bool = false,
     closing: bool = false,
     blur_offered: bool = false,
@@ -275,7 +286,10 @@ pub const Driver = struct {
         if (d.ready and !d.detached) {
             d.stale = true;
             if (d.hidden) return;
-            if (d.interact.waiting) d.window.draw_now = true;
+            const i = d.interact;
+            const tapped = i.scenes.len != 0 and d.tap_ns == i.input_ns and
+                units.clock(.MONOTONIC) < i.input_ns +| d.layout.lead_ns;
+            if (i.waiting or tapped) d.window.draw_now = true;
             d.window.requestFrame(0);
             d.armRelease();
         }
@@ -299,12 +313,32 @@ pub const Driver = struct {
 
     pub fn shapeAhead(d: *Driver, list: []const types.Node) void {
         const composing = d.interact.scenes.len == 0;
-        if (!composing) d.layout.prepare(list);
+        if (!composing) {
+            d.layout.prepare(list);
+            for (list) |*n| d.interact.wanted(0, n);
+        }
         d.text.foreseen = if (composing) null else d.text.turn;
-        for (list) |*n| if (n.widget == .text and n.label.len != 0) {
+        for (list) |*n| {
             if (composing and d.text.shaped >= text_module.Text.shaped_most) return;
-            _ = d.text.measure(n.label, std.math.inf(f32), &controls.textStyle(n));
-        };
+            if (n.widget == .window_list) for (n.widget.window_list.columns) |col| {
+                _ = d.text.measure(col.label, std.math.inf(f32), &controls.headStyle(n));
+            };
+            const typed = switch (n.widget) {
+                .text_input => |w| if (w.secret) "" else w.value,
+                else => "",
+            };
+            if (typed.len == 0 and !controls.labelled(n)) continue;
+            const words = if (typed.len != 0) typed else n.label;
+            _ = d.text.measure(words, std.math.inf(f32), &controls.textStyle(n));
+        }
+    }
+
+    pub fn lensAhead(d: *Driver, label: []const u8) void {
+        if (d.overlay != null) return;
+        const theme = d.hostTheme() orelse return;
+        const lens = overlays.tooltip(&d.tips, &theme, label, .{ 0, 0 }, .lens);
+        d.text.foreseen = d.text.turn;
+        _ = d.text.measure(label, std.math.inf(f32), &controls.textStyle(&lens.list[1]));
     }
 
     pub fn closeOverlay(d: *Driver) void {
@@ -333,7 +367,8 @@ pub const Driver = struct {
         d.drawn = false;
         d.reported = false;
         d.tipped = true;
-        d.show_ns = units.clock(.MONOTONIC);
+        const cpu = units.clock(.THREAD_CPUTIME_ID);
+        d.show = .{ units.clock(.MONOTONIC), cpu, units.faults(.thread) };
         if (d.ready) d.painter.canvas.target.whole = true;
         d.window.show();
         if (d.decoder != null) d.wake.wake();
@@ -412,7 +447,7 @@ pub const Driver = struct {
         var bytes: usize = 0;
         for (uploads) |upload| bytes += upload.bytes.len;
         q.tell(&d.uploading, bytes);
-        return q.isFull(uploads.len, bytes);
+        return q.isFull(uploads.len, bytes) or d.painter.spent();
     }
 
     pub fn openOptions(
@@ -466,6 +501,8 @@ pub const Driver = struct {
         const resumed = d.refitting and d.rest_step == 0;
         d.rest_step += 1;
         const begun = if (d.trace) units.clock(.MONOTONIC) else 0;
+        const from_ns = units.clock(.MONOTONIC);
+        defer d.idle = .{ from_ns, units.clock(.MONOTONIC) };
         const faulted = if (d.trace) units.faults(.thread) else 0;
         switch (d.rest_step) {
             1 => {
@@ -480,7 +517,7 @@ pub const Driver = struct {
             2 => {
                 d.warmGlass();
                 const quiet = units.clock(.MONOTONIC) -| d.interact.input_ns >= quiet_ns;
-                d.painter.fitScene(quiet) catch |err| {
+                for (&d.painter.canvas.scenes) |*s| paint.Painter.fitScene(s, quiet) catch |err| {
                     log.warn("the scene lists keep their size: {s}", .{@errorName(err)});
                 };
             },
@@ -538,7 +575,7 @@ pub const Driver = struct {
         const minflt = faults -| d.faults;
         if (!try d.painter.writeMemory(w, rested or minflt >= fault_step)) return;
         d.faults = faults;
-        try writeOwners(w, .read(minflt), d.owners());
+        try trace_lines.writeOwners(w, .read(minflt), d.owners());
     }
 
     fn endTrace(d: *Driver, w: *std.Io.Writer, written: std.Io.Writer.Error!void) void {
@@ -550,10 +587,10 @@ pub const Driver = struct {
         };
     }
 
-    fn owners(d: *Driver) Owners {
+    fn owners(d: *Driver) trace_lines.Owners {
         const canvas = d.painter.canvas;
         const textures = &canvas.atlas.textures;
-        var sum: Owners = .{
+        var sum: trace_lines.Owners = .{
             .layouts = d.text.layouts.count(),
             .scene_lists = units.bytesOf(canvas) + units.bytesOf(textures),
             .boxes = units.bytesOf(d.layout) + units.bytesOf(&d.interact.rows),
@@ -599,6 +636,8 @@ pub const Driver = struct {
     }
 
     fn releasePages(d: *Driver) void {
+        const from_ns = units.clock(.MONOTONIC);
+        defer d.idle = .{ from_ns, units.clock(.MONOTONIC) };
         const release_cpu = if (d.trace) units.clock(.THREAD_CPUTIME_ID) else 0;
         const release_flt = if (d.trace) units.faults(.thread) else 0;
         defer if (d.trace) std.debug.print("release\tat={d}\tus={d}\tminflt={d}\n", .{
@@ -607,6 +646,11 @@ pub const Driver = struct {
             units.faults(.thread) -| release_flt,
         });
         if (d.interact.down) return d.armRelease();
+        const again = d.wide_ns != d.interact.input_ns;
+        if (!d.hidden and !d.detached and d.layout.widen(again)) {
+            d.wide_ns = d.interact.input_ns;
+            return d.interact.redraw();
+        }
         if (d.rest_step != 0) d.events.arm(d.rest_timer, release_ms);
         d.text.fonts.release();
         if (d.host.rest) |f| f(d.host.context);
@@ -640,7 +684,8 @@ pub const Driver = struct {
     pub fn timed(d: *Driver) void {
         const now = wallMs() + 1;
         var next: ?i64 = if (d.host.timed) |f| f(d.host.context, now) else null;
-        if (d.waken(now)) |at| next = @min(next orelse at, at);
+        const woken = d.waken(now);
+        if (woken) |at| next = @min(next orelse at, at);
         const due = d.tip_tracker.due_ms != 0 and now >= d.tip_tracker.due_ms;
         const theme = if (due) d.hostTheme() else null;
         const changed = if (due) d.tip_tracker.poll(
@@ -654,6 +699,7 @@ pub const Driver = struct {
         const tip_due = d.tip_tracker.due_ms;
         if (tip_due != 0) next = @min(next orelse tip_due, tip_due);
         if (next) |at| d.events.arm(d.change_timer, @intCast(@max(1, at - now)));
+        if (woken) |at| if (at == next) d.events.armAt(d.change_timer, d.due_ns);
         d.tipped = d.tipped or changed;
         if (changed) d.window.requestFrame(0);
     }
@@ -756,6 +802,9 @@ pub const Driver = struct {
             d.moves.start(if (@hasField(window.Window, "moved_ms")) d.window.moved_ms else null);
         }
         d.interact.event(arena, scaled);
+        const taps = event == .press or event == .release or event == .key;
+        if (taps) d.tap_ns, d.tap_cpu = .{ d.interact.input_ns, units.clock(.THREAD_CPUTIME_ID) };
+        if (event == .motion and d.painter.moving()) d.window.requestFrame(0);
         if (@hasField(window.Window, "frame_wanted")) {
             if (moved and !d.window.frame_wanted) d.moves = moves;
         }
@@ -791,6 +840,7 @@ pub const Driver = struct {
 
     fn foldNs(d: *const Driver) ?u64 {
         if (d.fed_ns != d.interact.input_ns or d.interact.drag.local) return null;
+        if (d.interact.hover_ns != 0) return null;
         const period_ns = d.layout.lead_ns;
         if (d.interact.gap_ns > period_ns + period_ns / 2) return null;
         const left_ns = d.fed_ns +| period_ns -| units.clock(.MONOTONIC);
@@ -800,16 +850,29 @@ pub const Driver = struct {
     pub fn frame(d: *Driver, ns: u64) void {
         if (d.hidden or d.detached or !d.ready) return d.window.presented(false);
         const style = d.host.style(d.host.context) orelse return d.window.presented(false);
-        if (d.interact.heldUntil()) |due_ns| {
+        const i = d.interact;
+        if (i.holds() and i.hold_ns != 0) {
+            const slot_ns = if (d.layout.lead_ns > 0) @min(d.layout.lead_ns, look_ns) else look_ns;
+            const left_ns = if (i.waiting) slot_ns -| d.cost_ns else look_ns / 16;
+            i.hold_ns = i.input_ns +| left_ns;
+        }
+        const rows_due = if (d.stale) null else pointer.rowsDue(i, ns);
+        if (i.heldUntil() orelse rows_due) |held_ns| {
             d.window.presented(false);
             d.window.draw_now = true;
-            d.due_ns = @min(d.due_ns, due_ns);
+            d.due_ns = @min(d.due_ns, held_ns);
             return d.events.armAt(d.change_timer, d.due_ns);
         }
-        if (d.foldNs() orelse d.pacer.due(ns, d.interact.input_ns)) |wait_ns| {
+        const asked_ns = @max(i.input_ns, i.hover_ns);
+        const most = if (d.layout.stale) pointer.rows_ns / 4 else @max(d.layout.lead_ns, look_ns);
+        d.painter.answers = ns -| asked_ns <= most;
+        const blank = d.fed_ns != i.input_ns and ns -| i.input_ns < d.pacer.gap_ns;
+        const paced_ns = if (blank) @max(asked_ns, ns) else asked_ns;
+        if (d.foldNs() orelse d.pacer.due(ns, paced_ns)) |wait_ns| {
             d.window.presented(false);
             return d.window.requestFrame(loop.ceilMs(wait_ns));
         }
+        d.due_ns = never;
         _ = units.meter.enter(.compose);
         defer _ = units.meter.enter(.event);
         const begun = units.meter.at_ns;
@@ -835,6 +898,7 @@ pub const Driver = struct {
             d.interact.texts.turn +%= 1;
             d.stale = false;
             d.interact.stale = false;
+            d.interact.unhovered = false;
             d.layout.stale = false;
             d.layout.due = std.math.inf(f64);
             d.layout.busy = false;
@@ -879,7 +943,12 @@ pub const Driver = struct {
         }
         d.painter.theme = style.theme;
         d.painter.look = look;
+        if (d.sent[0] == 0) {
+            d.ends[0] = units.clock(.THREAD_CPUTIME_ID);
+            units.meter.submit_ns = 0;
+        }
         d.settle(d.interact.paint(), begun, ns);
+        if (d.painter.shown.drawn) d.cost_ns = @min(units.clock(.MONOTONIC) -| ns, look_ns / 2);
         if (d.due_ns == never) d.timed();
     }
 
@@ -897,22 +966,34 @@ pub const Driver = struct {
 
     fn settle(d: *Driver, drawn: bool, begun: u64, ns: u64) void {
         _ = units.meter.enter(.submit);
+        const marks = [_]u64{ ns, d.painter.begun_ns, units.clock(.MONOTONIC) };
         if (@hasField(window.Window, "input_ns")) d.window.input_ns = d.interact.input_ns;
         d.window.presented(d.painter.shown.drawn);
         if (d.painter.shown.drawn) {
+            if (d.sent[0] == 0) d.noteSent();
+            if (d.tap_ns == d.interact.input_ns and d.fed_ns != d.tap_ns)
+                trace_lines.tellTap(d.tap_ns, marks, d.tap_cpu, d.idle, d.text.atlas.spent);
             d.fed_ns = d.interact.input_ns;
             d.moves.drew(ns);
+            d.hoverShown(ns);
         }
         defer if (d.painter.shown.drawn and !d.reported) {
             d.drawn = true;
             d.reported = true;
-            if (d.show_ns != 0) log.info("window shown: frame {d} us, configure {d} us", .{
-                (units.clock(.MONOTONIC) - d.show_ns) / std.time.ns_per_us,
-                (ns -| d.show_ns) / std.time.ns_per_us,
+            const line = "window shown at {d} ns: frame {d} us, configure {d} us, " ++
+                "cpu {d} us, pages in {d}";
+            if (d.show[0] != 0) log.info(line, .{
+                d.show[0],
+                (units.clock(.MONOTONIC) - d.show[0]) / std.time.ns_per_us,
+                (ns -| d.show[0]) / std.time.ns_per_us,
+                (units.clock(.THREAD_CPUTIME_ID) - d.show[1]) / std.time.ns_per_us,
+                units.faults(.thread) - d.show[2],
             });
-            d.show_ns = 0;
+            d.show[0] = 0;
             if (d.host.first_drawn) |cb| cb(d.host.context);
         };
+        const gate: units.FrameGate =
+            if (@hasField(window.Window, "frames")) d.window.frames else .{};
         if (d.trace and drawn) {
             _ = units.meter.enter(.trace);
             const cpu = units.meter.at_ns - begun;
@@ -921,8 +1002,6 @@ pub const Driver = struct {
             const now = units.clock(.MONOTONIC);
             const input_ns = d.interact.input_ns;
             const head = [_]u64{ cpu, gpu, ns, now, counts[0], counts[1], input_ns };
-            const gate: units.FrameGate =
-                if (@hasField(window.Window, "frames")) d.window.frames else .{};
             if (d.decoder) |q| {
                 const served = q.glyphs.counts();
                 units.work.served = served[0];
@@ -930,7 +1009,8 @@ pub const Driver = struct {
             }
             var buffer: [1024]u8 = undefined;
             const w = &std.debug.lockStderr(&buffer).file_writer.interface;
-            d.endTrace(w, writeFrame(w, head, &units.meter.spent, units.takeWork(), gate));
+            const spent = &units.meter.spent;
+            d.endTrace(w, trace_lines.writeFrame(w, head, spent, units.takeWork(), gate));
             units.meter.spent = .initFill(0);
             std.debug.print("wall\t{any}\n", .{units.meter.wall.values});
             units.meter.wall = .initFill(0);
@@ -940,6 +1020,7 @@ pub const Driver = struct {
         if (d.trace) d.traceMemory(false);
         const late = d.decode_late;
         if (d.decoder) |q| {
+            d.painter.follow(q, loop.WakerRef.from(d.wake));
             const full = d.uploadsFull(q);
             if (late and !full) d.wake.wake();
         }
@@ -947,13 +1028,19 @@ pub const Driver = struct {
         const calm = (ns -| d.interact.input_ns) / std.time.ns_per_ms >= features.active.rest_ms;
         const pending = calm and d.interact.texts.shaped > text_module.Text.shaped_most;
         const due = d.layout.due * 1e6 <= @as(f64, @floatFromInt(ns)) and !d.painter.moving();
-        if (d.layout.busy or due) d.stale = true;
+        const left = d.interact.unhovered and d.painter.shown.drawn;
+        if (left) d.interact.unhovered = false;
+        if (d.layout.busy or due or left) d.stale = true;
         if (pending) d.interact.arrival = true;
         const again = d.stale or d.interact.arrival or d.painter.moving();
         const step_ns = d.painter.shown.step_ns +| ns;
         const step_ms = loop.ceilMs(step_ns -| units.clock(.MONOTONIC));
-        if (step_ns != never) d.window.requestFrame(step_ms);
-        if (d.painter.due_ns != never) d.timed();
+        const spare = again and !d.stale and !d.interact.arrival and d.painter.shown.drawn and
+            d.interact.glided_ns != d.interact.input_ns and
+            d.layout.lead_ns -% 1 < 8 * std.time.ns_per_ms and motion.fades(d.painter.canvas);
+        if (spare) d.due_ns = gate.spareNs(units.clock(.MONOTONIC), d.layout.lead_ns);
+        if (step_ns != never and !spare) d.window.requestFrame(step_ms);
+        if (spare or d.painter.due_ns != never) d.timed();
         const going = d.painter.moving() or @min(step_ns, d.painter.due_ns) != never;
         d.text.fonts.releaseInked(going or again);
         const long = going and ns -| d.interact.input_ns > quiet_ns;
@@ -967,22 +1054,49 @@ pub const Driver = struct {
         }
         if (again or d.retry()) {
             if (d.release_timer) |t| d.events.disarm(t);
+            if (spare) return;
             const blank = !d.painter.shown.drawn and !d.stale and !d.interact.arrival;
-            const waited_ns = ns -| d.interact.input_ns;
+            const hovers = d.interact.hover_ns != 0;
+            const waited_ns = ns -| @max(d.interact.input_ns, d.interact.hover_ns);
             const fresh = waited_ns < 4 * blank_frame_ms * std.time.ns_per_ms;
-            if (blank and fresh and d.fed_ns != d.interact.input_ns) {
+            const lost = blank and d.painter.canvas.target.changed();
+            if (lost and fresh and (hovers or d.fed_ns != d.interact.input_ns)) {
                 d.moves.missed += 1;
                 d.moves.starved = d.moves.from_ns != 0;
                 d.window.draw_now = true;
                 d.due_ns = @min(d.due_ns, units.clock(.MONOTONIC) + retry_ns);
                 return d.events.armAt(d.change_timer, d.due_ns);
             }
-            return d.window.requestFrame(if (blank) blank_frame_ms else 0);
+            const pause_ms: u64 = if (hovers and fresh) 1 else blank_frame_ms;
+            return d.window.requestFrame(if (blank) pause_ms else 0);
         }
         if (!drawn) return d.window.requestFrame(1);
+        d.interact.hover_ns = 0;
         d.moves.from_ns, d.moves.starved = .{ 0, false };
         if (d.release_timer) |t|
             if (going) d.events.disarm(t) else d.events.arm(t, release_ms);
+    }
+
+    fn hoverShown(d: *Driver, ns: u64) void {
+        const from_ns = d.interact.hover_ns;
+        if (from_ns == 0) return;
+        d.interact.hover_ns = 0;
+        if (d.tap_ns >= from_ns and d.tap_ns != never) return;
+        const now_ns = units.clock(.MONOTONIC);
+        const now_ms: u32 = @truncate(now_ns / std.time.ns_per_ms);
+        const moved_ms = if (@hasField(window.Window, "moved_ms")) d.window.moved_ms else now_ms;
+        trace_lines.tellHover(from_ns, ns, now_ns, now_ms -% moved_ms);
+    }
+
+    fn noteSent(d: *Driver) void {
+        const cpu_ns = units.clock(.THREAD_CPUTIME_ID);
+        d.sent = .{ units.clock(.MONOTONIC), cpu_ns, d.text.atlas.spent };
+        d.ends[1] = units.meter.submit_ns;
+        if (@hasField(window.Window, "frames")) d.window.frames.seen_ns = 0;
+    }
+
+    pub fn seenNs(d: *const Driver) u64 {
+        return if (@hasField(window.Window, "frames")) d.window.frames.seen_ns else 0;
     }
 
     fn openModules(d: *Driver) paint.Error!void {
@@ -1085,19 +1199,26 @@ pub const Driver = struct {
         if (d.closing or !d.ready or d.hidden or d.detached) return;
         const q = d.decoder orelse return;
         var urls: [8][]const u8 = undefined;
+        var taken: usize = 0;
         var count: usize = 0;
         const wref = loop.WakerRef.from(d.wake);
-        while (count < urls.len) : (count += 1) {
+        while (taken < urls.len) : (taken += 1) {
             d.decode_late = d.uploadsFull(q);
             if (d.decode_late) break;
             const ask = q.take(&q.done, wref) orelse break;
+            const image = ask.image orelse {
+                log.info("cover {s}: the file gives no picture", .{ask.url});
+                q.free(ask);
+                continue;
+            };
             ask.to.release();
             urls[count] = ask.url;
-            if (ask.image) |image| d.painter.pictureAdopt(ask.url, image) catch {};
+            count += 1;
+            d.painter.pictureAdopt(ask.url, image) catch {};
         }
-        if (count == urls.len) d.wake.wake();
+        if (taken == urls.len) d.wake.wake();
         if (d.decode_late) d.window.requestFrame(blank_frame_ms);
-        if (count == 0) return;
+        if (taken == 0) return;
         d.armRelease();
         if (q.data) |data| data.wake();
         d.interact.arrived(urls[0..count]);
@@ -1144,121 +1265,7 @@ fn lookOf(stage: *const @FieldType(paint.Painter, "stage"), given: tokens.Look) 
     return look;
 }
 
-fn writeFrame(
-    w: *std.Io.Writer,
-    head: [7]u64,
-    spent: *const units.Meter.Spent,
-    work: units.Work,
-    gate: units.FrameGate,
-) !void {
-    try w.writeAll("frame");
-    for (head) |value| try w.print("\t{d}", .{value});
-    for (std.enums.values(units.Phase)) |phase| {
-        try w.print("\t{t}_us={d}", .{ phase, spent.get(phase) / std.time.ns_per_us });
-    }
-    try units.writeFields(w, work);
-    const marks = .{ gate.vsync_ns orelse 0, gate.cb_ns, gate.in_ns, @intFromBool(gate.timed) };
-    try w.print("\tvsync_ns={d}\tcb_ns={d}\tin_ns={d}\ttimed={d}", marks);
-    try w.print("\tcb_cpu_ns={d}\tgo_cpu_ns={d}\n", .{ gate.cb_cpu_ns, gate.go_cpu_ns });
-}
-
-const Owners = struct {
-    faces: u64 = 0,
-    layouts: u64 = 0,
-    layout_bytes: u64 = 0,
-    scene_lists: u64 = 0,
-    boxes: u64 = 0,
-    glyph_lists: u64 = 0,
-    arenas: u64 = 0,
-    decoded: u64 = 0,
-    freetype: u64 = 0,
-    harfbuzz: i64 = 0,
-    xkb: i64 = 0,
-    vulkan: u64 = 0,
-    maps: u64 = 0,
-};
-
-fn writeOwners(w: *std.Io.Writer, heap: units.Heap, kit: Owners) std.Io.Writer.Error!void {
-    try units.writeFields(w, heap);
-    try units.writeFields(w, kit);
-    for (&units.notes) |*slot| if (slot.load(.acquire)) |told| {
-        for (told.names, &told.bytes) |name, *bytes| {
-            if (name.len != 0) try w.print("\t{s}={d}", .{ name, bytes.load(.monotonic) });
-        }
-    };
-    try w.writeByte('\n');
-}
-
 const fixtures = @import("fixtures.zig");
-
-test "a frame trace line keeps its seven leading fields, names each phase, then the frame times" {
-    var spent: units.Meter.Spent = .initFill(0);
-    for (std.enums.values(units.Phase), 1..) |phase, at| spent.set(phase, at * 1000 + 999);
-    var buffer: [1024]u8 = undefined;
-    var w: std.Io.Writer = .fixed(&buffer);
-    const work: units.Work = .{ .shapes = 106, .new_glyphs = 200, .face_opens = 2, .minflt = 1810 };
-    const times: units.FrameGate = .{
-        .vsync_ns = 733_000,
-        .cb_ns = 733_400,
-        .in_ns = 731_000,
-        .timed = true,
-        .cb_cpu_ns = 52_000,
-        .go_cpu_ns = 52_300,
-    };
-    try writeFrame(&w, .{ 734_000, 49_000, 11, 12, 1004, 2, 10 }, &spent, work, times);
-    try std.testing.expectEqualStrings("frame\t734000\t49000\t11\t12\t1004\t2\t10" ++
-        "\tevent_us=1\tcompose_us=2\tlayout_us=3\tshape_us=4\tglyph_us=5" ++
-        "\tpaint_us=6\tpicture_us=7\tsubmit_us=8\ttrace_us=9" ++
-        "\tshapes=106\tnew_glyphs=200\tface_opens=2\tnew_chains=0\tserved=0\tserved_ns=0" ++
-        "\ttaken=0\town=0\town_ns=0\tmiss_new=0\tmiss_limit=0\tchain_key=0" ++
-        "\tminflt=1810\tvsync_ns=733000\tcb_ns=733400\tin_ns=731000\ttimed=1" ++
-        "\tcb_cpu_ns=52000\tgo_cpu_ns=52300\n", w.buffered());
-    const most = std.math.maxInt(u64);
-    spent = .initFill(most);
-    w = .fixed(&buffer);
-    var full: units.Work = .{};
-    inline for (@typeInfo(units.Work).@"struct".field_names) |name| @field(full, name) = most;
-    const top: units.FrameGate = .{
-        .vsync_ns = most,
-        .cb_ns = most,
-        .in_ns = most,
-        .timed = true,
-        .cb_cpu_ns = most,
-        .go_cpu_ns = most,
-    };
-    try writeFrame(&w, @splat(most), &spent, full, top);
-    try std.testing.expect(std.mem.endsWith(u8, w.buffered(), "\n"));
-}
-
-test "a memory trace line ends with the heap values, the kit owners and the notes of the host" {
-    var told: units.Notes = .{ .names = .{ "held", "", "sqlite", "" } };
-    told.bytes[0].store(512, .monotonic);
-    told.bytes[2].store(64, .monotonic);
-    units.notes[1].store(&told, .release);
-    defer units.notes[1].store(null, .release);
-    const heap: units.Heap = .{ .minflt = 1, .anon = 2, .uordblks = 3, .fordblks = 4, .hblkhd = 5 };
-    const kit: Owners = .{
-        .faces = 6,
-        .layouts = 7,
-        .layout_bytes = 8,
-        .scene_lists = 9,
-        .boxes = 10,
-        .glyph_lists = 11,
-        .arenas = 12,
-        .decoded = 13,
-        .freetype = 14,
-        .harfbuzz = 15,
-        .xkb = 16,
-        .vulkan = 17,
-    };
-    var buffer: [512]u8 = undefined;
-    var w: std.Io.Writer = .fixed(&buffer);
-    try writeOwners(&w, heap, kit);
-    try std.testing.expectEqualStrings("\tminflt=1\tanon=2\tuordblks=3\tfordblks=4" ++
-        "\thblkhd=5\tfaces=6\tlayouts=7\tlayout_bytes=8\tscene_lists=9\tboxes=10" ++
-        "\tglyph_lists=11\tarenas=12\tdecoded=13\tfreetype=14\tharfbuzz=15\txkb=16" ++
-        "\tvulkan=17\tmaps=0\theld=512\tsqlite=64\n", w.buffered());
-}
 
 const StubHost = struct {
     styled: bool = true,
@@ -1382,15 +1389,13 @@ test "a press draws at once in the frame gap, frames wait, a press closes an ove
     d.onEvent(.{ .release = .{ .x = 4, .y = 4, .button = 1 } });
     try std.testing.expect(!d.stale and win.draw_now);
     const inside_gap_ns = d.pacer.at_ns;
-    try std.testing.expect(touch.input_ns > inside_gap_ns);
-    try std.testing.expectEqual(touch.input_ns + interact_module.look_hold_ns, touch.hold_ns);
-    touch.arrival = false;
-    touch.stale = false;
-    win.frame_wanted = false;
+    try std.testing.expect(touch.input_ns > inside_gap_ns and d.tap_ns == touch.input_ns);
+    try std.testing.expectEqual(@as(u64, std.math.maxInt(u64)), touch.hold_ns);
+    touch.arrival, touch.stale, win.frame_wanted = .{ false, false, false };
     d.frame(inside_gap_ns);
     try std.testing.expect(!win.frame_wanted);
     try std.testing.expectEqual(inside_gap_ns, d.pacer.at_ns);
-    touch.input_ns = inside_gap_ns;
+    touch.input_ns, d.fed_ns = .{ inside_gap_ns, inside_gap_ns };
     d.frame(d.pacer.at_ns + std.time.ns_per_ms);
     try std.testing.expect(win.frame_wanted);
     try std.testing.expectEqual(inside_gap_ns, d.pacer.at_ns);
@@ -1416,6 +1421,9 @@ test "a press draws at once in the frame gap, frames wait, a press closes an ove
     touch.arrival = false;
     d.frame(slot_ns + 4_170_000);
     try std.testing.expectEqual(slot_ns + d.pacer.gap_ns, d.pacer.at_ns);
+    touch.input_ns = d.pacer.at_ns;
+    d.frame(touch.input_ns + std.time.ns_per_ms);
+    try std.testing.expectEqual(touch.input_ns + std.time.ns_per_ms, d.pacer.at_ns);
     const idle_ns = d.pacer.at_ns + std.time.ns_per_min;
     touch.arrival = false;
     d.frame(idle_ns);
@@ -1423,24 +1431,33 @@ test "a press draws at once in the frame gap, frames wait, a press closes an ove
     const held_ns = d.pacer.at_ns;
     touch.arrival = false;
     touch.waiting = true;
-    touch.hold_ns = units.clock(.MONOTONIC) + std.time.ns_per_hour;
-    win.draw_now = false;
-    d.frame(touch.hold_ns);
-    try std.testing.expect(win.draw_now and d.due_ns == touch.hold_ns);
-    try std.testing.expectEqual(held_ns, d.pacer.at_ns);
+    touch.input_ns = units.clock(.MONOTONIC) + std.time.ns_per_hour;
+    d.cost_ns = std.time.ns_per_ms;
+    const first_ns = touch.input_ns + look_ns - d.cost_ns;
+    for ([_]u64{ 0, std.time.ns_per_s, look_ns - 1 }, [_]u64{ 0, 0, 1 }) |period_ns, sooner_ns| {
+        lay.lead_ns, touch.hold_ns, d.due_ns = .{ period_ns, 1, never };
+        win.draw_now = false;
+        d.frame(touch.input_ns);
+        try std.testing.expect(win.draw_now and d.due_ns == first_ns - sooner_ns);
+        try std.testing.expectEqual(d.due_ns, touch.hold_ns);
+        try std.testing.expectEqual(held_ns, d.pacer.at_ns);
+    }
     touch.waiting = false;
-    d.frame(touch.hold_ns);
-    try std.testing.expect(d.pacer.at_ns > held_ns);
+    d.frame(touch.hold_ns + std.time.ns_per_hour);
+    try std.testing.expect(d.pacer.at_ns > held_ns and d.due_ns == never);
     win.frame_wanted = false;
     painter.shown.step_ns = 9 * std.time.ns_per_ms;
     d.settle(true, idle_ns, units.clock(.MONOTONIC));
     try std.testing.expect(win.frame_wanted);
-    for ([_]bool{ false, true }) |waiting| {
+    lay.lead_ns = std.time.ns_per_hour;
+    touch.scenes = &.{.{ .id = 1, .list = &.{}, .boxes = &.{} }};
+    for ([_]bool{ false, true, false }, [_]u64{ never, never, touch.input_ns }) |waiting, tap_ns| {
         win.draw_now = false;
-        touch.waiting = waiting;
+        touch.waiting, d.tap_ns = .{ waiting, tap_ns };
         d.requestFrame();
-        try std.testing.expectEqual(waiting, win.draw_now);
+        try std.testing.expectEqual(waiting or tap_ns != never, win.draw_now);
     }
+    touch.scenes = &.{};
     const drawn_ns = d.pacer.at_ns;
     d.stale = false;
     touch.arrival = false;
@@ -1460,15 +1477,39 @@ test "a press draws at once in the frame gap, frames wait, a press closes an ove
     touch.drag.local = true;
     d.frame(edge_ns + std.time.ns_per_min);
     try std.testing.expect(d.pacer.at_ns > edge_ns);
-    for ([_]u64{ never, touch.input_ns }) |fed_ns| {
+    for ([_]u64{ never, touch.input_ns, never }, [_]bool{ true, true, false }) |fed_ns, whole| {
+        painter.canvas.target.whole = whole;
         d.fed_ns = fed_ns;
         d.due_ns = never;
         d.stale = false;
         touch.arrival = false;
         painter.shown = .{ .drawn = false, .more = true, .instances = 0, .draws = 0 };
         d.settle(false, touch.input_ns, touch.input_ns);
-        try std.testing.expectEqual(fed_ns == never, d.due_ns != never);
+        try std.testing.expectEqual(whole and fed_ns == never, d.due_ns != never);
     }
+    const owned = &painter.canvas.scene(0).owned;
+    try owned.append(a, .{ .tag = 1, .property = .scale, .track = .rest(.scale) });
+    owned.items[0].track.to = .{ 0, 0 };
+    const kinds = [_]@FieldType(zui.Motion, "property"){ .scale, .opacity, .opacity };
+    for (kinds, [_]u64{ 4, 4, 16 }) |property, ms| {
+        owned.items[0].property, lay.lead_ns = .{ property, ms * std.time.ns_per_ms };
+        painter.shown = .{ .drawn = true, .more = true, .instances = 0, .draws = 0 };
+        d.due_ns, win.frame_wanted = .{ never, false };
+        const begun = units.clock(.MONOTONIC);
+        d.settle(true, begun, begun);
+        const spared = d.due_ns != never and d.due_ns > begun + lay.lead_ns;
+        try std.testing.expectEqual(property == .opacity and ms == 4, spared);
+        try std.testing.expect(spared != win.frame_wanted);
+    }
+    owned.clearRetainingCapacity();
+    painter.shown.more = false;
+    touch.input_ns += 1;
+    const paced_ns = d.pacer.at_ns;
+    d.frame(paced_ns + std.time.ns_per_min);
+    try std.testing.expect(d.pacer.at_ns > paced_ns and d.due_ns == never);
+    d.due_ns, win.frame_wanted = .{ 1, false };
+    d.timed();
+    try std.testing.expect(win.frame_wanted and d.due_ns == never);
     touch.stale = false;
     touch.arrival = false;
     win.frame_wanted = false;
@@ -1681,7 +1722,7 @@ test "a tooltip shows its text after the pointer rests and hides when the pointe
     );
 }
 
-test "timed merges host wake with tooltip timer and purgeDecode drops queued asks" {
+test "timed merges host wakes, purgeDecode drops asks, a cover with no picture is asked once" {
     const gpa = std.testing.allocator;
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
@@ -1707,7 +1748,7 @@ test "timed merges host wake with tooltip timer and purgeDecode drops queued ask
     var stub: StubHost = .{};
     var painter: paint.Painter = .{
         .gpa = gpa,
-        .canvas = undefined,
+        .canvas = try fixtures.canvas(a, .{ .width = 1, .height = 1, .scale = 1 }),
         .scene = undefined,
         .arena = .init(a),
         .trace = false,
@@ -1746,6 +1787,12 @@ test "timed merges host wake with tooltip timer and purgeDecode drops queued ask
     d.purgeDecode();
     try std.testing.expectEqual(@as(usize, 0), q.items.items.len);
     try std.testing.expect(!touch.asked.contains("/images/one.png"));
+    try std.testing.expect(try q.push(wref, "/images/bad.png", 0) == null);
+    try touch.asked.put(gpa, try gpa.dupe(u8, "/images/bad.png"), false);
+    try q.done.append(gpa, q.take(&q.items, null).?);
+    d.decodeStep(.{});
+    try std.testing.expectEqual(@as(usize, 0), q.done.items.len);
+    try std.testing.expect(touch.asked.contains("/images/bad.png"));
 }
 
 test "hideWindow, showWindow, and applyDisplay update visibility, pacing, and backdrop" {

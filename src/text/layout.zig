@@ -95,10 +95,13 @@ pub const Text = struct {
 
     pub fn trimLayouts(t: *Text, most: usize) void {
         t.shaped = 0;
-        if (t.atlas.jobs) |q| q.glyphs.sweep(q.gpa, true);
+        const soon = if (t.foreseen) |at| t.turn -% at <= kept_turns else false;
+        if (t.atlas.jobs) |q| if (soon) {
+            q.glyphs.since = q.glyphs.head;
+        } else q.glyphs.sweep(q.gpa, true);
         for (t.atlas.pages.items) |*page| page.used = false;
         t.atlas.torn = false;
-        if (t.layouts.count() <= most) return;
+        if (t.layouts.count() <= if (soon) 2 * most else most) return;
         const age: u16 = if (most == 0) 0 else kept_turns;
         for ([_]*Held{ &t.layouts, &t.shapes }) |map| {
             const before = map.count();
@@ -266,9 +269,20 @@ pub const Text = struct {
     }
 
     pub fn measure(t: *Text, bytes: []const u8, width: f32, style: *const Style) [2]f32 {
+        return t.measureAs(0, bytes, width, style);
+    }
+
+    pub fn measureAs(
+        t: *Text,
+        key: u64,
+        bytes: []const u8,
+        width: f32,
+        style: *const Style,
+    ) [2]f32 {
         const count = if (style.size > 0) t.layouts.count() else 0;
-        const l = t.layout(bytes, width, 0, style) orelse return .{ 0, 0 };
-        if (t.layouts.count() != count) t.atlas.post(l, style.size);
+        const base = if (key != 0) key else styleKey(bytes, style);
+        const l = t.laid(base, bytes, width, 0, style) orelse return .{ 0, 0 };
+        if (t.layouts.count() != count) t.atlas.post(l, style.size, t.foreseen == t.turn);
         return .{ l.width, l.height };
     }
 
@@ -387,9 +401,27 @@ test "a trim over the cap keeps the layouts of the last turns" {
         held.* = .{ .seen = t.turn -% age };
         try t.layouts.put(gpa, key, held);
     }
+    t.foreseen = t.turn;
+    t.trimLayouts(2);
+    try std.testing.expectEqual(@as(u32, 3), t.layouts.count());
     t.trimLayouts(1);
     try std.testing.expectEqual(@as(u32, 2), t.layouts.count());
     try std.testing.expect(t.layouts.get(2) == null);
+}
+
+test "the glyph jobs of a foreseen text wait through the frames of the last turns" {
+    const gpa = std.testing.allocator;
+    var q: paint.decoder.Queue = .{ .gpa = gpa };
+    const t = try Text.open(gpa, undefined);
+    defer t.close();
+    t.atlas.jobs = &q;
+    const font: *c.hb_font_t = @ptrFromInt(64);
+    const hint = q.glyphs.post(gpa, .{ .font = font, .id = 1, .size = 64 }).?;
+    for ([_]u16{ kept_turns, kept_turns + 1 }) |age| {
+        t.foreseen = t.turn -% age;
+        t.trimLayouts(0);
+        try std.testing.expectEqual(age == kept_turns, q.glyphs.holds(hint, font, 1, 64));
+    }
 }
 
 test "a hidden rest trim keeps the layouts of the last frame without their atlas slots" {

@@ -38,6 +38,8 @@ pub const FramePacer = struct {
         return null;
     }
 };
+const fade_step_ns = 17 * std.time.ns_per_ms;
+
 pub const FrameGate = struct {
     wanted: bool = false,
     pending: bool = false,
@@ -50,6 +52,7 @@ pub const FrameGate = struct {
     go_cpu_ns: u64 = 0,
     begun_ns: u64 = 0,
     shown_ns: u64 = 0,
+    seen_ns: u64 = 0,
 
     pub const Step = enum { idle, wait, draw };
 
@@ -79,6 +82,12 @@ pub const FrameGate = struct {
 
     pub fn presented(g: *FrameGate, drawn: bool) void {
         if (drawn) g.shown_ns = g.begun_ns;
+    }
+
+    pub fn spareNs(g: FrameGate, now_ns: u64, period_ns: u64) u64 {
+        const shown_ns = @max(now_ns, (g.vsync_ns orelse 0) + period_ns);
+        const slots = @max(1, fade_step_ns / @max(period_ns, 1));
+        return shown_ns + slots * period_ns - period_ns / 4;
     }
 
     pub fn wait(g: FrameGate, bound_ms: u64) u64 {
@@ -151,10 +160,14 @@ pub fn MeterOf(comptime Part: type) type {
         wall_at_ns: u64 = 0,
         spent: Spent = .initFill(0),
         wall: Spent = .initFill(0),
+        submit_ns: u64 = 0,
 
         pub const Spent = std.EnumArray(Part, u64);
 
         pub inline fn enter(m: *@This(), phase: Part) Part {
+            if (Part == Phase) if (phase == .submit and m.submit_ns == 0) {
+                m.submit_ns = clock(.THREAD_CPUTIME_ID);
+            };
             if (!m.on) return .event;
             const wall_ns = if (m.walled) clock(.MONOTONIC) else 0;
             return m.step(phase, clock(.THREAD_CPUTIME_ID), wall_ns);
@@ -433,6 +446,19 @@ test "FramePacer paces frames, locks phase on late ticks, and yields to urgent i
     try std.testing.expectEqual(@as(?u64, p.gap_ns - period), p.due(tick + period, 0));
     try std.testing.expectEqual(tick, p.at_ns);
     try std.testing.expectEqual(@as(?u64, null), p.due(tick + 2 * period, 0));
+}
+
+test "a fade frame starts a quarter period before the refresh of the next sixtieth second" {
+    var g: FrameGate = .{};
+    const p = [_]u64{ 4_000_000, 8_000_000, 16_000_000 };
+    for (p, [_]u64{ 15_000_000, 14_000_000, 12_000_000 }) |period_ns, wait_ns| {
+        g.vsync_ns = null;
+        const now_ns = 3 * period_ns;
+        try std.testing.expectEqual(now_ns + wait_ns, g.spareNs(now_ns, period_ns));
+        g.vsync_ns = now_ns - period_ns / 2;
+        const late_ns = now_ns + period_ns / 2 + wait_ns;
+        try std.testing.expectEqual(late_ns, g.spareNs(now_ns, period_ns));
+    }
 }
 
 test "FrameGate draws the first frame at once and at most one frame per display refresh" {

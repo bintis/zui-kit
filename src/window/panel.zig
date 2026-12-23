@@ -209,7 +209,8 @@ fn popupConfigure(
 
 fn popupClosed(data: ?*anyopaque, _: ?*anyopaque) callconv(.c) void {
     const win = L.self(data);
-    if (win.hidden) unmap(win) else win.emit(.close);
+    if (!win.popup.drawn) unmap(win);
+    if (!win.hidden) win.emit(.close);
 }
 
 fn outputPosition(data: ?*anyopaque, _: ?*anyopaque, x: i32, y: i32) callconv(.c) void {

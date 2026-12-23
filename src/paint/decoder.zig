@@ -5,6 +5,7 @@ const builtin = @import("builtin");
 const loop = @import("loop");
 const pictures = @import("pictures");
 const raster = @import("../text/raster.zig");
+const units = @import("../units.zig");
 const zui = @import("zui");
 
 pub const enabled = builtin.os.tag != .windows;
@@ -22,11 +23,17 @@ pub const Ask = struct {
     full_res: bool = false,
     paint: u32 = 0,
     asked_ns: u64 = 0,
+    hash: u64 = 0,
+    left: bool = false,
 };
+
+pub fn hashOf(url: []const u8) u64 {
+    return std.hash.Wyhash.hash(0, url);
+}
 
 const near = 4;
 const wait_ns = 250 * std.time.ns_per_ms;
-const ready_bytes = 2 << 20;
+pub const ready_bytes = 2 << 20;
 const picture_bytes = pictures.edge * pictures.edge * 4;
 
 pub const Queue = struct {
@@ -43,6 +50,10 @@ pub const Queue = struct {
     paint: u32 = 0,
     uploading: std.atomic.Value(usize) = .init(0),
     later: ?loop.Timer = null,
+    turning: struct { u64, u32 } = .{ 0, 0 },
+    served: [2]u64 = @splat(0),
+    took_ns: u64 = 0,
+    made: std.atomic.Value(u32) = .init(0),
 
     pub fn push(q: *Queue, to: loop.WakerRef, url: []const u8, skip: usize) !?Ask {
         return q.pushFullRes(to, url, skip, false);
@@ -66,6 +77,7 @@ pub const Queue = struct {
             .path = own_url[skip..],
             .full_res = full_res,
             .paint = q.paint,
+            .hash = hashOf(url),
         });
         to.retain();
         if (q.data) |waker| if (q.hasRoom(null)) waker.wake();
@@ -74,6 +86,20 @@ pub const Queue = struct {
             if (kept.to.same(to)) return q.items.orderedRemove(at);
         }
         unreachable;
+    }
+
+    pub fn follow(q: *Queue, to: loop.WakerRef, was: []const u64, now: []const u64) void {
+        while (!q.lock.tryLock()) std.atomic.spinLoopHint();
+        defer q.lock.unlock();
+        var back = false;
+        for (q.items.items) |*ask| {
+            if (!ask.to.same(to)) continue;
+            const shown = std.mem.findScalar(u64, now, ask.hash) != null;
+            if (!shown and std.mem.findScalar(u64, was, ask.hash) == null) continue;
+            back = back or (shown and ask.left);
+            ask.left = !shown;
+        }
+        if (back) if (q.data) |waker| waker.wake();
     }
 
     pub fn isFull(q: *const Queue, count: usize, bytes: usize) bool {
@@ -106,6 +132,52 @@ pub const Queue = struct {
         return null;
     }
 
+    pub fn claim(q: *Queue, to: loop.WakerRef, url: []const u8, until_ns: u64) ?Ask {
+        while (true) {
+            const made = q.made.load(.acquire);
+            const left_ns = until_ns -| units.clock(.MONOTONIC);
+            {
+                while (!q.lock.tryLock()) std.atomic.spinLoopHint();
+                defer q.lock.unlock();
+                for (q.done.items, 0..) |ask, at| {
+                    if (ask.image == null or !ask.to.same(to)) continue;
+                    if (!std.mem.eql(u8, ask.url, url)) continue;
+                    if (q.data) |waker| waker.wake();
+                    return q.done.orderedRemove(at);
+                }
+                if (!q.isNear(hashOf(url), left_ns)) return null;
+            }
+            const span: std.Io.Clock.Duration =
+                .{ .raw = .fromNanoseconds(left_ns), .clock = .awake };
+            const io = std.Io.Threaded.global_single_threaded.io();
+            io.futexWaitTimeout(u32, &q.made.raw, made, .{ .duration = span }) catch return null;
+        }
+    }
+
+    fn isNear(q: *const Queue, hash: u64, left_ns: u64) bool {
+        const start = q.nextAt(0) orelse q.items.items.len;
+        const fresh = q.items.items[start..];
+        if (left_ns == 0 or (fresh.len + 1) * q.took_ns > left_ns) return false;
+        if (q.turning[0] == hash) return q.turning[1] == q.paint;
+        for (fresh) |ask| {
+            if (ask.hash == hash) return !ask.left and ask.paint == q.paint and ask.asked_ns == 0;
+        }
+        return false;
+    }
+
+    fn note(q: *Queue, took_ns: u64) void {
+        q.turning = .{ 0, 0 };
+        q.took_ns = took_ns;
+        q.served = .{ q.served[0] + 1, q.served[1] + took_ns };
+        _ = q.made.fetchAdd(1, .release);
+        if (q.items.items.len != 0) return;
+        const count, const spent_ns = q.served;
+        q.served = @splat(0);
+        if (count <= 2 * near) return;
+        const log = std.log.scoped(.app);
+        log.info("{d} covers decoded in {d} us", .{ count, spent_ns / std.time.ns_per_us });
+    }
+
     pub fn storePipelines(q: *Queue, bytes: []u8) void {
         while (!q.lock.tryLock()) std.atomic.spinLoopHint();
         const old = q.pipelines;
@@ -124,12 +196,15 @@ pub const Queue = struct {
         if (pipelines) |bytes| zui.pipeline_cache.store(bytes);
         if (q.glyphs.serve(q.gpa, q.events, q)) return q.data.?.wake();
         var got = q.pick() orelse return;
+        const begun_ns = units.clock(.MONOTONIC);
         got.image = if (got.full_res)
             pictures.fromFileFullRes(q.gpa, got.path)
         else
             pictures.fromFile(q.gpa, got.path);
+        defer std.Io.Threaded.global_single_threaded.io().futexWake(u32, &q.made.raw, 1);
         while (!q.lock.tryLock()) std.atomic.spinLoopHint();
         defer q.lock.unlock();
+        q.note(units.clock(.MONOTONIC) -| begun_ns);
         if (q.items.items.len != 0 and q.hasRoom(got.image)) q.data.?.wake();
         if (got.to.alone()) return q.free(got);
         q.done.append(q.gpa, got) catch return q.free(got);
@@ -140,18 +215,36 @@ pub const Queue = struct {
         for (0..near) |skip| {
             if (skip != 0 and q.events.?.pending(q)) return null;
             while (!q.lock.tryLock()) std.atomic.spinLoopHint();
-            var at = q.items.items.len;
-            const last = if (at == 0) 0 else q.items.items[at - 1].paint;
-            while (at > 0 and q.items.items[at - 1].paint == last) at -= 1;
-            at += skip;
-            const none = at >= q.items.items.len or q.isFull(0, q.waiting(null));
-            const newest = if (none) null else q.items.orderedRemove(at);
+            const at = if (q.isFull(0, q.waiting(null))) null else q.nextAt(skip);
+            const newest = if (at) |index| q.items.orderedRemove(index) else null;
+            if (newest) |found| q.turning = .{ found.hash, found.paint };
             q.lock.unlock();
             var ask = newest orelse return null;
             if (q.isReady(&ask) or !q.wakeLater()) return ask;
             while (!q.lock.tryLock()) std.atomic.spinLoopHint();
             defer q.lock.unlock();
-            q.items.insert(q.gpa, @min(at, q.items.items.len), ask) catch return ask;
+            q.turning = .{ 0, 0 };
+            q.items.insert(q.gpa, @min(at.?, q.items.items.len), ask) catch return ask;
+        }
+        return null;
+    }
+
+    fn nextAt(q: *const Queue, skip: usize) ?usize {
+        const items = q.items.items;
+        var first: ?usize = null;
+        var at = items.len;
+        while (at > 0) {
+            at -= 1;
+            if (items[at].left) continue;
+            if (first) |found| if (items[at].paint != items[found].paint) break;
+            first = at;
+        }
+        const start = first orelse return null;
+        var passed: usize = 0;
+        for (items[start..], start..) |ask, index| {
+            if (ask.left) continue;
+            if (passed == skip) return index;
+            passed += 1;
         }
         return null;
     }
@@ -221,6 +314,59 @@ test "the queue gives the asks in screen order and keeps one ask for a url" {
         try std.testing.expectEqualStrings(url, ask.url);
     }
     try std.testing.expect(q.take(&q.items, null) == null);
+}
+
+test "a paint waits only for its own covers, and only when all of them fit in the time" {
+    const gpa = std.testing.allocator;
+    const me_raw = try loop.Waker.create(gpa);
+    defer me_raw.release();
+    const me = loop.WakerRef.from(me_raw);
+    var q: Queue = .{ .gpa = gpa, .took_ns = 100 };
+    defer {
+        while (q.take(&q.items, null)) |ask| q.free(ask);
+        q.items.deinit(gpa);
+    }
+    for ([_][]const u8{ "/old", "/a", "/b" }, [_]u32{ 1, 2, 2 }) |url, turn| {
+        q.paint = turn;
+        try std.testing.expect(try q.push(me, url, 0) == null);
+    }
+    for ([_][]const u8{ "/old", "/a", "/b" }, [_]bool{ false, true, true }) |url, near_now| {
+        try std.testing.expectEqual(near_now, q.isNear(hashOf(url), 300));
+        try std.testing.expect(!q.isNear(hashOf(url), 299));
+    }
+    q.free(q.items.pop().?);
+    q.turning = .{ hashOf("/b"), 2 };
+    try std.testing.expect(q.isNear(hashOf("/b"), 200));
+    q.paint = 3;
+    for ([_][]const u8{ "/a", "/b" }) |url| try std.testing.expect(!q.isNear(hashOf(url), 200));
+    try std.testing.expect(q.claim(me, "/a", 0) == null);
+}
+
+test "a cover that left the view waits until its card is shown again" {
+    const gpa = std.testing.allocator;
+    const me_raw = try loop.Waker.create(gpa);
+    defer me_raw.release();
+    const me = loop.WakerRef.from(me_raw);
+    var q: Queue = .{ .gpa = gpa };
+    defer {
+        while (q.take(&q.items, null)) |ask| q.free(ask);
+        q.items.deinit(gpa);
+    }
+    for ([_][]const u8{ "/a", "/b", "/unseen" }) |url| {
+        try std.testing.expect(try q.push(me, url, 0) == null);
+        q.paint += 1;
+    }
+    const a, const b = .{ hashOf("/a"), hashOf("/b") };
+    try std.testing.expectEqual(2, q.nextAt(0));
+    q.follow(me, &.{ a, b }, &.{b});
+    try std.testing.expectEqual(2, q.nextAt(0));
+    q.free(q.items.pop().?);
+    try std.testing.expectEqual(1, q.nextAt(0));
+    try std.testing.expectEqual(null, q.nextAt(1));
+    q.follow(me, &.{b}, &.{a});
+    try std.testing.expectEqual(0, q.nextAt(0));
+    q.follow(me, &.{a}, &.{});
+    try std.testing.expectEqual(null, q.nextAt(0));
 }
 
 test "a click is answered in the same render turn while the cover decode waits on the data loop" {
@@ -385,6 +531,9 @@ test "two decoded pictures of 512 px leave no room for a third" {
         me.retain();
     }
     try std.testing.expect(!q.hasRoom(null));
+    try std.testing.expect(q.claim(me, "/b", 0) == null);
+    q.free(q.claim(me, "/a", 0).?);
+    try std.testing.expect(q.hasRoom(null));
 }
 
 test {

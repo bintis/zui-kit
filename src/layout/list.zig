@@ -185,6 +185,28 @@ pub fn cover(
     return if (down) shift else -shift;
 }
 
+pub fn reach(r: units.Rect, e: *const layout.Entry, path: bool) units.Rect {
+    if (r.w <= 0 or r.h <= 0) return r;
+    var span = e.reach;
+    if (path) {
+        for (&span, e.scroll, e.base) |*v, at, to| v.* = .{ @min(at, to), @max(at, to) };
+    }
+    const lo = [2]f32{ span[0][0] - e.base[0], span[1][0] - e.base[1] };
+    const hi = [2]f32{ span[0][1] - e.base[0], span[1][1] - e.base[1] };
+    const size = [2]f32{ r.w + hi[0] - lo[0], r.h + hi[1] - lo[1] };
+    return .{ .x = r.x + lo[0], .y = r.y + lo[1], .w = size[0], .h = size[1] };
+}
+
+pub fn followRoom(s: *const types.Style, view: [2]f32) [2][2]f32 {
+    var out: [2][2]f32 = .{ .{ 0, 0 }, .{ 0, 0 } };
+    const f = s.scroll_follow orelse return out;
+    if (!f.reach or !(s.scroll_x or s.scroll_y)) return out;
+    const a: usize = if (s.scroll_x and !s.scroll_y) 0 else 1;
+    out[0][a] = view[a] * f.@"align";
+    out[1][a] = view[a];
+    return out;
+}
+
 pub fn movers(nodes: []const types.Node) u32 {
     var count: u32 = 0;
     for (nodes) |*node| count += @intFromBool(node.style.motion != null);
@@ -200,6 +222,7 @@ pub fn prepare(l: *layout.Layout, nodes: []const types.Node) void {
 }
 
 pub fn foresee(l: *layout.Layout, now_ns: u64) bool {
+    l.paced[0] = now_ns;
     const lead = @as(f64, @floatFromInt(l.lead_ns)) / std.time.ns_per_ms;
     const now = @as(f64, @floatFromInt(now_ns)) / 1e6 + lead;
     var changed = false;
@@ -221,6 +244,39 @@ pub fn foresee(l: *layout.Layout, now_ns: u64) bool {
         }
     }
     return changed;
+}
+
+pub fn eyed(l: *const layout.Layout, scene: u32, id: []const u8) ?[2]u64 {
+    const sc = l.scenes.getPtr(scene) orelse return null;
+    const e = sc.map.getPtr(layout.hash(0, id)) orelse return null;
+    const by = sc.map.getPtr(e.under) orelse return null;
+    if (e.rows == null or by.glide[1].active) return null;
+    return visible(e.geo, by.scroll[1] + e.spans[0], by.scroll[1] + e.spans[1]);
+}
+
+pub fn widen(l: *layout.Layout, again: bool) bool {
+    var short = false;
+    var scenes = l.scenes.valueIterator();
+    while (scenes.next()) |sc| {
+        if (sc.wide == sc.tick) continue;
+        var entries = sc.map.valueIterator();
+        while (entries.next()) |e| {
+            const led = e.target != null and !e.paused;
+            const fixed = e.seen != sc.tick or e.pinned or led;
+            if (fixed or (e.rested and !again)) continue;
+            const glide = e.glide[1];
+            const at: f32 = if (glide.active) @floatCast(glide.to) else e.scroll[1];
+            const step = e.view[1] / 8;
+            const lo, const hi = e.reach[1];
+            if (lo <= @max(0, at - step) and hi >= @min(e.limit[1], at + step)) continue;
+            e.rested, e.jumped = .{ true, false };
+            e.way = .{ 0, 0 };
+            sc.wide = sc.tick;
+            short = true;
+        }
+    }
+    l.stale = l.stale or short;
+    return short;
 }
 
 test "the first layout of a grid gives per_row columns that fill the width" {
