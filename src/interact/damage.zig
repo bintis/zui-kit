@@ -99,11 +99,21 @@ fn asks(i: *root.Interact, sc: root.Scene, shut: bool) void {
     if (past or sc.boxes.len == 0) return;
     for ([_]bool{ false, true }) |ahead| for (sc.list, sc.boxes) |*node, *box| {
         if (!box.shown or box.hidden or box.ahead != ahead) continue;
+        if (ahead and urlsOf(node).buffer.len != 0 and putsOff(i)) {
+            i.hopped = true;
+            return;
+        }
         if (!i.hopped and !shut) missing(i, sc.id, node) else if (!reads(i, node)) {
             if (shut) i.hopped, i.painter.left_ns = .{ true, i.painter.covers_until_ns };
             return;
         }
     };
+}
+
+fn putsOff(i: *const root.Interact) bool {
+    const moves = i.drag.axis != null or i.glided_ns == i.input_ns;
+    const ran_ns = units.clock(.MONOTONIC) -| i.painter.begun_ns;
+    return moves and i.painter.answers and ran_ns -% ptr.covers_ns / 10 < ptr.covers_ns;
 }
 
 fn reads(i: *root.Interact, node: *const Node) bool {
