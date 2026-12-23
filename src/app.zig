@@ -880,11 +880,7 @@ pub const Driver = struct {
         if (!d.interact.takeArrival() and !whole) return d.settle(d.interact.show(), begun, ns);
         if (d.decoder) |q| q.paint +%= 1;
         d.interact.texts.trimLayouts(384);
-        if (!whole) {
-            const painted = d.interact.paint();
-            if (d.painter.shown.drawn) d.cost_ns = units.clock(.MONOTONIC) -| ns;
-            return d.settle(painted, begun, ns);
-        }
+        if (!whole) return d.settle(d.interact.paint(), begun, ns);
         var arena = d.frame_arena.allocator();
         const area = d.painter.area;
         const look = lookOf(&d.painter.stage, style.look);
@@ -950,6 +946,7 @@ pub const Driver = struct {
             units.meter.submit_ns = 0;
         }
         d.settle(d.interact.paint(), begun, ns);
+        if (d.painter.shown.drawn) d.cost_ns = @min(units.clock(.MONOTONIC) -| ns, look_ns / 2);
         if (d.due_ns == never) d.timed();
     }
 
