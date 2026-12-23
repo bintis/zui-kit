@@ -207,7 +207,7 @@ pub const Fonts = struct {
 
     pub fn release(f: *Fonts) void {
         if (windows) return;
-        f.inked = true;
+        f.inked, f.owed_ns = .{ false, 1 };
         f.releaseInked(false);
         if (@import("builtin").os.tag == .linux)
             if (lookup.config != .freed or !f.rested) releaseCaches();
@@ -220,7 +220,7 @@ pub const Fonts = struct {
         const fresh = f.inked;
         f.inked = false;
         if (fresh) f.owed_ns = now_ns + calm_ns;
-        const whole = !going or now_ns >= f.owed_ns;
+        const whole = !fresh and (!going or now_ns >= f.owed_ns);
         if (whole) f.owed_ns = 0 else if (!fresh) return;
         for (f.faces.items) |face| {
             const start = @constCast(face.data.ptr);

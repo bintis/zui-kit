@@ -128,6 +128,7 @@ const Scene = struct {
     moves: std.HashMapUnmanaged(u64, motion.State, units.Hashed, 80) = .empty,
     frames: std.ArrayList(Frame) = .empty,
     kept: std.HashMapUnmanaged(u64, Kept, units.Hashed, 80) = .empty,
+    gone: [3]u32 = @splat(0),
     tick: u32 = 0,
     wide: u32 = 0,
     hover: u32 = types.none,
@@ -1529,11 +1530,8 @@ pub const Ctx = struct {
         }
         const scrolling = s.scroll_x or s.scroll_y or (i == 0 and c.sheet != null);
         var next = pass;
-        next.shift = shift;
-        next.layer = layer;
-        next.frame = frame;
-        next.local = local;
-        next.hidden = hidden;
+        next.shift, next.layer, next.frame = .{ shift, layer, frame };
+        next.local, next.hidden = .{ local, hidden };
         if (s.clip or scrolling) {
             next.clip = pass.clip.overlap(shown);
             next.local = local.overlap(shown);
@@ -1888,6 +1886,8 @@ pub const Layout = struct {
     pub fn arrange(l: *Layout, out: Allocator, task: Arrange) []const Box {
         const was = units.meter.enter(.layout);
         defer _ = units.meter.enter(was);
+        const begun = units.clock(.THREAD_CPUTIME_ID);
+        defer paint.Painter.work[0] += units.clock(.THREAD_CPUTIME_ID) -| begun;
         const n = task.list.len;
         const boxes = out.alloc(Box, n) catch return &.{};
         @memset(boxes, .{});
@@ -1908,7 +1908,7 @@ pub const Layout = struct {
         const flat = arena.alloc(u32, n) catch return boxes;
         const dmemo = arena.alloc(Memo, n) catch return boxes;
         @memset(start, 0);
-        for (task.list[1..]) |node| if (node.parent < n) {
+        for (task.list[1..]) |*node| if (node.parent < n) {
             start[node.parent + 1] += 1;
         };
         var slots: u32 = 0;
@@ -1920,16 +1920,15 @@ pub const Layout = struct {
         const fmemo = arena.alloc(FlowMemo, slots) catch return boxes;
         @memset(fmemo, .{});
         const cursor = arena.dupe(u32, start[0..n]) catch return boxes;
-        for (task.list[1..], 1..) |node, i| if (node.parent < n) {
+        for (task.list[1..], 1..) |*node, i| if (node.parent < n) {
             flat[cursor[node.parent]] = @intCast(i);
             cursor[node.parent] += 1;
         };
-        sc.hover = types.none;
-        sc.focus = types.none;
+        sc.hover, sc.focus = .{ types.none, types.none };
         const host = if (l.host.scene == task.scene) l.host.id else "";
         const wanted = if (l.hover.scene == task.scene) l.hover.id else host;
         const focused = if (l.focus.scene == task.scene) l.focus.id else "";
-        for (task.list, 0..) |node, i| {
+        for (task.list, 0..) |*node, i| {
             const hover_left = wanted.len > 0 and sc.hover == types.none;
             const focus_left = focused.len > 0 and sc.focus == types.none;
             if (!hover_left and !focus_left) break;
@@ -1953,7 +1952,6 @@ pub const Layout = struct {
             .stamp = task.stamp,
             .fit = l.safeInsets() ++ [1]f32{l.touch.min_press_pt / l.zoom},
             .hover = sc.hover,
-            .spare = .{},
             .sheet = if (l.touch.popups == .sheet) task.sheet else null,
             .sheet_bottom = task.sheet_bottom,
         };
@@ -1975,14 +1973,16 @@ pub const Layout = struct {
         const area = task.area;
         const whole: Pass = .{ .clip = area, .local = area, .cull = area, .sight = area };
         c.place(0, boxes[0].rect, whole);
-        inline for (.{ &sc.map, &sc.moves, &sc.kept }) |map| {
-            const before = map.count();
+        inline for (.{ &sc.map, &sc.moves, &sc.kept }, 0..) |map, nth| {
             var held = map.iterator();
             while (held.next()) |kv| if (kv.value_ptr.seen != sc.tick) {
                 drop(l.gpa, kv.value_ptr);
                 map.removeByPtr(kv.key_ptr);
+                sc.gone[nth] += 1;
             };
-            if (map.count() != before) map.rehash(units.Hashed{});
+            const due = sc.gone[nth] * 4 > map.capacity();
+            if (due) map.rehash(units.Hashed{});
+            if (due) sc.gone[nth] = 0;
         }
         return boxes;
     }

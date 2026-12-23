@@ -232,6 +232,7 @@ pub const Text = struct {
                 return null;
             }
             units.note("shapes");
+            paint.Painter.work[1] += 1;
             if (!std.unicode.utf8ValidateSlice(bytes)) return null;
             const shaped = shape.shape(&t.fonts, t.buffer, arena, bytes, style) catch return null;
             const paragraph = shaped orelse return null;

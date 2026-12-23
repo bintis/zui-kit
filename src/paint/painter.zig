@@ -91,6 +91,8 @@ pub const Painter = struct {
     reads: [3]u64 = @splat(0),
     stage: Stage = .{},
 
+    pub threadlocal var work: [2]u64 = @splat(0);
+
     pub fn open(gpa: Allocator, trace: bool, win: *window.Window) paint.Error!*Painter {
         const surface = win.surface();
         const target: zui.Surface = .{ .display = surface.connection, .window = surface.window };
@@ -228,10 +230,12 @@ pub const Painter = struct {
             units.clock(.MONOTONIC),
             units.faults(.thread),
         };
+        const laid_ns, const shaped = work;
+        work = @splat(0);
         const all_us = (p.image[0] - cpu) / us;
         if (cpu == 0 or all_us <= slow_us) return;
         const line = "image at {d} ns: {d} us of CPU in {d} us, {d} before the paint, " ++
-            "{d} in the paint, {d} to send it, pages in {d}";
+            "{d} in the paint, {d} to send it, pages in {d}, layout {d}, {d} texts shaped";
         std.log.scoped(.app).info(line, .{
             p.image[1],
             all_us,
@@ -240,6 +244,8 @@ pub const Painter = struct {
             (sent_cpu - p.paint_cpu) / us,
             (p.image[0] - sent_cpu) / us,
             p.image[2] - faults,
+            laid_ns / us,
+            shaped,
         });
     }
 
