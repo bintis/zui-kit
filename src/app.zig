@@ -803,8 +803,8 @@ pub const Driver = struct {
         }
         d.interact.event(arena, scaled);
         const taps = event == .press or event == .release or event == .key;
-        if (taps) d.tap_ns, d.tap_cpu =
-            .{ d.interact.input_ns, units.clock(.THREAD_CPUTIME_ID) };
+        if (taps) d.tap_ns, d.tap_cpu = .{ d.interact.input_ns, units.clock(.THREAD_CPUTIME_ID) };
+        if (event == .motion and d.painter.moving()) d.window.requestFrame(0);
         if (@hasField(window.Window, "frame_wanted")) {
             if (moved and !d.window.frame_wanted) d.moves = moves;
         }
