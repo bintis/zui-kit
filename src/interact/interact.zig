@@ -81,6 +81,7 @@ pub const Moves = struct {
     late: u32 = 0,
     missed: u32 = 0,
     bare: u32 = 0,
+    more: u32 = 0,
     starved: bool = false,
     first: [5]u64 = @splat(0),
     worst: [5]u64 = @splat(0),
@@ -103,7 +104,10 @@ pub const Moves = struct {
         for (&load, now, m.shown) |*spent, at, was| spent.* = (at -| was) / std.time.ns_per_us;
         if (m.shown[0] != 0 and load[0] > m.load[0]) m.load = load;
         m.shown = now;
-        if (m.from_ns == 0) return;
+        if (m.from_ns == 0) {
+            m.more += @intFromBool(m.frames != 0 and load[0] > 1000);
+            return;
+        }
         const took = [5]u64{
             (units.clock(.MONOTONIC) -| m.from_ns) / std.time.ns_per_us,
             (ns -| m.from_ns) / std.time.ns_per_us,
@@ -124,8 +128,9 @@ pub const Moves = struct {
         if (m.frames != 0) log.info("moves at {d} ns: {d} inputs, {d} frames, {d} over 3000 us, " ++
             "{d} tries with no image; commit us, frame start us, cpu us, pages in, sent ms ago: " ++
             "first {any}, slowest {any}; most cpu us between two images, over us {any}; " ++
-            "{d} without their rows", .{
-            m.at_ns, m.inputs, m.frames, m.late, m.missed, m.first, m.worst, m.load, m.bare,
+            "{d} without their rows, {d} more over 1000 us with no new input", .{
+            m.at_ns, m.inputs, m.frames, m.late, m.missed,
+            m.first, m.worst,  m.load,   m.bare, m.more,
         });
         m.* = .{};
     }
@@ -385,7 +390,10 @@ pub const Interact = struct {
                 const near = !resting and (if (moved == 0) covered else ample);
                 if (slot.found_existing) {
                     const same = std.meta.eql(old.rows, rows);
-                    const laid = old.laid.first == rows.first and old.laid.end == rows.end;
+                    const laid = if (covered)
+                        old.laid.first <= rows.first and rows.end <= old.laid.end
+                    else
+                        old.laid.first == rows.first and old.laid.end == rows.end;
                     if ((covered or held) and !laid) {
                         handler.mark_dirty(handler.context);
                         i.redraw();
@@ -457,6 +465,7 @@ pub const Interact = struct {
         }
         const glides = lost and e == .scroll and e.scroll.wheel and !i.layout.reduced;
         if (glides) i.gap_ns, i.glided_ns = .{ std.math.maxInt(u64), i.input_ns };
+        if (glides and !i.down) i.used = false;
         if (!lost or i.layout.pointed.key == 0) return;
         const menu = ptr.openPopup(i) orelse return;
         const sc = i.scenes[menu.s];
@@ -925,9 +934,10 @@ test "a wheel step with no glide keeps its input gap and a gliding step drops it
     const step: window.Scroll =
         .{ .x = 5, .y = 5, .dx = 0, .dy = 1, .lines = .{ 0, 1 }, .wheel = true, .modifiers = .{} };
     for ([_]bool{ true, false }) |still| {
-        l.reduced = still;
+        l.reduced, i.used = .{ still, true };
         i.event(l.gpa, .{ .scroll = step });
         try std.testing.expectEqual(still, i.gap_ns != std.math.maxInt(u64));
+        try std.testing.expectEqual(still, i.used);
     }
     i.hold_ns = 1;
     for ([_]bool{ true, false }) |first| {
@@ -1186,6 +1196,10 @@ test "a covered list asks one more frame when its rows move and sends its top ro
     i.stale = false;
     i.setScenes(&scenes);
     try std.testing.expect(!i.stale);
+    mock.dirty = false;
+    map.getPtr(hash(0, "list")).?.rows = .{ .first = 2, .end = 17 };
+    i.setScenes(&scenes);
+    try std.testing.expect(!i.stale and !mock.dirty);
     map.getPtr(hash(0, "list")).?.rows = .{ .first = 20, .end = 33, .top = 25 };
     i.setScenes(&scenes);
     try std.testing.expectEqual(null, mock.rows);
@@ -1234,5 +1248,5 @@ test "the time of a move with no image counts from the first try, a move with no
     try std.testing.expectEqual(0, m.load[0]);
     m.shown[0] = 1;
     m.drew(1, false);
-    try std.testing.expect(m.frames == 1 and m.load[0] > 0);
+    try std.testing.expect(m.frames == 1 and m.more == 1 and m.load[0] > 0);
 }
