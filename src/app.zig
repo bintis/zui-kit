@@ -821,6 +821,7 @@ pub const Driver = struct {
 
     fn foldNs(d: *const Driver) ?u64 {
         if (d.fed_ns != d.interact.input_ns or d.interact.drag.local) return null;
+        if (d.interact.hover_ns != 0) return null;
         const period_ns = d.layout.lead_ns;
         if (d.interact.gap_ns > period_ns + period_ns / 2) return null;
         const left_ns = d.fed_ns +| period_ns -| units.clock(.MONOTONIC);
@@ -841,7 +842,8 @@ pub const Driver = struct {
             d.due_ns = @min(d.due_ns, held_ns);
             return d.events.armAt(d.change_timer, d.due_ns);
         }
-        if (d.foldNs() orelse d.pacer.due(ns, d.interact.input_ns)) |wait_ns| {
+        const asked_ns = @max(i.input_ns, i.hover_ns);
+        if (d.foldNs() orelse d.pacer.due(ns, asked_ns)) |wait_ns| {
             d.window.presented(false);
             return d.window.requestFrame(loop.ceilMs(wait_ns));
         }
@@ -947,6 +949,7 @@ pub const Driver = struct {
         if (d.painter.shown.drawn) {
             d.fed_ns = d.interact.input_ns;
             d.moves.drew(ns);
+            d.hoverShown(ns);
             if (d.sent[0] == 0) d.noteSent();
         }
         defer if (d.painter.shown.drawn and !d.reported) {
@@ -1023,22 +1026,40 @@ pub const Driver = struct {
         if (again or d.retry()) {
             if (d.release_timer) |t| d.events.disarm(t);
             const blank = !d.painter.shown.drawn and !d.stale and !d.interact.arrival;
-            const waited_ns = ns -| d.interact.input_ns;
+            const hovers = d.interact.hover_ns != 0;
+            const waited_ns = ns -| @max(d.interact.input_ns, d.interact.hover_ns);
             const fresh = waited_ns < 4 * blank_frame_ms * std.time.ns_per_ms;
             const lost = blank and d.painter.canvas.target.changed();
-            if (lost and fresh and d.fed_ns != d.interact.input_ns) {
+            if (lost and fresh and (hovers or d.fed_ns != d.interact.input_ns)) {
                 d.moves.missed += 1;
                 d.moves.starved = d.moves.from_ns != 0;
                 d.window.draw_now = true;
                 d.due_ns = @min(d.due_ns, units.clock(.MONOTONIC) + retry_ns);
                 return d.events.armAt(d.change_timer, d.due_ns);
             }
-            return d.window.requestFrame(if (blank) blank_frame_ms else 0);
+            const pause_ms: u64 = if (hovers and fresh) 1 else blank_frame_ms;
+            return d.window.requestFrame(if (blank) pause_ms else 0);
         }
         if (!drawn) return d.window.requestFrame(1);
+        d.interact.hover_ns = 0;
         d.moves.from_ns, d.moves.starved = .{ 0, false };
         if (d.release_timer) |t|
             if (going) d.events.disarm(t) else d.events.arm(t, release_ms);
+    }
+
+    fn hoverShown(d: *Driver, ns: u64) void {
+        const from_ns = d.interact.hover_ns;
+        if (from_ns == 0) return;
+        d.interact.hover_ns = 0;
+        const now_ns = units.clock(.MONOTONIC);
+        const took_us = (now_ns -| from_ns) / std.time.ns_per_us;
+        const now_ms: u32 = @truncate(now_ns / std.time.ns_per_ms);
+        const moved_ms = if (@hasField(window.Window, "moved_ms")) d.window.moved_ms else now_ms;
+        const sent_ms = now_ms -% moved_ms;
+        if (took_us <= 3000 and (sent_ms <= 3 or sent_ms > 100)) return;
+        const line = "hover at {d} ns: frame start {d}, present {d} us after the move, " ++
+            "sent {d} ms ago";
+        log.info(line, .{ from_ns, (ns -| from_ns) / std.time.ns_per_us, took_us, sent_ms });
     }
 
     fn noteSent(d: *Driver) void {

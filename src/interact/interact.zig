@@ -171,6 +171,7 @@ pub const Interact = struct {
     point: [2]f32 = .{ 0, 0 },
     wheel: ?struct { at: [2]f32, on: ?Hit } = null,
     hover: ?Ref = null,
+    hover_ns: u64 = 0,
     tip: struct { id: u64 = 0, text: []const u8 = "" } = .{},
     press: ?Ref = null,
     released: ?Ref = null,
@@ -641,6 +642,8 @@ pub const Interact = struct {
         const id: ?[]const u8 = if (h) |v| i.scenes[v.s].list[v.n].id else null;
         const same = if (id) |v| is(old, scene, v) else old == null;
         if (same) return;
+        i.win.draw_now = true;
+        i.hover_ns = if (h != null) units.clock(.MONOTONIC) else 0;
         const host = if (h) |v| i.scenes[v.s].host else null;
         i.layout.mark(&i.layout.host, if (host) |x| x.scene else 0, if (host) |x| x.id else null);
         i.redraw();
