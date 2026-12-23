@@ -85,6 +85,7 @@ pub const Painter = struct {
     held: zui.Memory = .{},
     parked: u64 = 0,
     adopted: usize = 0,
+    reads: [2]u64 = @splat(0),
     stage: Stage = .{},
 
     pub fn open(gpa: Allocator, trace: bool, win: *window.Window) paint.Error!*Painter {
@@ -98,6 +99,7 @@ pub const Painter = struct {
 
     pub fn onCanvas(gpa: Allocator, trace: bool, canvas: *zui.Canvas, size: window.Size) !*Painter {
         const p = try gpa.create(Painter);
+        if (!canvas.atlas.device.compressed) pictures.compresses.store(false, .monotonic);
         const sc = canvas.scene(0);
         const arena: std.heap.ArenaAllocator = .init(units.pages);
         p.* = .{ .gpa = gpa, .trace = trace, .canvas = canvas, .scene = sc, .arena = arena };
@@ -160,7 +162,16 @@ pub const Painter = struct {
             whole = false;
         };
         p.flip();
+        if (!p.answers) p.tellReads();
         return whole;
+    }
+
+    fn tellReads(p: *Painter) void {
+        if (p.reads[0] == 0) return;
+        const values = .{ p.reads[0], p.reads[1] / 1000, p.canvas.atlas.textures.dropped };
+        const line = "{d} covers read by the paint in {d} us, {d} left the GPU memory so far";
+        std.log.scoped(.app).info(line, values);
+        p.reads = @splat(0);
     }
 
     pub fn show(p: *Painter) void {
@@ -717,15 +728,30 @@ pub const Painter = struct {
     pub fn pictureAdopt(p: *Painter, key: []const u8, image: pictures.Image) Allocator.Error!void {
         const was = units.meter.enter(.picture);
         defer _ = units.meter.enter(was);
-        p.adopted = image.data.len;
+        const coded = image.block_levels != 0;
+        p.adopted = if (coded) 0 else image.data.len;
         try p.canvas.atlas.picture(key, .{
-            .format = .rgba8,
+            .format = if (coded) .bc7 else .rgba8,
             .width = image.width,
             .height = image.height,
+            .levels = @max(1, image.block_levels),
             .bytes = image.data,
             .owner = if (image.borrowed) null else pictures.pages,
         });
         _ = p.canvas.pictureUse(key);
+    }
+
+    pub fn pictureRead(p: *Painter, key: []const u8, path: []const u8) bool {
+        const from_ns = units.clock(.MONOTONIC);
+        if (from_ns >= p.covers_until_ns) return false;
+        const file = pictures.BlockFile.find(p.gpa, path) orelse return false;
+        defer file.end();
+        const size = [2]u32{ file.shape.width, file.shape.height };
+        const made = p.canvas.pictureRead(key, size, file.shape.levels, file) catch false;
+        if (!made) return false;
+        p.reads[0] += 1;
+        p.reads[1] += units.clock(.MONOTONIC) -| from_ns;
+        return true;
     }
 
     pub fn pictureAdoptFullRes(
@@ -734,7 +760,8 @@ pub const Painter = struct {
         image: pictures.Image,
         opts: zui.SurfaceOptions,
     ) Allocator.Error!void {
-        if (comptime !features.active.surfaces) return p.pictureAdopt(key, image);
+        const plain = (comptime !features.active.surfaces) or image.block_levels != 0;
+        if (plain) return p.pictureAdopt(key, image);
         const was = units.meter.enter(.picture);
         defer _ = units.meter.enter(was);
         defer image.release();
@@ -792,7 +819,8 @@ pub const Painter = struct {
 
     fn claim(p: *Painter, key: []const u8) bool {
         const q, const to = p.covers orelse return false;
-        for (p.canvas.atlas.textures.uploads.items) |u| if (u.key != null) return false;
+        const uploads = p.canvas.atlas.textures.uploads.items;
+        for (uploads) |u| if (u.key != null and !u.immediate) return false;
         var ask = q.claim(to, key, p.covers_until_ns) orelse return false;
         p.pictureAdopt(key, ask.image.?) catch {};
         ask.image = null;

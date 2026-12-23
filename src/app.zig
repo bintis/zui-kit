@@ -444,10 +444,10 @@ pub const Driver = struct {
 
     fn uploadsFull(d: *Driver, q: *paint.decoder.Queue) bool {
         const uploads = d.painter.canvas.atlas.textures.uploads.items;
-        var bytes: usize = 0;
-        for (uploads) |upload| bytes += upload.bytes.len;
-        q.tell(&d.uploading, bytes);
-        return q.isFull(uploads.len, bytes) or d.painter.spent();
+        var held: [2]usize = @splat(0);
+        for (uploads) |u| held = .{ held[0] + @intFromBool(!u.immediate), held[1] + u.bytes.len };
+        q.tell(&d.uploading, held[1]);
+        return q.isFull(held[0], held[1]) or d.painter.spent();
     }
 
     pub fn openOptions(
@@ -1237,7 +1237,7 @@ pub const Driver = struct {
         if (!paint.decoder.enabled or d.decoder == null) {
             d.painter.pictureLoad(url, .{ .file = path }) catch return false;
         }
-        if (d.painter.pictureSize(url) != null) return true;
+        if (d.painter.pictureSize(url) != null or d.painter.pictureRead(url, path)) return false;
         const ok = if (builtin.os.tag == .linux) blk: {
             var z: [std.fs.max_path_bytes]u8 = undefined;
             const rc = std.os.linux.access(fonts.zero(&z, path), 0);

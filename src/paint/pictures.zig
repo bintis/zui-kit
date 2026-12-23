@@ -3,20 +3,24 @@
 const std = @import("std");
 const kit_options = @import("kit_options");
 const windows = @import("builtin").os.tag == .windows;
+const phone = @import("builtin").abi.isAndroid() or @import("builtin").os.tag == .ios;
 const map_flags: c_int = if (@import("builtin").os.tag == .linux) 0x8002 else 2;
 
 pub const formats = @import("formats.zig");
+pub const blocks = @import("blocks.zig");
 
 const Allocator = std.mem.Allocator;
 pub const pages = std.heap.page_allocator;
 
 pub const edge = 512;
+pub var compresses: std.atomic.Value(bool) = .init(!phone);
 
 pub const Image = struct {
     width: u32,
     height: u32,
     data: []const u8,
     borrowed: bool = false,
+    block_levels: u8 = 0,
 
     pub fn release(image: Image) void {
         if (!image.borrowed) pages.free(@constCast(image.data));
@@ -261,6 +265,40 @@ fn extraFormat(bytes: []const u8, limit: u32) ?Image {
     return if (limit > 0) reduce(img, limit) else img;
 }
 
+pub fn compress(image: Image) ?[]u8 {
+    if (!compresses.load(.monotonic) or image.borrowed or image.block_levels != 0) return null;
+    const shape = blocks.Shape.of(image.width, image.height) orelse return null;
+    const out = pages.alloc(u8, blocks.head_bytes + shape.bytes) catch return null;
+    blocks.encode(out, shape, @constCast(image.data));
+    return out;
+}
+
+pub const BlockFile = struct {
+    descriptor: c_int,
+    shape: blocks.Shape,
+
+    pub fn find(gpa: Allocator, path: []const u8) ?BlockFile {
+        if (comptime @import("builtin").os.tag != .linux or phone) return null;
+        const found = opened(gpa, path) orelse return null;
+        var head: [blocks.head_bytes]u8 = undefined;
+        const fine = compresses.load(.monotonic) and readAt(found.descriptor, &head, 0);
+        const shape = if (fine) blocks.Shape.read(&head, found.size) else null;
+        if (shape != null and isCached(found)) {
+            return .{ .descriptor = found.descriptor, .shape = shape.? };
+        }
+        _ = close(found.descriptor);
+        return null;
+    }
+
+    pub fn fill(file: BlockFile, out: []u8) bool {
+        return readAt(file.descriptor, out, blocks.head_bytes);
+    }
+
+    pub fn end(file: BlockFile) void {
+        _ = close(file.descriptor);
+    }
+};
+
 pub fn texture(head: []const u8, size: u64) ?[2]u32 {
     if (head.len < 20 or !std.mem.startsWith(u8, head, "DDS ")) return null;
     const height = std.mem.readInt(u32, head[12..16], .little);
@@ -374,6 +412,10 @@ pub fn isResident(gpa: Allocator, path: []const u8) bool {
     if (@import("builtin").os.tag != .linux) return true;
     const found = opened(gpa, path) orelse return true;
     defer _ = close(found.descriptor);
+    return isCached(found);
+}
+
+fn isCached(found: Opened) bool {
     const whole = viewOf(found, 2) orelse return true;
     defer unmap(whole);
     if (isHeld(whole)) return true;
@@ -384,11 +426,20 @@ pub fn isResident(gpa: Allocator, path: []const u8) bool {
 fn readTexture(file: anytype, size: usize) ?Image {
     var head: [128]u8 = undefined;
     if (size < head.len or !readAt(file, &head, 0)) return null;
-    const box = texture(&head, size) orelse return null;
-    const data = pages.alloc(u8, size - head.len) catch return null;
-    if (readAt(file, data, head.len)) return .{ .width = box[0], .height = box[1], .data = data };
-    pages.free(data);
-    return null;
+    const coded = blocks.Shape.read(&head, size);
+    if (coded != null and !compresses.load(.monotonic)) return null;
+    const box: [2]u32 = if (coded) |shape|
+        .{ shape.width, shape.height }
+    else
+        texture(&head, size) orelse return null;
+    const from: usize = if (coded != null) blocks.head_bytes else head.len;
+    const data = pages.alloc(u8, size - from) catch return null;
+    if (!readAt(file, data, from)) {
+        pages.free(data);
+        return null;
+    }
+    const levels: u8 = if (coded) |shape| shape.levels else 0;
+    return .{ .width = box[0], .height = box[1], .data = data, .block_levels = levels };
 }
 
 fn readAt(file: anytype, out: []u8, offset: usize) bool {
@@ -512,6 +563,40 @@ test "a texture file is read into owned pages, and a short or damaged one gives 
     try std.testing.expect(fromFile(gpa, path) == null);
 }
 
+test "a compressed file fills given memory, and a cut one gives no picture" {
+    if (comptime @import("builtin").os.tag != .linux or phone) return error.SkipZigTest;
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buffer: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buffer[0..try tmp.dir.realPath(io, &buffer)];
+    const path = try std.fs.path.join(gpa, &.{ root, "a.128" });
+    defer gpa.free(path);
+    const data = try pages.alloc(u8, 100 * 60 * 4);
+    @memset(data, 200);
+    const image: Image = .{ .width = 100, .height = 60, .data = data };
+    defer image.release();
+    const bytes = compress(image) orelse return error.TestUnexpectedResult;
+    defer pages.free(bytes);
+    try tmp.dir.writeFile(io, .{ .sub_path = "a.128", .data = bytes });
+    const read = fromFile(gpa, path) orelse return error.TestUnexpectedResult;
+    defer read.release();
+    const got = [3]u32{ read.width, read.height, read.block_levels };
+    try std.testing.expectEqual([3]u32{ 100, 60, 6 }, got);
+    try std.testing.expectEqualSlices(u8, bytes[blocks.head_bytes..], read.data);
+    const file = BlockFile.find(gpa, path) orelse return error.TestUnexpectedResult;
+    defer file.end();
+    var out: [21_840]u8 = undefined;
+    try std.testing.expect(file.fill(&out));
+    try std.testing.expectEqualSlices(u8, read.data, &out);
+    for ([_]usize{ 4, 16, 200, bytes.len - 1 }) |size| {
+        try tmp.dir.writeFile(io, .{ .sub_path = "a.128", .data = bytes[0..size] });
+        try std.testing.expect(BlockFile.find(gpa, path) == null);
+        try std.testing.expect(fromFile(gpa, path) == null);
+    }
+}
+
 test "fromBytes decodes SVG and GIF seamlessly when image_formats is enabled" {
     if (comptime !kit_options.image_formats) return;
     const svg_bytes =
@@ -544,4 +629,5 @@ test "fromBytes decodes SVG and GIF seamlessly when image_formats is enabled" {
 
 test {
     _ = formats;
+    _ = blocks;
 }

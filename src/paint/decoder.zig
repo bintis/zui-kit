@@ -113,7 +113,13 @@ pub const Queue = struct {
     }
 
     fn hasRoom(q: *const Queue, next: ?pictures.Image) bool {
-        return !q.isFull(q.done.items.len, q.waiting(next));
+        var raw: usize = 0;
+        for (q.done.items) |ask| raw += @intFromBool(!isCoded(ask.image));
+        return !q.isFull(raw, q.waiting(next));
+    }
+
+    fn isCoded(image: ?pictures.Image) bool {
+        return if (image) |held| held.block_levels != 0 else false;
     }
 
     pub fn tell(q: *Queue, held: *usize, bytes: usize) void {
@@ -165,10 +171,12 @@ pub const Queue = struct {
         return false;
     }
 
-    fn note(q: *Queue, took_ns: u64) void {
+    fn note(q: *Queue, took_ns: u64, coded: bool) void {
         q.turning = .{ 0, 0 };
-        q.served = .{ q.served[0] + 1, q.served[1] + took_ns };
-        q.took_ns = @min(took_ns, q.served[1] / q.served[0]);
+        if (!coded) {
+            q.served = .{ q.served[0] + 1, q.served[1] + took_ns };
+            q.took_ns = @min(took_ns, q.served[1] / q.served[0]);
+        }
         _ = q.made.fetchAdd(1, .release);
         if (q.items.items.len != 0) return;
         const count, const spent_ns = q.served;
@@ -204,7 +212,7 @@ pub const Queue = struct {
         defer std.Io.Threaded.global_single_threaded.io().futexWake(u32, &q.made.raw, 1);
         while (!q.lock.tryLock()) std.atomic.spinLoopHint();
         defer q.lock.unlock();
-        q.note(units.clock(.MONOTONIC) -| begun_ns);
+        q.note(units.clock(.MONOTONIC) -| begun_ns, isCoded(got.image));
         if (q.items.items.len != 0 and q.hasRoom(got.image)) q.data.?.wake();
         if (got.to.alone()) return q.free(got);
         q.done.append(q.gpa, got) catch return q.free(got);
@@ -533,6 +541,16 @@ test "two decoded pictures of 512 px leave no room for a third" {
     try std.testing.expect(!q.hasRoom(null));
     try std.testing.expect(q.claim(me, "/b", 0) == null);
     q.free(q.claim(me, "/a", 0).?);
+    try std.testing.expect(q.hasRoom(null));
+    q.free(q.take(&q.done, me).?);
+    image = .{ .width = 8, .height = 8, .data = pixels[0..64], .block_levels = 6 };
+    image.borrowed = true;
+    for (0..2 * q.ready) |_| {
+        const url = try gpa.dupe(u8, "/c");
+        errdefer gpa.free(url);
+        try q.done.append(gpa, .{ .to = me, .url = url, .path = url, .image = image });
+        me.retain();
+    }
     try std.testing.expect(q.hasRoom(null));
 }
 
