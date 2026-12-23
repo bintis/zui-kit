@@ -227,11 +227,11 @@ pub fn aim(e: *Entry, ax: usize, now: f64, dense: ?f32) void {
     const held = !e.pinned and !glide.active and @abs(e.base[ax] - to) <= view and
         to >= 2 * view and lo <= to and to <= hi;
     if (!held) e.base[ax] = if (e.pinned) e.scroll[ax] else to;
-    const way: f32 = if (e.paused) e.way[ax] else 0;
+    const way: f32 = if (e.paused and dense != null) e.way[ax] else 0;
     const low, const high = .{ @min(e.scroll[ax], e.base[ax]), @max(e.scroll[ax], e.base[ax]) };
-    const most = if ((dense orelse 0) > 0) @max(view / 4, room_nodes / dense.?) else inf;
+    const most = if ((dense orelse 0) > 0) @max(view / 4, @abs(way) * room_nodes / dense.?) else inf;
     const wide = @min(@max(0, room - (high - low)) / 2 + 1, most);
-    const free: f32 = if (way != 0) wide else if (e.paused or e.rested) @min(wide, view / 4) else 0;
+    const free: f32 = if (e.paused) wide else if (e.rested) @min(wide, view / 4) else 0;
     const pad: f32 = if (e.pinned or e.jumped or limit <= 0) 0 else free;
     const under, const over = .{ pad * @min(1, 1 - way), pad * @min(1, 1 + way) };
     e.reach[ax] = .{ @max(0, low - under), @min(limit, high + over) };
