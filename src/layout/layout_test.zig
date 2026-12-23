@@ -450,11 +450,15 @@ test "a scroll past the built rows asks for the new rows before the layout and n
         try std.testing.expect(!stub.stale);
         if (notches != 0) try std.testing.expectEqual(told, l.rows(1, "list").?);
     }
+    const e = l.find(1, "wrap").?;
+    try std.testing.expect(e.reach[1][0] == e.scroll[1] and e.reach[1][1] > e.base[1]);
     const pointer = @import("../interact/pointer.zig");
     try std.testing.expect(pointer.rowsDue(&i, 0) == null);
     l.scrollTo(1, "wrap", .{ 0, 10_000 }, 0);
     try std.testing.expectEqual(pointer.rows_ns, pointer.rowsDue(&i, 0).?);
     try std.testing.expect(pointer.rowsDue(&i, pointer.rows_ns) == null);
+    l.paced[1] = 3 * std.time.ns_per_ms;
+    try std.testing.expect(pointer.rowsDue(&i, 0).? < pointer.rows_ns);
 }
 
 fn stampOf(node: *const Node) u64 {

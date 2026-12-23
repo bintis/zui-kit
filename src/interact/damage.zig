@@ -477,6 +477,8 @@ fn scrimOf(i: *root.Interact, k: usize, s: usize) void {
 pub fn paintAll(i: *root.Interact) bool {
     const was = units.meter.enter(.paint);
     defer _ = units.meter.enter(was);
+    const begun_ns = i.layout.paced[0];
+    i.layout.paced[0] = 0;
     const dirty = i.dirty;
     i.dirty = @splat(.{});
     const a: usize = @intFromBool(!(dirty[0].w > 0) and dirty[1].w > 0);
@@ -514,6 +516,8 @@ pub fn paintAll(i: *root.Interact) bool {
     if (p.present(i.layout.motions.items)) {
         i.layout.motions.clearRetainingCapacity();
     } else i.arrival = true;
+    const scrolled = begun_ns != 0 and begun_ns -| i.input_ns < 4 * ptr.rows_ns;
+    if (scrolled) i.layout.paced[1] = units.clock(.MONOTONIC) -| begun_ns;
     owe(i);
     turnStage(i);
     if (!i.waiting) i.touchRef(i.released);

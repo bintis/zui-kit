@@ -222,6 +222,7 @@ pub fn prepare(l: *layout.Layout, nodes: []const types.Node) void {
 }
 
 pub fn foresee(l: *layout.Layout, now_ns: u64) bool {
+    l.paced[0] = now_ns;
     const lead = @as(f64, @floatFromInt(l.lead_ns)) / std.time.ns_per_ms;
     const now = @as(f64, @floatFromInt(now_ns)) / 1e6 + lead;
     var changed = false;
@@ -269,6 +270,7 @@ pub fn widen(l: *layout.Layout, again: bool) bool {
             const lo, const hi = e.reach[1];
             if (lo <= @max(0, at - step) and hi >= @min(e.limit[1], at + step)) continue;
             e.rested, e.jumped = .{ true, false };
+            e.way = .{ 0, 0 };
             sc.wide = sc.tick;
             short = true;
         }

@@ -107,6 +107,7 @@ pub const Entry = struct {
     rows: ?Rows = null,
     base: [2]f32 = .{ 0, 0 },
     reach: [2][2]f32 = .{ .{ 0, 0 }, .{ 0, 0 } },
+    way: [2]f32 = .{ 0, 0 },
     pace: [2]f32 = .{ 0, 0 },
     tags: [2]u32 = .{ 0, 0 },
     drift: bool = false,
@@ -211,8 +212,7 @@ pub fn current(e: *Entry, now: f64) void {
 pub fn aim(e: *Entry, ax: usize, now: f64, dense: ?f32) void {
     const glide = &e.glide[ax];
     const limit, const view = .{ e.limit[ax], e.view[ax] };
-    const room = room_views * view;
-    const at = e.scroll[ax];
+    const room, const at = .{ room_views * view, e.scroll[ax] };
     const goal: f32 = if (glide.active) @floatCast(glide.to) else at;
     const to = std.math.clamp(goal, 0, limit);
     const lo, const hi = e.reach[ax];
@@ -227,12 +227,14 @@ pub fn aim(e: *Entry, ax: usize, now: f64, dense: ?f32) void {
     const held = !e.pinned and !glide.active and @abs(e.base[ax] - to) <= view and
         to >= 2 * view and lo <= to and to <= hi;
     if (!held) e.base[ax] = if (e.pinned) e.scroll[ax] else to;
+    const way: f32 = if (e.paused) e.way[ax] else 0;
     const low, const high = .{ @min(e.scroll[ax], e.base[ax]), @max(e.scroll[ax], e.base[ax]) };
     const most = if ((dense orelse 0) > 0) @max(view / 4, room_nodes / dense.?) else inf;
     const wide = @min(@max(0, room - (high - low)) / 2 + 1, most);
-    const free: f32 = if (e.paused) wide else if (e.rested) @min(wide, view / 4) else 0;
+    const free: f32 = if (way != 0) wide else if (e.paused or e.rested) @min(wide, view / 4) else 0;
     const pad: f32 = if (e.pinned or e.jumped or limit <= 0) 0 else free;
-    e.reach[ax] = .{ @max(0, low - pad), @min(limit, high + pad) };
+    const under, const over = .{ pad * @min(1, 1 - way), pad * @min(1, 1 + way) };
+    e.reach[ax] = .{ @max(0, low - under), @min(limit, high + over) };
 }
 
 pub fn opens(table: tokens.MotionTable, share: ?[2]f32) types.Entrance {
@@ -1667,6 +1669,7 @@ pub const Layout = struct {
     due: f64 = std.math.inf(f64),
     busy: bool = false,
     lead_ns: u64 = 0,
+    paced: [2]u64 = .{ 0, 0 },
     motions: std.ArrayList(paint.Motion) = .empty,
     hover: Marked = .{},
     host: Marked = .{},
@@ -1785,6 +1788,7 @@ pub const Layout = struct {
         }
         if (!inside) {
             e.jumped = far and !glide;
+            for (&e.way, target, before) |*way, to, was| way.* = std.math.clamp(to - was, -1, 1);
             l.stale = true;
             return;
         }

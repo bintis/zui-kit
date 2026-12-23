@@ -47,6 +47,7 @@ pub const Drag = struct {
     tapped_ms: u64 = 0,
 };
 pub const rows_ns = 1700 * std.time.ns_per_us;
+const commit_ns = 3200 * std.time.ns_per_us;
 const edge_zone = [2]f32{ -1, 8 };
 const move_slop: f32 = 4;
 const widths = [2]f32{ 44, 640 };
@@ -794,7 +795,7 @@ pub fn scrollFrom(i: *Interact, from: Hit, delta: [2]f32, step: ?[2]f32) bool {
 }
 
 pub fn rowsDue(i: *Interact, now_ns: u64) ?u64 {
-    const until_ns = i.input_ns +| rows_ns;
+    const until_ns = i.input_ns +| @min(rows_ns, commit_ns -| i.layout.paced[1]);
     if (!i.layout.stale or now_ns >= until_ns) return null;
     if (i.layout.foresee(now_ns)) i.setScenes(i.scenes);
     for (i.scenes) |sc| for (sc.list) |*node| if (node.widget == .window_list) {
