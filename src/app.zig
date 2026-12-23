@@ -309,12 +309,19 @@ pub const Driver = struct {
 
     pub fn shapeAhead(d: *Driver, list: []const types.Node) void {
         const composing = d.interact.scenes.len == 0;
-        if (!composing) d.layout.prepare(list);
+        if (!composing) {
+            d.layout.prepare(list);
+            for (list) |*n| d.interact.wanted(0, n);
+        }
         d.text.foreseen = if (composing) null else d.text.turn;
-        for (list) |*n| if (controls.labelled(n)) {
+        for (list) |*n| {
             if (composing and d.text.shaped >= text_module.Text.shaped_most) return;
+            if (n.widget == .window_list) for (n.widget.window_list.columns) |col| {
+                _ = d.text.measure(col.label, std.math.inf(f32), &controls.headStyle(n));
+            };
+            if (!controls.labelled(n)) continue;
             _ = d.text.measure(n.label, std.math.inf(f32), &controls.textStyle(n));
-        };
+        }
     }
 
     pub fn closeOverlay(d: *Driver) void {
@@ -422,7 +429,7 @@ pub const Driver = struct {
         var bytes: usize = 0;
         for (uploads) |upload| bytes += upload.bytes.len;
         q.tell(&d.uploading, bytes);
-        return q.isFull(uploads.len, bytes);
+        return q.isFull(uploads.len, bytes) or d.painter.spent();
     }
 
     pub fn openOptions(
@@ -818,7 +825,7 @@ pub const Driver = struct {
         if (d.hidden or d.detached or !d.ready) return d.window.presented(false);
         const style = d.host.style(d.host.context) orelse return d.window.presented(false);
         const i = d.interact;
-        if (i.waiting and i.hold_ns != 0 and d.fed_ns != i.input_ns) {
+        if (i.waiting and i.hold_ns != 0) {
             const slot_ns = if (d.layout.lead_ns > 0) d.layout.lead_ns else look_ns;
             i.hold_ns = i.input_ns +| (@min(slot_ns, look_ns) -| d.cost_ns);
         }
@@ -1325,7 +1332,7 @@ test "a press draws at once in the frame gap, frames wait, a press closes an ove
     try std.testing.expect(!d.stale and win.draw_now);
     const inside_gap_ns = d.pacer.at_ns;
     try std.testing.expect(touch.input_ns > inside_gap_ns and d.tap_ns == touch.input_ns);
-    try std.testing.expectEqual(touch.input_ns + interact_module.look_hold_ns, touch.hold_ns);
+    try std.testing.expectEqual(@as(u64, std.math.maxInt(u64)), touch.hold_ns);
     touch.arrival = false;
     touch.stale = false;
     win.frame_wanted = false;

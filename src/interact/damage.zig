@@ -77,7 +77,7 @@ pub fn arrive(i: *root.Interact, urls: []const []const u8) void {
     if (i.used and i.gap_ns == std.math.maxInt(u64)) i.win.draw_now = true;
 }
 
-fn missing(i: *root.Interact, scene: u32, node: *const Node) void {
+pub fn missing(i: *root.Interact, scene: u32, node: *const Node) void {
     var urls = urlsOf(node);
     const url = while (urls.next()) |each| {
         if (each.len == 0) return;
@@ -373,9 +373,7 @@ fn heads(i: *root.Interact, sc: root.Scene, stack: *Stack, n: usize, at: usize) 
     reach(i, sc, stack, n, box.frame);
     const columns = list.widget.window_list.columns;
     const theme = &i.painter.theme;
-    var ts = controls.textStyle(list);
-    ts.size = 11.5;
-    ts.alignment = .start;
+    var ts = controls.headStyle(list);
     i.painter.save();
     defer i.painter.restore();
     i.painter.clip(box.rect, 0);

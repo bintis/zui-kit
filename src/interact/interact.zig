@@ -26,8 +26,6 @@ pub const Box = layout.Box;
 pub const Input = types.Input;
 pub const Error = Allocator.Error;
 
-pub const look_hold_ns: u64 = std.time.ns_per_ms;
-
 pub const LiveUpdate = union(enum) {
     range: struct { node: *const Node, value: f64 },
     column: struct { cell: *const Node, slot: u32, width: f64 },
@@ -355,7 +353,7 @@ pub const Interact = struct {
             i.win.draw_now = true;
         }
         const tap = e == .press or e == .release or e == .key;
-        if (urgent) i.hold_ns = if (tap) i.input_ns +| look_hold_ns else 0;
+        if (urgent) i.hold_ns = if (tap) std.math.maxInt(u64) else 0;
         const began = e == .touch and e.touch.phase == .down;
         if (urgent and (e == .press or e == .key or began)) i.waiting = false;
         if (i.down and (e == .leave or (e == .press and e.press.button == 1))) {
@@ -406,6 +404,7 @@ pub const Interact = struct {
     }
 
     pub const arrived = dmg.arrive;
+    pub const wanted = dmg.missing;
     pub const shortcut = kbd.shortcut;
     pub const cycle = kbd.cycle;
 
