@@ -171,7 +171,7 @@ pub const Images = struct {
         const gap_ns = now_ns -| m.last_ns;
         const line = "image for the tap at {d} ns: {t}, sent {d} us after it, " ++
             "{d} us after the image before it: {t}";
-        const slow = now_ns -| tap_ns > std.time.ns_per_ms;
+        const slow = m.next == .tip or now_ns -| tap_ns > std.time.ns_per_ms;
         if (tap_ns != 0 and (slow or gap_ns < period_ns)) std.log.scoped(.app).info(line, .{
             tap_ns,
             m.next,
