@@ -276,6 +276,7 @@ pub fn regrid(
     const held = [2]u64{ old.first, old.end };
     const by = sc.map.getPtr(e.under) orelse return held;
     if (by == e or per_row == 0 or per_row == e.geo.cols) return held;
+    by.jumped = true;
     var g, var to = .{ e.geo, by.* };
     g.cols = per_row;
     const share = @as(f32, @floatFromInt(e.geo.cols)) / @as(f32, @floatFromInt(per_row));
