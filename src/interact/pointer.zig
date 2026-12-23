@@ -819,7 +819,7 @@ const fixtures = @import("../fixtures.zig");
 const tch = @import("touch.zig");
 
 pub const Stub = struct {
-    const Act = enum { toggle, set, call };
+    const Act = enum { toggle, set, call, both };
     const Rule = struct { id: []const u8, event: types.Event, act: Act };
     const Live = struct { key: u64, value: f64, held: bool = true };
     rules: []const Rule,
@@ -864,6 +864,7 @@ pub const Stub = struct {
             .toggle => stub.flag = !stub.flag,
             .set => stub.flag = true,
             .call => return .{ .handled = true, .pending = true },
+            .both => return .{ .handled = true, .changed = true, .pending = true },
         }
         return .{ .handled = true, .changed = true };
     }
@@ -1590,7 +1591,7 @@ test "a pointer runs hover actions on entry only; a press on an activate row mar
 
 test "a press and a release ask for a frame at once and keep the look while an answer is due" {
     const gpa = std.testing.allocator;
-    const rules = [_]Stub.Rule{.{ .id = "go", .event = .press, .act = .call }};
+    var rules = [_]Stub.Rule{.{ .id = "go", .event = .press, .act = .call }};
     var v: Stub = .{ .rules = &rules };
     var state = std.heap.ArenaAllocator.init(gpa);
     defer state.deinit();
@@ -1618,7 +1619,8 @@ test "a press and a release ask for a frame at once and keep the look while an a
     defer i.close();
     i.scenes = &scenes;
     const at: window.Pointer = .{ .x = 50, .y = 10, .button = 1 };
-    for (0..2) |_| {
+    for ([_]Stub.Act{ .call, .both, .call }) |act| {
+        rules[0].act = act;
         i.event(arena, .{ .press = at });
         try std.testing.expect(!i.waiting and win.frame_wanted and i.takeArrival());
         try std.testing.expect(i.heldUntil() != null);
@@ -1627,6 +1629,7 @@ test "a press and a release ask for a frame at once and keep the look while an a
         i.event(arena, .{ .release = at });
         try std.testing.expectEqualStrings("go", probe.sent);
         try std.testing.expect(i.waiting and Interact.is(i.released, 1, "go"));
+        try std.testing.expect(i.heldUntil() != null);
         try std.testing.expect(win.frame_wanted and i.takeArrival());
         try std.testing.expect(i.stateOf(1, "go").pressed);
         win.frame_wanted = false;

@@ -131,6 +131,37 @@ pub const Moves = struct {
     }
 };
 
+pub const Images = struct {
+    pub const Why = enum { none, motion, paint, layout, look, hover, tip, view };
+    next: Why = .none,
+    last: Why = .none,
+    last_ns: u64 = 0,
+    before: Why = .none,
+    before_ns: u64 = 0,
+
+    pub fn begin(m: *Images, i: *const Interact, composed: bool, tipped: bool) void {
+        const drawn: Why = if (i.stale) .layout else if (i.arrival) .paint else .motion;
+        const asked: Why = if (composed) .view else if (tipped) .tip else drawn;
+        const held = i.holds() and i.hold_ns != 0;
+        m.next = if (held) .look else if (i.hover_ns != 0) .hover else asked;
+    }
+
+    pub fn sent(m: *Images, tap_ns: u64, period_ns: u64) void {
+        const now_ns = units.clock(.MONOTONIC);
+        const gap_ns = now_ns -| m.last_ns;
+        const line = "image for the tap at {d} ns: {t}, sent {d} us after it, " ++
+            "{d} us after the image before it: {t}";
+        if (tap_ns != 0 and gap_ns < period_ns) std.log.scoped(.app).info(line, .{
+            tap_ns,
+            m.next,
+            (now_ns -| tap_ns) / std.time.ns_per_us,
+            gap_ns / std.time.ns_per_us,
+            m.last,
+        });
+        m.last, m.last_ns = .{ m.next, now_ns };
+    }
+};
+
 pub const Ref = struct { scene: u32, id: []u8 };
 pub const Hit = struct { s: usize, n: u32 };
 const Spot = struct { frame: u32 = types.none, at: [2]f32 = .{ 0, 0 }, sway: f32 = 0 };
@@ -645,8 +676,8 @@ pub const Interact = struct {
             out.event = ev;
             out.input = input;
         }
-        if (ev == .press) i.waiting = out.pending;
-        if (out.changed) i.hold_ns = 0;
+        if (ev == .press and out.pending) i.waiting = true;
+        if (out.changed and !i.waiting) i.hold_ns = 0;
         const opens = ev == .press and (node.widget == .choice or node.widget == .menu);
         const quiet = !out.handled and !out.changed and !out.pending;
         if (sc.handler != null and !opens and quiet) return;

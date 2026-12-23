@@ -184,6 +184,7 @@ pub const Driver = struct {
     ends: [2]u64 = @splat(0),
     idle: [2]u64 = @splat(0),
     moves: interact_module.Moves = .{},
+    images: interact_module.Images = .{},
     told: trace_lines.Owners = .{},
     faults: u64 = 0,
     refitting: bool = false,
@@ -877,6 +878,7 @@ pub const Driver = struct {
         defer _ = units.meter.enter(.event);
         const begun = units.meter.at_ns;
         const whole = d.stale or d.interact.stale or d.tipped;
+        d.images.begin(d.interact, d.stale, d.tipped);
         d.tipped = false;
         d.painter.shown.drawn = false;
         if (!d.interact.takeArrival() and !whole) return d.settle(d.interact.show(), begun, ns);
@@ -971,15 +973,15 @@ pub const Driver = struct {
         d.window.presented(d.painter.shown.drawn);
         if (d.painter.shown.drawn) {
             if (d.sent[0] == 0) d.noteSent();
-            if (d.tap_ns == d.interact.input_ns and d.fed_ns != d.tap_ns)
-                trace_lines.tellTap(d.tap_ns, marks, d.tap_cpu, d.idle, d.text.atlas.spent);
+            const tap = d.tap_ns == d.interact.input_ns and d.fed_ns != d.tap_ns;
+            if (tap) trace_lines.tellTap(d.tap_ns, marks, d.tap_cpu, d.idle, d.text.atlas.spent);
+            d.images.sent(if (tap) d.tap_ns else 0, d.layout.lead_ns);
             d.fed_ns = d.interact.input_ns;
             d.moves.drew(ns, d.interact.passing);
             d.hoverShown(ns);
         }
         defer if (d.painter.shown.drawn and !d.reported) {
-            d.drawn = true;
-            d.reported = true;
+            d.drawn, d.reported = .{ true, true };
             const line = "window shown at {d} ns: frame {d} us, configure {d} us, " ++
                 "cpu {d} us, pages in {d}";
             if (d.show[0] != 0) log.info(line, .{
@@ -1012,7 +1014,7 @@ pub const Driver = struct {
             const spent = &units.meter.spent;
             d.endTrace(w, trace_lines.writeFrame(w, head, spent, units.takeWork(), gate));
             units.meter.spent = .initFill(0);
-            std.debug.print("wall\t{any}\n", .{units.meter.wall.values});
+            std.debug.print("why\t{t}\nwall\t{any}\n", .{ d.images.next, units.meter.wall.values });
             units.meter.wall = .initFill(0);
         }
         _ = units.meter.enter(.event);
@@ -1021,8 +1023,7 @@ pub const Driver = struct {
         const late = d.decode_late;
         if (d.decoder) |q| {
             d.painter.follow(q, loop.WakerRef.from(d.wake));
-            const full = d.uploadsFull(q);
-            if (late and !full) d.wake.wake();
+            if (!d.uploadsFull(q) and late) d.wake.wake();
         }
         if (d.interact.texts.atlas.torn) d.interact.arrival = true;
         const calm = (ns -| d.interact.input_ns) / std.time.ns_per_ms >= features.active.rest_ms;
@@ -1047,9 +1048,7 @@ pub const Driver = struct {
         const quiet = ns -| d.rest_ns >= quiet_ns;
         const restart = if (long) quiet else again or late or d.painter.shown.drawn;
         if (restart) {
-            d.rest_ns = ns;
-            d.refitting = false;
-            d.rest_step = 0;
+            d.rest_ns, d.refitting, d.rest_step = .{ ns, false, 0 };
             d.events.arm(d.rest_timer, features.active.rest_ms);
         }
         if (again or d.retry()) {
@@ -1092,6 +1091,7 @@ pub const Driver = struct {
         const cpu_ns = units.clock(.THREAD_CPUTIME_ID);
         d.sent = .{ units.clock(.MONOTONIC), cpu_ns, d.text.atlas.spent };
         d.ends[1] = units.meter.submit_ns;
+        d.images.before, d.images.before_ns = .{ d.images.last, d.images.last_ns };
         if (@hasField(window.Window, "frames")) d.window.frames.seen_ns = 0;
     }
 
