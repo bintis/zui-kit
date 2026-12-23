@@ -866,7 +866,9 @@ pub const Driver = struct {
         const early_ns = pointer.rows_ns / 4;
         const most_ns = if (d.layout.stale) early_ns else @max(d.layout.lead_ns, look_ns);
         d.painter.answers = ns -| asked_ns <= most_ns;
-        if (d.foldNs() orelse d.pacer.due(ns, asked_ns)) |wait_ns| {
+        const blank = d.fed_ns != i.input_ns and ns -| i.input_ns < d.pacer.gap_ns;
+        const paced_ns = if (blank) @max(asked_ns, ns) else asked_ns;
+        if (d.foldNs() orelse d.pacer.due(ns, paced_ns)) |wait_ns| {
             d.window.presented(false);
             return d.window.requestFrame(loop.ceilMs(wait_ns));
         }
@@ -1389,13 +1391,11 @@ test "a press draws at once in the frame gap, frames wait, a press closes an ove
     const inside_gap_ns = d.pacer.at_ns;
     try std.testing.expect(touch.input_ns > inside_gap_ns and d.tap_ns == touch.input_ns);
     try std.testing.expectEqual(@as(u64, std.math.maxInt(u64)), touch.hold_ns);
-    touch.arrival = false;
-    touch.stale = false;
-    win.frame_wanted = false;
+    touch.arrival, touch.stale, win.frame_wanted = .{ false, false, false };
     d.frame(inside_gap_ns);
     try std.testing.expect(!win.frame_wanted);
     try std.testing.expectEqual(inside_gap_ns, d.pacer.at_ns);
-    touch.input_ns = inside_gap_ns;
+    touch.input_ns, d.fed_ns = .{ inside_gap_ns, inside_gap_ns };
     d.frame(d.pacer.at_ns + std.time.ns_per_ms);
     try std.testing.expect(win.frame_wanted);
     try std.testing.expectEqual(inside_gap_ns, d.pacer.at_ns);
@@ -1421,6 +1421,9 @@ test "a press draws at once in the frame gap, frames wait, a press closes an ove
     touch.arrival = false;
     d.frame(slot_ns + 4_170_000);
     try std.testing.expectEqual(slot_ns + d.pacer.gap_ns, d.pacer.at_ns);
+    touch.input_ns = d.pacer.at_ns;
+    d.frame(touch.input_ns + std.time.ns_per_ms);
+    try std.testing.expectEqual(touch.input_ns + std.time.ns_per_ms, d.pacer.at_ns);
     const idle_ns = d.pacer.at_ns + std.time.ns_per_min;
     touch.arrival = false;
     d.frame(idle_ns);
