@@ -22,6 +22,30 @@ pub fn writeFrame(
     try w.print("\tcb_cpu_ns={d}\tgo_cpu_ns={d}\n", .{ gate.cb_cpu_ns, gate.go_cpu_ns });
 }
 
+pub fn tellTap(tap_ns: u64, start_ns: u64, now_ns: u64, idle: [2]u64) void {
+    const us = std.time.ns_per_us;
+    if (now_ns -| tap_ns <= 3 * std.time.ns_per_ms) return;
+    const line = "tap at {d} ns: frame {d}, present {d} us after it, idle work {d} us, " ++
+        "ended {d} us before it";
+    std.log.scoped(.app).info(line, .{
+        tap_ns,
+        (start_ns -| tap_ns) / us,
+        (now_ns -| tap_ns) / us,
+        (idle[1] -| idle[0]) / us,
+        (tap_ns -| idle[1]) / us,
+    });
+}
+
+pub fn tellHover(from_ns: u64, start_ns: u64, now_ns: u64, sent_ms: u32) void {
+    const us = std.time.ns_per_us;
+    const took_us = (now_ns -| from_ns) / us;
+    const late = took_us > 3000 or (sent_ms > 3 and sent_ms <= 100);
+    if (!late or took_us > (@as(u64, sent_ms) + 1) * 1000) return;
+    const line = "hover at {d} ns: frame start {d}, present {d} us after the move, " ++
+        "sent {d} ms ago";
+    std.log.scoped(.app).info(line, .{ from_ns, (start_ns -| from_ns) / us, took_us, sent_ms });
+}
+
 pub const Owners = struct {
     faces: u64 = 0,
     layouts: u64 = 0,

@@ -955,7 +955,8 @@ pub const Driver = struct {
         if (@hasField(window.Window, "input_ns")) d.window.input_ns = d.interact.input_ns;
         d.window.presented(d.painter.shown.drawn);
         if (d.painter.shown.drawn) {
-            if (d.tap_ns == d.interact.input_ns and d.fed_ns != d.tap_ns) d.tapShown(ns);
+            if (d.tap_ns == d.interact.input_ns and d.fed_ns != d.tap_ns)
+                trace_lines.tellTap(d.tap_ns, ns, units.clock(.MONOTONIC), d.idle);
             d.fed_ns = d.interact.input_ns;
             d.moves.drew(ns);
             d.hoverShown(ns);
@@ -1020,7 +1021,7 @@ pub const Driver = struct {
         const step_ns = d.painter.shown.step_ns +| ns;
         const step_ms = loop.ceilMs(step_ns -| units.clock(.MONOTONIC));
         const spare = again and !d.stale and !d.interact.arrival and d.painter.shown.drawn and
-            d.layout.lead_ns > 0 and motion.fades(d.painter.canvas);
+            d.layout.lead_ns -% 1 < 8 * std.time.ns_per_ms and motion.fades(d.painter.canvas);
         if (spare) d.due_ns = gate.spareNs(units.clock(.MONOTONIC), d.layout.lead_ns);
         if (step_ns != never and !spare) d.window.requestFrame(step_ms);
         if (spare or d.painter.due_ns != never) d.timed();
@@ -1060,33 +1061,15 @@ pub const Driver = struct {
             if (going) d.events.disarm(t) else d.events.arm(t, release_ms);
     }
 
-    fn tapShown(d: *const Driver, ns: u64) void {
-        const us = std.time.ns_per_us;
-        const now_ns = units.clock(.MONOTONIC);
-        const line = "tap at {d} ns: frame {d}, present {d} us after it, idle work {d} us, " ++
-            "ended {d} us before it";
-        log.info(line, .{
-            d.tap_ns,
-            (ns -| d.tap_ns) / us,
-            (now_ns -| d.tap_ns) / us,
-            (d.idle[1] -| d.idle[0]) / us,
-            (d.tap_ns -| d.idle[1]) / us,
-        });
-    }
-
     fn hoverShown(d: *Driver, ns: u64) void {
         const from_ns = d.interact.hover_ns;
         if (from_ns == 0) return;
         d.interact.hover_ns = 0;
+        if (d.tap_ns >= from_ns and d.tap_ns != never) return;
         const now_ns = units.clock(.MONOTONIC);
-        const took_us = (now_ns -| from_ns) / std.time.ns_per_us;
         const now_ms: u32 = @truncate(now_ns / std.time.ns_per_ms);
         const moved_ms = if (@hasField(window.Window, "moved_ms")) d.window.moved_ms else now_ms;
-        const sent_ms = now_ms -% moved_ms;
-        if (took_us <= 3000 and (sent_ms <= 3 or sent_ms > 100)) return;
-        const line = "hover at {d} ns: frame start {d}, present {d} us after the move, " ++
-            "sent {d} ms ago";
-        log.info(line, .{ from_ns, (ns -| from_ns) / std.time.ns_per_us, took_us, sent_ms });
+        trace_lines.tellHover(from_ns, ns, now_ns, now_ms -% moved_ms);
     }
 
     fn noteSent(d: *Driver) void {
@@ -1490,15 +1473,16 @@ test "a press draws at once in the frame gap, frames wait, a press closes an ove
     const owned = &painter.canvas.scene(0).owned;
     try owned.append(a, .{ .tag = 1, .property = .scale, .track = .rest(.scale) });
     owned.items[0].track.to = .{ 0, 0 };
-    for ([_]@FieldType(zui.Motion, "property"){ .scale, .opacity }) |property| {
-        owned.items[0].property = property;
+    const kinds = [_]@FieldType(zui.Motion, "property"){ .scale, .opacity, .opacity };
+    for (kinds, [_]u64{ 4, 4, 16 }) |property, ms| {
+        owned.items[0].property, lay.lead_ns = .{ property, ms * std.time.ns_per_ms };
         painter.shown = .{ .drawn = true, .more = true, .instances = 0, .draws = 0 };
         d.due_ns, win.frame_wanted = .{ never, false };
         const begun = units.clock(.MONOTONIC);
         d.settle(true, begun, begun);
-        try std.testing.expectEqual(property == .scale, win.frame_wanted);
         const spared = d.due_ns != never and d.due_ns > begun + lay.lead_ns;
-        try std.testing.expectEqual(property == .opacity, spared);
+        try std.testing.expectEqual(property == .opacity and ms == 4, spared);
+        try std.testing.expect(spared != win.frame_wanted);
     }
     owned.clearRetainingCapacity();
     painter.shown.more = false;
