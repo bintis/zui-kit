@@ -273,6 +273,12 @@ pub fn faults(scope: enum { process, thread, disk }) u64 {
     if (linux.errno(rc) != .SUCCESS) return 0;
     return @intCast(usage.majflt + if (scope == .disk) 0 else usage.minflt);
 }
+pub fn switches() [2]u64 {
+    if (builtin.os.tag != .linux) return @splat(0);
+    var usage: linux.rusage = undefined;
+    if (linux.errno(linux.getrusage(linux.rusage.THREAD, &usage)) != .SUCCESS) return @splat(0);
+    return .{ @intCast(usage.nvcsw), @intCast(usage.nivcsw) };
+}
 pub const pages: std.mem.Allocator = if (builtin.os.tag == .linux and @sizeOf(usize) == 8)
     .{ .ptr = undefined, .vtable = &Reserve.vtable }
 else

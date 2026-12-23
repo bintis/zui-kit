@@ -22,12 +22,25 @@ pub fn writeFrame(
     try w.print("\tcb_cpu_ns={d}\tgo_cpu_ns={d}\n", .{ gate.cb_cpu_ns, gate.go_cpu_ns });
 }
 
-pub fn tellTap(tap_ns: u64, marks: [3]u64, tap_cpu: u64, idle: [2]u64, glyphs_ns: u64) void {
+pub const Use = struct {
+    cpu_ns: u64 = 0,
+    read: u64 = 0,
+    turns: [2]u64 = @splat(0),
+
+    pub fn now() Use {
+        const cpu_ns = units.clock(.THREAD_CPUTIME_ID);
+        return .{ .cpu_ns = cpu_ns, .read = units.faults(.disk), .turns = units.switches() };
+    }
+};
+
+pub fn tellTap(tap_ns: u64, marks: [3]u64, from: Use, idle: [2]u64, glyphs_ns: u64) void {
     const us = std.time.ns_per_us;
     const now_ns = units.clock(.MONOTONIC);
     if (now_ns -| tap_ns <= 3 * std.time.ns_per_ms) return;
     const line = "tap at {d} ns: frame {d}, paint {d}, sent {d}, present {d} us after it, " ++
-        "idle work {d} us, ended {d} us before it, cpu {d}, glyphs {d} us";
+        "idle work {d} us, ended {d} us before it, cpu {d}, glyphs {d} us, " ++
+        "{d} pages read, {d} sleeps, {d} times put off the CPU";
+    const use: Use = .now();
     std.log.scoped(.app).info(line, .{
         tap_ns,
         (marks[0] -| tap_ns) / us,
@@ -36,8 +49,11 @@ pub fn tellTap(tap_ns: u64, marks: [3]u64, tap_cpu: u64, idle: [2]u64, glyphs_ns
         (now_ns -| tap_ns) / us,
         (idle[1] -| idle[0]) / us,
         (tap_ns -| idle[1]) / us,
-        (units.clock(.THREAD_CPUTIME_ID) -| tap_cpu) / us,
+        (use.cpu_ns -| from.cpu_ns) / us,
         glyphs_ns / us,
+        use.read -| from.read,
+        use.turns[0] -| from.turns[0],
+        use.turns[1] -| from.turns[1],
     });
 }
 

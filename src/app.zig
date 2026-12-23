@@ -174,7 +174,7 @@ pub const Driver = struct {
     rest_ns: u64 = 0,
     wide_ns: u64 = never,
     tap_ns: u64 = never,
-    tap_cpu: u64 = 0,
+    tap_use: trace_lines.Use = .{},
     cost_ns: u64 = 0,
     insets: [4]f32 = @splat(0),
     keyboard: units.Rect = .{},
@@ -806,7 +806,7 @@ pub const Driver = struct {
         }
         d.interact.event(arena, scaled);
         const taps = event == .press or event == .release or event == .key;
-        if (taps) d.tap_ns, d.tap_cpu = .{ d.interact.input_ns, units.clock(.THREAD_CPUTIME_ID) };
+        if (taps) d.tap_ns, d.tap_use = .{ d.interact.input_ns, .now() };
         if (event == .motion and d.painter.moving()) d.window.requestFrame(0);
         if (@hasField(window.Window, "frame_wanted")) {
             if (moved and !d.window.frame_wanted) d.moves = moves;
@@ -975,7 +975,7 @@ pub const Driver = struct {
         if (d.painter.shown.drawn) {
             if (d.sent[0] == 0) d.noteSent();
             const tap = d.tap_ns == d.interact.input_ns and d.fed_ns != d.tap_ns;
-            if (tap) trace_lines.tellTap(d.tap_ns, marks, d.tap_cpu, d.idle, d.text.atlas.spent);
+            if (tap) trace_lines.tellTap(d.tap_ns, marks, d.tap_use, d.idle, d.text.atlas.spent);
             d.images.sent(if (tap) d.tap_ns else 0, d.layout.lead_ns);
             d.fed_ns = d.interact.input_ns;
             d.moves.drew(ns, d.interact.passing);
