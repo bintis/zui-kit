@@ -29,6 +29,20 @@ const Open = struct {
     leaf: bool = false,
 };
 const Stack = struct { items: [24]Open = undefined, len: usize = 0 };
+const seen_exit: ?types.Transition = trim: {
+    const whole = tokens.motion.pop.cubic;
+    const share: f64 = 0.954;
+    const left = 1 - share;
+    var axes: [2][3]f64 = undefined;
+    for (&axes, whole.control[0..2], whole.control[2..4]) |*to, first, second| to.* = .{
+        share * first,
+        share * (2 * left * first + share * second),
+        share * (3 * left * left * first + 3 * left * share * second + share * share),
+    };
+    const x, const y = axes;
+    const control = .{ x[0] / x[2], y[0] / y[2], x[1] / x[2], y[1] / y[2] };
+    break :trim .{ .cubic = .{ .duration_ms = whole.duration_ms * x[2], .control = control } };
+};
 
 fn fadeLengths(p: *const types.Paint, r: Rect) [4]f32 {
     var out: [4]f32 = undefined;
@@ -169,7 +183,8 @@ fn reach(i: *root.Interact, sc: root.Scene, stack: *Stack, n: usize, frame: u32)
     while (count > 0 and stack.len < stack.items.len) {
         count -= 1;
         const f = sc.frames[path[count]];
-        i.painter.group(f.tag, f.clip, f.round, f.pivot, f.exit);
+        const popped = std.meta.eql(f.exit, @as(?types.Transition, tokens.motion.pop));
+        i.painter.group(f.tag, f.clip, f.round, f.pivot, if (popped) seen_exit else f.exit);
         stack.items[stack.len] = .{ .frame = path[count] };
         stack.len += 1;
     }
