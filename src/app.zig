@@ -319,8 +319,13 @@ pub const Driver = struct {
             if (n.widget == .window_list) for (n.widget.window_list.columns) |col| {
                 _ = d.text.measure(col.label, std.math.inf(f32), &controls.headStyle(n));
             };
-            if (!controls.labelled(n)) continue;
-            _ = d.text.measure(n.label, std.math.inf(f32), &controls.textStyle(n));
+            const typed = switch (n.widget) {
+                .text_input => |w| if (w.secret) "" else w.value,
+                else => "",
+            };
+            if (typed.len == 0 and !controls.labelled(n)) continue;
+            const words = if (typed.len != 0) typed else n.label;
+            _ = d.text.measure(words, std.math.inf(f32), &controls.textStyle(n));
         }
     }
 
