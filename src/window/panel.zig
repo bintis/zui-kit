@@ -26,6 +26,8 @@ pub const State = struct {
     at: [2]i32 = @splat(0),
     output: ?usize = null,
     drawn: bool = false,
+    covered: bool = false,
+    seen: ?*c.struct_wl_callback = null,
     dismiss: [8]Dismiss = undefined,
     count: usize = 0,
     hover_dismiss: bool = false,
@@ -40,6 +42,7 @@ const popup_listener = L.listener(
     .{ .configure = &popupConfigure, .closed = &popupClosed },
 );
 const dismiss_listener = L.listener(Listener, .{ .configure = &dismissConfigure });
+const seen_listener = L.listener(c.struct_wl_callback_listener, .{ .done = &popupSeen });
 const Role = struct { name: [*:0]const u8, listener: *const Listener, cover: bool };
 const output_listener = L.listener(c.struct_zxdg_output_v1_listener, .{
     .logical_position = &outputPosition,
@@ -175,12 +178,24 @@ pub fn place(boxes: []const [4]i32, at: [2]i32, width: u32) Place {
 pub fn sync(win: *L.Window) void {
     const p = &win.popup;
     if (!p.drawn) return;
-    for (p.dismiss[0..p.count]) |d| c.wl_surface_commit(d.surface);
+    if (!p.covered and p.seen == null) {
+        p.seen = c.wl_surface_frame(p.parent);
+        _ = c.wl_callback_add_listener(p.seen, &seen_listener, win);
+    }
     c.wp_viewport_set_destination(p.viewport, @intCast(win.width), @intCast(win.height));
     c.wl_surface_attach(p.parent, p.buffer, 0, 0);
     c.wl_surface_damage(p.parent, 0, 0, @intCast(win.width), @intCast(win.height));
     c.wl_surface_commit(p.parent);
     c.wl_subsurface_set_desync(p.child);
+}
+
+fn popupSeen(data: ?*anyopaque, callback: ?*c.struct_wl_callback, _: u32) callconv(.c) void {
+    const win = L.self(data);
+    const p = &win.popup;
+    c.wl_callback_destroy(callback);
+    p.seen, p.covered = .{ null, true };
+    for (p.dismiss[0..p.count]) |d| c.wl_surface_commit(d.surface);
+    win.flush();
 }
 
 pub fn owns(win: *L.Window, surface: ?*anyopaque) bool {
@@ -237,11 +252,13 @@ fn dismissConfigure(
     c.wp_viewport_set_destination(d.viewport, @intCast(@max(width, 1)), @intCast(@max(height, 1)));
     c.wl_surface_attach(d.surface, d.win.popup.buffer, 0, 0);
     c.wl_surface_damage(d.surface, 0, 0, @intCast(width), @intCast(height));
-    if (d.win.popup.drawn) c.wl_surface_commit(d.surface);
+    if (d.win.popup.covered) c.wl_surface_commit(d.surface);
 }
 
 pub fn unmap(win: *L.Window) void {
     const p = &win.popup;
+    if (p.seen) |v| c.wl_callback_destroy(v);
+    p.seen, p.covered = .{ null, false };
     for (p.dismiss[0..p.count]) |d| {
         if (d.layer) |v| c.zwlr_layer_surface_v1_destroy(v);
         if (d.viewport) |v| c.wp_viewport_destroy(v);
