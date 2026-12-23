@@ -494,8 +494,8 @@ pub const Driver = struct {
 
     pub fn rest(d: *Driver) void {
         if (d.interact.input_ns > d.rest_ns or d.interact.down) {
-            d.rest_ns = d.interact.input_ns;
-            d.rest_step = 0;
+            d.rest_ns, d.rest_step = .{ d.interact.input_ns, 0 };
+            if (d.decoder) |q| q.tell(&d.uploading, d.uploading);
             return d.events.arm(d.rest_timer, features.active.rest_ms);
         }
         const resumed = d.refitting and d.rest_step == 0;
