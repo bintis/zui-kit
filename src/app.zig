@@ -967,12 +967,13 @@ pub const Driver = struct {
 
     fn settle(d: *Driver, drawn: bool, begun: u64, ns: u64) void {
         _ = units.meter.enter(.submit);
+        const marks = [_]u64{ ns, d.painter.begun_ns, units.clock(.MONOTONIC) };
         if (@hasField(window.Window, "input_ns")) d.window.input_ns = d.interact.input_ns;
         d.window.presented(d.painter.shown.drawn);
         if (d.painter.shown.drawn) {
             if (d.sent[0] == 0) d.noteSent();
             if (d.tap_ns == d.interact.input_ns and d.fed_ns != d.tap_ns)
-                trace_lines.tellTap(d.tap_ns, ns, d.tap_cpu, d.idle, d.text.atlas.spent);
+                trace_lines.tellTap(d.tap_ns, marks, d.tap_cpu, d.idle, d.text.atlas.spent);
             d.fed_ns = d.interact.input_ns;
             d.moves.drew(ns);
             d.hoverShown(ns);

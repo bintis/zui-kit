@@ -22,15 +22,17 @@ pub fn writeFrame(
     try w.print("\tcb_cpu_ns={d}\tgo_cpu_ns={d}\n", .{ gate.cb_cpu_ns, gate.go_cpu_ns });
 }
 
-pub fn tellTap(tap_ns: u64, start_ns: u64, tap_cpu: u64, idle: [2]u64, glyphs_ns: u64) void {
+pub fn tellTap(tap_ns: u64, marks: [3]u64, tap_cpu: u64, idle: [2]u64, glyphs_ns: u64) void {
     const us = std.time.ns_per_us;
     const now_ns = units.clock(.MONOTONIC);
     if (now_ns -| tap_ns <= 3 * std.time.ns_per_ms) return;
-    const line = "tap at {d} ns: frame {d}, present {d} us after it, idle work {d} us, " ++
-        "ended {d} us before it, cpu {d}, glyphs {d} us";
+    const line = "tap at {d} ns: frame {d}, paint {d}, sent {d}, present {d} us after it, " ++
+        "idle work {d} us, ended {d} us before it, cpu {d}, glyphs {d} us";
     std.log.scoped(.app).info(line, .{
         tap_ns,
-        (start_ns -| tap_ns) / us,
+        (marks[0] -| tap_ns) / us,
+        (marks[1] -| tap_ns) / us,
+        (marks[2] -| tap_ns) / us,
         (now_ns -| tap_ns) / us,
         (idle[1] -| idle[0]) / us,
         (tap_ns -| idle[1]) / us,
