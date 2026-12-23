@@ -179,10 +179,12 @@ pub const Atlas = struct {
         units.note("new_glyphs");
         units.note("own");
         const begun = units.clock(.MONOTONIC);
-        defer a.spent += units.clock(.MONOTONIC) -| begun;
-        defer if (units.meter.on) {
-            units.work.own_ns += units.clock(.MONOTONIC) -| begun;
-        };
+        defer {
+            const own_ns = units.clock(.MONOTONIC) -| begun;
+            a.spent += own_ns;
+            paint.Painter.work[2] += own_ns;
+            if (units.meter.on) units.work.own_ns += own_ns;
+        }
         if (face.outline) |font| {
             const library = a.fonts.library;
             const box = a.outline.raster(a.gpa, library, font, id, size, &a.pixels) orelse

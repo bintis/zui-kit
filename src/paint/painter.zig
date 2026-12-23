@@ -93,7 +93,7 @@ pub const Painter = struct {
     reads: [3]u64 = @splat(0),
     stage: Stage = .{},
 
-    pub threadlocal var work: [2]u64 = @splat(0);
+    pub threadlocal var work: [4]u64 = @splat(0);
 
     pub fn open(gpa: Allocator, trace: bool, win: *window.Window) paint.Error!*Painter {
         const surface = win.surface();
@@ -232,12 +232,13 @@ pub const Painter = struct {
             units.clock(.MONOTONIC),
             units.faults(.thread),
         };
-        const laid_ns, const shaped = work;
+        const laid_ns, const shaped, const glyph_ns, const read_ns = work;
         work = @splat(0);
         const all_us = (p.image[0] - cpu) / us;
         if (cpu == 0 or all_us <= slow_us) return;
         const line = "image at {d} ns: {d} us of CPU in {d} us, {d} before the paint, " ++
-            "{d} in the paint, {d} to send it, pages in {d}, layout {d}, {d} texts shaped";
+            "{d} in the paint, {d} to send it, pages in {d}, layout {d}, {d} texts shaped, " ++
+            "glyphs {d}, cover reads {d}";
         std.log.scoped(.app).info(line, .{
             p.image[1],
             all_us,
@@ -248,6 +249,8 @@ pub const Painter = struct {
             p.image[2] - faults,
             laid_ns / us,
             shaped,
+            glyph_ns / us,
+            read_ns / us,
         });
     }
 
@@ -791,7 +794,9 @@ pub const Painter = struct {
         const made = p.canvas.pictureRead(key, size, file.shape.levels, file) catch false;
         if (!made) return false;
         p.reads[0] += 1;
-        p.reads[1] += units.clock(.MONOTONIC) -| from_ns;
+        const spent_ns = units.clock(.MONOTONIC) -| from_ns;
+        p.reads[1] += spent_ns;
+        work[3] += spent_ns;
         p.reads[2] = p.begun_ns;
         return true;
     }
