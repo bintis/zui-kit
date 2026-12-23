@@ -298,6 +298,21 @@ pub const BlockFile = struct {
     }
 };
 
+pub fn fromBlocks(gpa: Allocator, path: []const u8) ?Image {
+    const file = BlockFile.find(gpa, path) orelse return null;
+    defer file.end();
+    const shape = file.shape;
+    const data = pages.alloc(u8, shape.bytes) catch return null;
+    if (file.fill(data)) return .{
+        .width = shape.width,
+        .height = shape.height,
+        .data = data,
+        .block_levels = shape.levels,
+    };
+    pages.free(data);
+    return null;
+}
+
 pub fn texture(head: []const u8, size: u64) ?[2]u32 {
     if (head.len < 20 or !std.mem.startsWith(u8, head, "DDS ")) return null;
     const height = std.mem.readInt(u32, head[12..16], .little);
