@@ -250,13 +250,16 @@ pub const Ring = struct {
         const state = &r.states[at];
         defer std.Io.Threaded.global_single_threaded.io().futexWake(u32, &state.raw, 1);
         const begun = units.clock(.MONOTONIC);
-        const cpu, const seen = .{ units.clock(.THREAD_CPUTIME_ID), units.faults(.thread) };
+        const cpu = units.clock(.THREAD_CPUTIME_ID);
+        const seen, const read = .{ units.faults(.thread), units.faults(.disk) };
         const made = r.make(gpa, job);
         const took = units.clock(.MONOTONIC) -| begun;
-        if (took > std.time.ns_per_ms) log.info("a glyph job took {d} us, cpu {d}, {d} pages in", .{
+        const line = "a glyph job took {d} us, cpu {d}, {d} pages in, {d} read";
+        if (took > std.time.ns_per_ms) log.info(line, .{
             took / 1000,
             (units.clock(.THREAD_CPUTIME_ID) -| cpu) / 1000,
             units.faults(.thread) -| seen,
+            units.faults(.disk) -| read,
         });
         if (made and state.cmpxchgStrong(running, done, .release, .monotonic) == null) {
             _ = r.served_ns.fetchAdd(took, .monotonic);

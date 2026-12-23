@@ -265,12 +265,13 @@ pub const Heap = struct {
         return heap;
     }
 };
-pub fn faults(scope: enum { process, thread }) u64 {
+pub fn faults(scope: enum { process, thread, disk }) u64 {
     if (builtin.os.tag != .linux) return 0;
     var usage: linux.rusage = undefined;
     const who: i32 = if (scope == .process) linux.rusage.SELF else linux.rusage.THREAD;
     const rc = linux.getrusage(who, &usage);
-    return if (linux.errno(rc) == .SUCCESS) @intCast(usage.minflt + usage.majflt) else 0;
+    if (linux.errno(rc) != .SUCCESS) return 0;
+    return @intCast(usage.majflt + if (scope == .disk) 0 else usage.minflt);
 }
 pub const pages: std.mem.Allocator = if (builtin.os.tag == .linux and @sizeOf(usize) == 8)
     .{ .ptr = undefined, .vtable = &Reserve.vtable }
