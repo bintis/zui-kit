@@ -80,6 +80,7 @@ pub const Painter = struct {
     counted: bool = false,
     covers: ?struct { *paint.decoder.Queue, loop.WakerRef } = null,
     covers_until_ns: u64 = 0,
+    answers: bool = false,
     held: zui.Memory = .{},
     parked: u64 = 0,
     adopted: usize = 0,
@@ -137,7 +138,7 @@ pub const Painter = struct {
         p.lost = 0;
         p.dirty = false;
         p.absent[0].count = 0;
-        p.covers_until_ns = units.clock(.MONOTONIC) + cover_wait_ns;
+        p.covers_until_ns = if (p.answers) units.clock(.MONOTONIC) + cover_wait_ns else 0;
         p.due_ns = std.math.maxInt(u64);
         for (damage) |rect| {
             p.dirty = p.dirty or (rect.w > 0 and rect.h > 0);

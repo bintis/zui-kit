@@ -861,6 +861,7 @@ pub const Driver = struct {
             return d.events.armAt(d.change_timer, d.due_ns);
         }
         const asked_ns = @max(i.input_ns, i.hover_ns);
+        d.painter.answers = ns -| asked_ns <= @max(d.layout.lead_ns, look_ns);
         if (d.foldNs() orelse d.pacer.due(ns, asked_ns)) |wait_ns| {
             d.window.presented(false);
             return d.window.requestFrame(loop.ceilMs(wait_ns));
@@ -1031,6 +1032,7 @@ pub const Driver = struct {
         const step_ns = d.painter.shown.step_ns +| ns;
         const step_ms = loop.ceilMs(step_ns -| units.clock(.MONOTONIC));
         const spare = again and !d.stale and !d.interact.arrival and d.painter.shown.drawn and
+            d.interact.glided_ns != d.interact.input_ns and
             d.layout.lead_ns -% 1 < 8 * std.time.ns_per_ms and motion.fades(d.painter.canvas);
         if (spare) d.due_ns = gate.spareNs(units.clock(.MONOTONIC), d.layout.lead_ns);
         if (step_ns != never and !spare) d.window.requestFrame(step_ms);

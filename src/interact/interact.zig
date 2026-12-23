@@ -172,6 +172,7 @@ pub const Interact = struct {
     wheel: ?struct { at: [2]f32, on: ?Hit } = null,
     hover: ?Ref = null,
     hover_ns: u64 = 0,
+    glided_ns: u64 = 0,
     tip: struct { id: u64 = 0, text: []const u8 = "" } = .{},
     press: ?Ref = null,
     released: ?Ref = null,
@@ -392,7 +393,7 @@ pub const Interact = struct {
             .lifecycle, .surface, .insets, .keyboard => {},
         }
         const glides = lost and e == .scroll and e.scroll.wheel and !i.layout.reduced;
-        if (glides) i.gap_ns = std.math.maxInt(u64);
+        if (glides) i.gap_ns, i.glided_ns = .{ std.math.maxInt(u64), i.input_ns };
         if (!lost or i.layout.pointed.key == 0) return;
         const menu = ptr.openPopup(i) orelse return;
         const sc = i.scenes[menu.s];
