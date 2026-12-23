@@ -118,7 +118,10 @@ fn reads(i: *root.Interact, node: *const Node) bool {
 
 pub fn owe(i: *root.Interact) void {
     if (!i.hopped or !i.painter.drawn()) return;
-    i.hopped, i.arrival = .{ false, true };
+    const drags = i.drag.axis != null;
+    i.hopped, i.arrival = .{ false, i.arrival or !drags };
+    const due_ns = i.input_ns +| 2 * i.layout.lead_ns;
+    if (drags) i.painter.due_ns = @min(i.painter.due_ns, due_ns);
 }
 
 fn above(frames: []const layout.Frame, from: u32, frame: u32) bool {
