@@ -37,7 +37,6 @@ const Page = struct {
     live: bool = true,
     drawn: u64 = 0,
 };
-const Item = struct { page: i16, quad: paint.Quad };
 
 pub const Atlas = struct {
     gpa: Allocator,
@@ -49,7 +48,6 @@ pub const Atlas = struct {
     near: [1024]struct { u64, Slot } = @splat(.{ 0, .{} }),
     pixels: std.ArrayList(u8) = .empty,
     outline: outlines.Outline = .{},
-    queue: std.ArrayList(Item) = .empty,
     quads: std.ArrayList(paint.Quad) = .empty,
     stamp: u64 = 1,
     torn: bool = false,
@@ -65,7 +63,6 @@ pub const Atlas = struct {
         a.slots.deinit(a.gpa);
         a.pixels.deinit(a.gpa);
         a.outline.deinit(a.gpa);
-        a.queue.deinit(a.gpa);
         a.quads.deinit(a.gpa);
     }
 
@@ -159,6 +156,7 @@ pub const Atlas = struct {
     }
 
     pub fn rest(a: *Atlas) void {
+        a.quads.clearAndFree(a.gpa);
         const q = a.jobs orelse return;
         q.glyphs.rest(q.gpa);
         var it = a.slots.iterator();
@@ -338,39 +336,36 @@ pub const Atlas = struct {
             l.stamp = if (kept) stamp else 0;
             if (open != 0 and !spare) return a.post(l, size, false);
         }
-        a.queue.clearRetainingCapacity();
-        a.queue.ensureTotalCapacity(a.gpa, glyphs.len) catch return;
         var home: i16 = -1;
         var mixed = false;
-        for (glyphs, l.slots) |g, slot| {
+        for (l.slots) |slot| {
             if (slot.page < 0) continue;
-            const gx = @round((origin[0] + g.x) * scale);
-            const gy = @round((origin[1] + g.y) * scale);
-            const quad: paint.Quad = .{
-                .dest = .{
-                    .x = (gx + @as(f32, @floatFromInt(slot.left))) / scale,
-                    .y = (gy - @as(f32, @floatFromInt(slot.top))) / scale,
-                    .w = @as(f32, @floatFromInt(slot.w)) / scale,
-                    .h = @as(f32, @floatFromInt(slot.h)) / scale,
-                },
-                .source = .{
-                    .x = @floatFromInt(slot.x),
-                    .y = @floatFromInt(slot.y),
-                    .w = @floatFromInt(slot.w),
-                    .h = @floatFromInt(slot.h),
-                },
-            };
             mixed = mixed or (home != -1 and home != slot.page);
             home = slot.page;
-            a.queue.appendAssumeCapacity(.{ .page = slot.page, .quad = quad });
         }
         if (home < 0) return;
-        a.quads.ensureTotalCapacity(a.gpa, a.queue.items.len) catch return;
+        a.quads.ensureTotalCapacity(a.gpa, glyphs.len) catch return;
         for (a.pages.items, 0..) |*page, index| {
             if (!page.live or (!mixed and index != home)) continue;
             a.quads.clearRetainingCapacity();
-            for (a.queue.items) |item| {
-                if (item.page == index) a.quads.appendAssumeCapacity(item.quad);
+            for (glyphs, l.slots) |g, slot| {
+                if (slot.page != index) continue;
+                const gx = @round((origin[0] + g.x) * scale);
+                const gy = @round((origin[1] + g.y) * scale);
+                a.quads.appendAssumeCapacity(.{
+                    .dest = .{
+                        .x = (gx + @as(f32, @floatFromInt(slot.left))) / scale,
+                        .y = (gy - @as(f32, @floatFromInt(slot.top))) / scale,
+                        .w = @as(f32, @floatFromInt(slot.w)) / scale,
+                        .h = @as(f32, @floatFromInt(slot.h)) / scale,
+                    },
+                    .source = .{
+                        .x = @floatFromInt(slot.x),
+                        .y = @floatFromInt(slot.y),
+                        .w = @floatFromInt(slot.w),
+                        .h = @floatFromInt(slot.h),
+                    },
+                });
             }
             if (a.quads.items.len == 0) continue;
             page.used = true;
