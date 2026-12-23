@@ -282,6 +282,8 @@ pub const Queue = struct {
             while (!q.lock.tryLock()) std.atomic.spinLoopHint();
             defer q.lock.unlock();
             q.turning = .{ 0, 0 };
+            _ = q.made.fetchAdd(1, .release);
+            std.Io.Threaded.global_single_threaded.io().futexWake(u32, &q.made.raw, 1);
             q.items.insert(q.gpa, @min(at.?, q.items.items.len), ask) catch return ask;
         }
         return null;
@@ -545,6 +547,7 @@ test "a cover whose file is not in memory lets the next cover go first and then 
     try std.testing.expectEqual(@as(usize, 1), q.done.items.len);
     try std.testing.expectEqualStrings("/warm", q.done.items[0].url);
     try std.testing.expectEqualStrings(cold, q.items.items[0].url);
+    try std.testing.expect(q.made.load(.monotonic) >= 2);
     for (0..2000) |_| if (q.items.items.len != 0) try data.turn(10);
     try std.testing.expectEqual(@as(usize, 2), q.done.items.len);
 }

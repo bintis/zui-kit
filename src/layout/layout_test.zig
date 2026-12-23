@@ -1447,3 +1447,62 @@ test "a scene that lost its last scroll area before the rest is arranged again a
     l.rest();
     try std.testing.expectEqual(2, arranged(&l, arena.allocator(), &all).len);
 }
+
+fn leaveRoom(l: *Layout, count: u32) !void {
+    try l.scenes.put(l.gpa, 1, .{});
+    const map = &l.scenes.getPtr(1).?.map;
+    try map.ensureTotalCapacity(l.gpa, count);
+    while (map.available > count) try map.put(l.gpa, map.available, .{});
+}
+
+test "a scroll area keeps its new place when a list in it makes the map grow" {
+    const follow: types.ScrollFollow = .{ .identity = "f", .enabled = true, .@"align" = 0 };
+    const wrap: types.Style = .{
+        .width = 200,
+        .height = 400,
+        .scroll_y = true,
+        .scroll_follow = follow,
+    };
+    const fixed: types.Style = .{ .width = 200, .height = 2000 };
+    for ([_]u64{ 0, 1 }) |request| {
+        var l: Layout = .{ .gpa = std.testing.allocator, .texts = undefined };
+        defer dropScenes(&l);
+        var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+        defer arena.deinit();
+        var wl = list.flat(100, 0);
+        wl.anchor = .{ .request = request, .index = 40 };
+        var all = [_]Node{
+            fixtures.node("wrap", .container, &wrap),
+            fixtures.node("list", .{ .window_list = wl }, &fixed),
+        };
+        adopt(&all);
+        try leaveRoom(&l, 1);
+        _ = arranged(&l, arena.allocator(), &all);
+        try std.testing.expectEqual(800, l.find(1, "wrap").?.scroll[1]);
+        try std.testing.expectEqual(request, l.find(1, "wrap").?.anchor);
+    }
+}
+
+test "a list keeps its row heights when a list in a row makes the map grow" {
+    var l: Layout = .{ .gpa = std.testing.allocator, .texts = undefined };
+    defer dropScenes(&l);
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const pane: types.Style = .{ .width = 200, .height = 400, .scroll_y = true };
+    var rows = list.flat(2, 0);
+    rows.variable_height = true;
+    var all = [_]Node{
+        fixtures.node("list", .{ .window_list = rows }, &pane),
+        fixtures.node("r0", .container, &fixtures.plain),
+        fixtures.node("a", .{ .window_list = list.flat(1, 0) }, &fixtures.plain),
+        fixtures.node("r1", .container, &fixtures.plain),
+        fixtures.node("b", .{ .window_list = list.flat(5, 0) }, &fixtures.plain),
+    };
+    for (&all, [_]u32{ types.none, 0, 1, 0, 3 }, [_]u32{ 5, 3, 3, 5, 5 }) |*n, parent, end| {
+        n.parent, n.end = .{ parent, end };
+    }
+    all[3].row = 1;
+    try leaveRoom(&l, 2);
+    _ = arranged(&l, arena.allocator(), &all);
+    try std.testing.expectEqual(120, l.find(1, "list").?.heights.prefix(2));
+}
