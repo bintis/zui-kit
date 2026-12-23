@@ -173,6 +173,7 @@ pub const Driver = struct {
     rest_ns: u64 = 0,
     wide_ns: u64 = never,
     tap_ns: u64 = never,
+    tap_cpu: u64 = 0,
     cost_ns: u64 = 0,
     insets: [4]f32 = @splat(0),
     keyboard: units.Rect = .{},
@@ -329,6 +330,14 @@ pub const Driver = struct {
             const words = if (typed.len != 0) typed else n.label;
             _ = d.text.measure(words, std.math.inf(f32), &controls.textStyle(n));
         }
+    }
+
+    pub fn lensAhead(d: *Driver, label: []const u8) void {
+        if (d.overlay != null) return;
+        const theme = d.hostTheme() orelse return;
+        const lens = overlays.tooltip(&d.tips, &theme, label, .{ 0, 0 }, .lens);
+        d.text.foreseen = d.text.turn;
+        _ = d.text.measure(label, std.math.inf(f32), &controls.textStyle(&lens.list[1]));
     }
 
     pub fn closeOverlay(d: *Driver) void {
@@ -793,7 +802,8 @@ pub const Driver = struct {
         }
         d.interact.event(arena, scaled);
         const taps = event == .press or event == .release or event == .key;
-        if (taps) d.tap_ns = d.interact.input_ns;
+        if (taps) d.tap_ns, d.tap_cpu =
+            .{ d.interact.input_ns, units.clock(.THREAD_CPUTIME_ID) };
         if (@hasField(window.Window, "frame_wanted")) {
             if (moved and !d.window.frame_wanted) d.moves = moves;
         }
@@ -957,7 +967,7 @@ pub const Driver = struct {
         if (d.painter.shown.drawn) {
             if (d.sent[0] == 0) d.noteSent();
             if (d.tap_ns == d.interact.input_ns and d.fed_ns != d.tap_ns)
-                trace_lines.tellTap(d.tap_ns, ns, units.clock(.MONOTONIC), d.idle);
+                trace_lines.tellTap(d.tap_ns, ns, d.tap_cpu, d.idle, d.text.atlas.spent);
             d.fed_ns = d.interact.input_ns;
             d.moves.drew(ns);
             d.hoverShown(ns);
