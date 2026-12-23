@@ -166,16 +166,17 @@ pub const Atlas = struct {
     fn rasterize(a: *Atlas, face: *Face, id: u32, size: u32, hint: u16, own: bool) Slot {
         const was = units.meter.enter(.glyph);
         defer _ = units.meter.enter(was);
-        a.fonts.inked = true;
         const job = face.job(id, size);
         if (job) |w| if (a.jobs) |q| if (q.glyphs.take(hint, w.font.?, id, size, own)) |j| {
             if (j) |done| {
+                a.fonts.inked = true;
                 units.note("new_glyphs");
                 defer q.glyphs.finish(q.gpa, hint);
                 return a.store(done.box, false, done.pixels.?, done.box.w);
             }
         } else |_| return .{};
         if (!own) return .{};
+        a.fonts.inked = true;
         units.note("new_glyphs");
         units.note("own");
         const begun = units.clock(.MONOTONIC);
@@ -320,8 +321,9 @@ pub const Atlas = struct {
                     const made = if (old.page != -1) old.* else made: {
                         const face = a.fonts.faceAt(g.face) orelse break :blk .{ .page = -2 };
                         const own = pass == 1 and (!ahead or a.spent < glyph_budget_ns);
-                        if (pass == 2 and !ahead) if (a.jobs) |q| q.glyphs.wait(old.x);
-                        break :made a.rasterize(face, g.id, size26, old.x, own);
+                        const drawn = a.rasterize(face, g.id, size26, old.x, own);
+                        if (drawn.page != -1 or pass != 2 or ahead) break :made drawn;
+                        break :made a.rasterize(face, g.id, size26, 0, true);
                     };
                     if (made.page == -1) break :blk made;
                     a.slots.getPtr(key).?.* = made;

@@ -30,6 +30,7 @@ const layer_limit = 8;
 const icon_ops = 256;
 const keep_bytes = 64 << 10;
 const cover_wait_ns = 1500 * std.time.ns_per_us;
+const cover_late_ns = std.time.ns_per_ms;
 const slow_us = 3500;
 
 const Push = struct { tag: zui.Tag = 0, group: zui.Group };
@@ -777,7 +778,8 @@ pub const Painter = struct {
     pub fn pictureRead(p: *Painter, key: []const u8, path: []const u8) bool {
         const from_ns = units.clock(.MONOTONIC);
         const most_ns: u64 = if (p.answers) cover_wait_ns else cover_wait_ns / 3;
-        if (from_ns -| p.begun_ns >= most_ns) return false;
+        const over = p.answers and from_ns >= p.covers_until_ns +| cover_late_ns;
+        if (over or from_ns -| p.begun_ns >= most_ns) return false;
         const file = pictures.BlockFile.find(p.gpa, path) orelse return false;
         defer file.end();
         const size = [2]u32{ file.shape.width, file.shape.height };

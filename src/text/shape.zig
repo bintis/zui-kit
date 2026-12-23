@@ -211,7 +211,7 @@ pub fn shape(
     text: []const u8,
     style: *const Style,
 ) !?Paragraph {
-    fonts.inked = true;
+    fonts.shaped = true;
     const chain = fonts.chainStyled(
         style.families,
         style.weight,

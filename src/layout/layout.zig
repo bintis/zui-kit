@@ -128,7 +128,6 @@ const Scene = struct {
     moves: std.HashMapUnmanaged(u64, motion.State, units.Hashed, 80) = .empty,
     frames: std.ArrayList(Frame) = .empty,
     kept: std.HashMapUnmanaged(u64, Kept, units.Hashed, 80) = .empty,
-    gone: [3]u32 = @splat(0),
     tick: u32 = 0,
     wide: u32 = 0,
     hover: u32 = types.none,
@@ -845,7 +844,7 @@ pub const Ctx = struct {
         if (wrapped and fixed) lane = list.geometry(wl, lone).cell;
         const first = if (k.len > 0) c.dims(k[0], lane, ch) else [2]f32{ 0, 0 };
         const grow = k.len > 0 and c.all[k[0]].style.grow > 0;
-        const e = c.entry(i);
+        var e = c.entry(i);
         const room = if (across) ch else cw;
         if (@abs(e.room - room) > 64) {
             e.room = room;
@@ -878,6 +877,7 @@ pub const Ctx = struct {
             const r = c.all[kid].row;
             const outside = r + 2 * g.cols < near.first or r >= near.end + 2 * g.cols;
             const d = if (wrapped or outside) first else c.dims(kid, cw, ch);
+            if (variable and !outside) e = c.entry(i);
             if (variable and !outside) e.heights.setHeight(r, d[1]);
             const at = if (variable)
                 e.heights.prefix(r)
@@ -1155,7 +1155,7 @@ pub const Ctx = struct {
         };
         const limit = [2]f32{ c.l.snap(edge[0]), c.l.snap(edge[1]) };
         var goal: ?f32 = null;
-        const e = c.entry(i);
+        var e = c.entry(i);
         const kept = if (e.away and e.limit[a] == limit[a]) e.target else null;
         e.limit = limit;
         if (n.widget == .window_list) {
@@ -1181,6 +1181,7 @@ pub const Ctx = struct {
             const fr = if (at == i) Rect{} else fl.frames[nth];
             if (at != i and (fr.w <= 0 or fr.h <= 0)) continue;
             const got = if (at == i) c.locateIn(i, fl, null) else c.kidSpot(at, fr, null);
+            e = c.entry(i);
             const spot = got orelse continue;
             e.anchor = an.request;
             e.scroll[a] = c.l.snap((if (a == 0) spot.x else spot.y) + an.offset + space[0][a]);
@@ -1191,15 +1192,15 @@ pub const Ctx = struct {
         const resized = e.view[0] != cw or e.view[1] != ch;
         if (s.scroll_follow) |f| if (size > 0) {
             const at = c.locateIn(i, fl, f.target);
+            e = c.entry(i);
             span = if (at) |fr| (if (a == 0) .{ fr.x, fr.w } else .{ fr.y, fr.h }) else kept;
             if (at != null) span.?[0] += space[0][a];
             const h = if (f.target) |tid| hash(0, tid) else 0;
             const moved = resized or !std.meta.eql(span, e.target);
             const fresh = !e.paused and ((h != 0 and h != e.follow) or e.follow == 0 or moved);
             if (span) |sp| if (e.locate or (f.enabled and (fresh or f.@"resume" != e.resumed))) {
-                e.locate = false;
+                e.locate, e.paused = .{ false, false };
                 e.resumed = f.@"resume";
-                e.paused = false;
                 if (h != 0) e.follow = h;
                 goal = sp[0] - (size - sp[1]) * f.@"align";
             };
@@ -1215,8 +1216,7 @@ pub const Ctx = struct {
             e.glide[a].go(c.now, motion.glide, to, !jump);
             current(e, now);
         }
-        e.view = .{ cw, ch };
-        e.tags = .{ tagOf(c.scene, n.id, 1), tagOf(c.scene, n.id, 2) };
+        e.view, e.tags = .{ .{ cw, ch }, .{ tagOf(c.scene, n.id, 1), tagOf(c.scene, n.id, 2) } };
         e.pinned = false;
         for (c.kids(i)) |kid| e.pinned = e.pinned or c.all[kid].style.sticky != null;
         const dense: ?f32 = for (c.all[i..n.end]) |*d| {
@@ -1225,8 +1225,7 @@ pub const Ctx = struct {
         } else null;
         for (0..2) |ax| aim(e, ax, now, dense);
         if (e.pinned and (e.glide[0].active or e.glide[1].active)) c.l.busy = true;
-        e.away = false;
-        e.target = span;
+        e.away, e.target = .{ false, span };
         if (span) |sp| {
             e.axis = @intCast(a);
             if (goal == null and (e.paused or !e.glide[a].active)) {
@@ -1918,7 +1917,7 @@ pub const Layout = struct {
             start[i + 1] += start[i];
         }
         const fmemo = arena.alloc(FlowMemo, slots) catch return boxes;
-        @memset(fmemo, .{});
+        for (fmemo) |*way| way.n, way.last, way.free = .{ 0, 0, unknown };
         const cursor = arena.dupe(u32, start[0..n]) catch return boxes;
         for (task.list[1..], 1..) |*node, i| if (node.parent < n) {
             flat[cursor[node.parent]] = @intCast(i);
@@ -1973,16 +1972,14 @@ pub const Layout = struct {
         const area = task.area;
         const whole: Pass = .{ .clip = area, .local = area, .cull = area, .sight = area };
         c.place(0, boxes[0].rect, whole);
-        inline for (.{ &sc.map, &sc.moves, &sc.kept }, 0..) |map, nth| {
+        inline for (.{ &sc.map, &sc.moves, &sc.kept }) |map| {
+            const before = map.count();
             var held = map.iterator();
             while (held.next()) |kv| if (kv.value_ptr.seen != sc.tick) {
                 drop(l.gpa, kv.value_ptr);
                 map.removeByPtr(kv.key_ptr);
-                sc.gone[nth] += 1;
             };
-            const due = sc.gone[nth] * 4 > map.capacity();
-            if (due) map.rehash(units.Hashed{});
-            if (due) sc.gone[nth] = 0;
+            if (map.count() != before) map.rehash(units.Hashed{});
         }
         return boxes;
     }

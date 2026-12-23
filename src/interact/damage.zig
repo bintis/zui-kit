@@ -505,6 +505,8 @@ pub fn paintAll(i: *root.Interact) bool {
     p.scene = p.canvas.scene(1);
     defer p.scene = p.canvas.scene(0);
     if (!p.begin(dirty[a..b])) return false;
+    const asked_ns = @max(i.input_ns, i.hover_ns);
+    p.covers_until_ns = @min(p.covers_until_ns, asked_ns +| ptr.answer_ns);
     const late = p.begun_ns -| i.input_ns >= ptr.covers_ns;
     i.hopped = i.hopped or (late and begun_ns != 0 and i.drag.axis != null);
     const pages = i.scenes[0..root.pagesOf(i.scenes)];
