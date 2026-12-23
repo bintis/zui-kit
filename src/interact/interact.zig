@@ -379,7 +379,8 @@ pub const Interact = struct {
                 const near_by: u64 = if (moved < size) 8 else 0;
                 const lead = if (past) near_by else 16 + @min(moved, size / 2);
                 const lo = rows.first -| lead;
-                const hi = @min(wl.total, rows.end +| lead);
+                const extra: u64 = if (past) 0 else 16 -| rows.first;
+                const hi = @min(wl.total, rows.end +| lead +| extra);
                 const built = if (node.end > n + 1) sc.list[node.end - 1].row + 1 else 0;
                 const covered = built != 0 and sc.list[n + 1].row <= rows.first and
                     rows.end <= built;
