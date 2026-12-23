@@ -416,8 +416,12 @@ pub const Interact = struct {
         return i.arrival;
     }
 
+    pub fn holds(i: *const Interact) bool {
+        return i.waiting or (i.down and !i.used and i.press != null);
+    }
+
     pub fn heldUntil(i: *const Interact) ?u64 {
-        return if (i.waiting and units.clock(.MONOTONIC) < i.hold_ns) i.hold_ns else null;
+        return if (i.holds() and units.clock(.MONOTONIC) < i.hold_ns) i.hold_ns else null;
     }
 
     pub fn redraw(i: *Interact) void {

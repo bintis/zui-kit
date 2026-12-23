@@ -1611,6 +1611,7 @@ test "a press and a release ask for a frame at once and keep the look while an a
     for (0..2) |_| {
         i.event(arena, .{ .press = at });
         try std.testing.expect(!i.waiting and win.frame_wanted and i.takeArrival());
+        try std.testing.expect(i.heldUntil() != null);
         try std.testing.expect(i.stateOf(1, "go").pressed);
         win.frame_wanted = false;
         i.event(arena, .{ .release = at });
