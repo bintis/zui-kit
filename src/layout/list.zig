@@ -7,8 +7,6 @@ const layout = @import("layout.zig");
 const paint = @import("../paint/paint.zig");
 const log = std.log.scoped(.layout);
 const list = @This();
-const slow_ns = std.time.ns_per_ms;
-const pace_steps = 1024;
 
 pub const Geometry = struct {
     cols: u64 = 1,
@@ -216,20 +214,6 @@ pub fn followRoom(s: *const types.Style, view: [2]f32) [2][2]f32 {
     out[0][a] = view[a] * f.@"align";
     out[1][a] = view[a];
     return out;
-}
-
-pub fn tellSlow(begun: u64, count: usize) void {
-    const spent = units.clock(.THREAD_CPUTIME_ID) -| begun;
-    paint.Painter.work[0] += spent;
-    if (spent <= slow_ns) return;
-    const from_ns = units.clock(.THREAD_CPUTIME_ID);
-    var mark = spent;
-    for (0..pace_steps) |_| mark = layout.hash(mark, std.mem.asBytes(&mark));
-    std.mem.doNotOptimizeAway(mark);
-    const pace_ns = units.clock(.THREAD_CPUTIME_ID) -| from_ns;
-    const line = "layout of {d} nodes: {d} us of CPU at {d} ns, {d} fixed steps after it {d} ns";
-    const at_ns = units.clock(.MONOTONIC);
-    log.info(line, .{ count, spent / std.time.ns_per_us, at_ns, pace_steps, pace_ns });
 }
 
 pub fn movers(nodes: []const types.Node) u32 {
