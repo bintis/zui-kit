@@ -103,7 +103,7 @@ pub const Painter = struct {
     adopted: usize = 0,
     stage: Stage = .{},
 
-    pub threadlocal var work: [11]u64 = @splat(0);
+    pub threadlocal var work: [12]u64 = @splat(0);
 
     pub fn open(gpa: Allocator, trace: bool, win: *window.Window) paint.Error!*Painter {
         const surface = win.surface();
@@ -269,7 +269,7 @@ pub const Painter = struct {
         const held = &p.canvas.scene(0).now;
         const line = "image at {d} ns: {d} us of CPU in {d} us, {d} before the paint, " ++
             "{d} in the paint, {d} to send it, pages in {d}, layout {d}, {d} texts shaped, " ++
-            "glyphs {d}, cover reads {d}; the paint: {d} to ask for covers, " ++
+            "text layouts {d}, glyphs {d}, cover reads {d}; the paint: {d} to ask for covers, " ++
             "{d} for {d} pictures, {d} to end the scenes, pages in {d}, " ++
             "{d} nodes drawn, {d} out of view, {d} groups, {d} items, {d} eased";
         std.log.scoped(.app).info(line, .{
@@ -282,6 +282,7 @@ pub const Painter = struct {
             p.image[2] - faults,
             use[0] / us,
             use[1],
+            use[11] / us,
             use[2] / us,
             use[3] / us,
             use[4] / us,

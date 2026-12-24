@@ -868,8 +868,18 @@ fn frameDone(data: ?*anyopaque, callback: ?*c.struct_wl_callback, _: u32) callco
         "first commit at {d} ns, frame callback {d} us later",
         .{ win.first_ns, (units.clock(.MONOTONIC) -| win.first_ns) / std.time.ns_per_us },
     );
-    const waited_ns = units.clock(.MONOTONIC) -| win.asked_ns;
-    if (win.first_ns == 0 and waited_ns > 2 * @max(win.periodNs(), std.time.ns_per_ms))
+    const now_ns = units.clock(.MONOTONIC);
+    const waited_ns = now_ns -| win.asked_ns;
+    const period_ns = @max(win.periodNs(), std.time.ns_per_ms);
+    const input_us = (now_ns -| win.input_ns) / std.time.ns_per_us;
+    const sent_us = (win.asked_ns -| win.input_ns) / std.time.ns_per_us;
+    const period_us = period_ns / std.time.ns_per_us;
+    const late = win.asked_ns > win.input_ns and sent_us < period_us and input_us > period_us;
+    if (late) std.log.scoped(.window).info(
+        "image for the input at {d} ns: sent {d} us after it, frame callback {d} us after it",
+        .{ win.input_ns, sent_us, input_us },
+    );
+    if (win.first_ns == 0 and waited_ns > 2 * period_ns)
         std.log.scoped(.window).info("frame callback {d} us after the image at {d} ns", .{
             waited_ns / std.time.ns_per_us, win.asked_ns,
         });

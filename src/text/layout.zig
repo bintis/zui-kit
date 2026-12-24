@@ -235,7 +235,11 @@ pub const Text = struct {
             return held;
         };
         const was = units.meter.enter(.shape);
-        defer _ = units.meter.enter(was);
+        const from_ns = units.clock(.MONOTONIC);
+        defer {
+            paint.Painter.work[11] += units.clock(.MONOTONIC) -| from_ns;
+            _ = units.meter.enter(was);
+        }
         if (near == null) units.note("miss_new") else units.note("miss_limit");
         _ = t.scratch.reset(.retain_capacity);
         const arena = t.scratch.allocator();
