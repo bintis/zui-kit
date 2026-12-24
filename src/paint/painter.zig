@@ -101,7 +101,6 @@ pub const Painter = struct {
     held: zui.Memory = .{},
     parked: u64 = 0,
     adopted: usize = 0,
-    reads: [3]u64 = @splat(0),
     stage: Stage = .{},
 
     pub threadlocal var work: [11]u64 = @splat(0);
@@ -183,12 +182,6 @@ pub const Painter = struct {
             whole = false;
         };
         p.flip();
-        if (!p.answers and p.reads[0] != 0 and p.reads[2] != p.begun_ns) {
-            const values = .{ p.reads[0], p.reads[1] / 1000, p.canvas.atlas.textures.dropped };
-            const line = "{d} covers read by the paint in {d} us, {d} left the GPU memory so far";
-            std.log.scoped(.app).info(line, values);
-            p.reads = @splat(0);
-        }
         return whole;
     }
 
@@ -862,11 +855,7 @@ pub const Painter = struct {
         const size = [2]u32{ file.shape.width, file.shape.height };
         const made = p.canvas.pictureRead(key, size, file.shape.levels, file) catch false;
         if (!made) return false;
-        p.reads[0] += 1;
-        const spent_ns = units.clock(.MONOTONIC) -| from_ns;
-        p.reads[1] += spent_ns;
-        work[3] += spent_ns;
-        p.reads[2] = p.begun_ns;
+        work[3] += units.clock(.MONOTONIC) -| from_ns;
         return true;
     }
 

@@ -188,7 +188,6 @@ pub const Driver = struct {
     idle: [2]u64 = @splat(0),
     moves: interact_module.Moves = .{},
     images: interact_module.Images = .{},
-    told: trace_lines.Owners = .{},
     faults: u64 = 0,
     refitting: bool = false,
     rest_step: u8 = 0,
@@ -534,7 +533,6 @@ pub const Driver = struct {
             },
             else => {
                 if (d.host.rest) |f| f(d.host.context);
-                d.told.tell(d.owners());
                 if (d.release_timer) |t| if (!d.hidden) d.events.disarm(t);
                 d.storePipelines();
             },

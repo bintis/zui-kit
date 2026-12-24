@@ -4,7 +4,6 @@ const std = @import("std");
 const linux = std.os.linux;
 const c = @import("wayland");
 const L = @import("linux.zig");
-const units = @import("../units.zig");
 
 const Surface = ?*c.struct_wl_surface;
 const Layer = ?*c.struct_zwlr_layer_surface_v1;
@@ -28,7 +27,6 @@ pub const State = struct {
     output: ?usize = null,
     drawn: bool = false,
     trial: ?*c.struct_wl_callback = null,
-    trial_ns: u64 = 0,
     dismiss: [8]Dismiss = undefined,
     count: usize = 0,
     hover_dismiss: bool = false,
@@ -186,16 +184,12 @@ pub fn rehearse(win: *L.Window) void {
     c.zwlr_layer_surface_v1_set_keyboard_interactivity(p.layer, 0);
     p.trial = c.wl_surface_frame(p.parent);
     _ = c.wl_callback_add_listener(p.trial, &trial_listener, win);
-    p.trial_ns = units.clock(.MONOTONIC);
     map(win);
     win.flush();
 }
 
 fn trialShown(data: ?*anyopaque, _: ?*c.struct_wl_callback, _: u32) callconv(.c) void {
     const win = L.self(data);
-    const took_us = (units.clock(.MONOTONIC) -| win.popup.trial_ns) / std.time.ns_per_us;
-    const line = "popup surfaces shown empty at {d} ns, frame callback {d} us later";
-    std.log.scoped(.window).info(line, .{ win.popup.trial_ns, took_us });
     create(win, win.popup.output) catch {};
     win.flush();
 }
