@@ -727,8 +727,9 @@ pub fn motion(i: *Interact, arena: Allocator, p: window.Pointer) void {
             i.drag.head = null;
             return i.setHover(null);
         };
-        const t = i.target(h, &pressable);
         const sc = i.scenes[h.s];
+        const knob = isRange(&sc.list[h.n]) and i.interactive(h, .edit);
+        const t = if (knob) h else i.target(h, &pressable);
         const enters = if (t) |v| !Interact.is(i.hover, sc.id, sc.list[v.n].id) else false;
         i.setHover(t orelse i.target(h, &.{.drag}) orelse ancestor(i, h, focusable));
         const found = heading(i, h, i.point);
@@ -1161,7 +1162,10 @@ test "a range drag follows the pointer, sends each step once, the release sends 
     var state = std.heap.ArenaAllocator.init(gpa);
     defer state.deinit();
     const arena = state.allocator();
-    const rules = [_]Stub.Rule{.{ .id = "level", .event = .edit, .act = .call }};
+    const rules = [_]Stub.Rule{
+        .{ .id = "level", .event = .edit, .act = .call },
+        .{ .id = "level", .event = .hover, .act = .call },
+    };
     var v: Stub = .{ .rules = &rules };
     const knob: types.Widget = .{ .range = .{
         .label = "",
@@ -1193,6 +1197,8 @@ test "a range drag follows the pointer, sends each step once, the release sends 
     const i = try Interact.open(gpa, &win, undefined, undefined, &l, sink);
     defer i.close();
     i.scenes = &scenes;
+    motion(i, arena, .{ .x = 50, .y = 15 });
+    try std.testing.expectEqualStrings("level", probe.sent);
     press(i, arena, .{ .x = 50, .y = 15, .button = 1 });
     i.stale = false;
     i.arrival = false;

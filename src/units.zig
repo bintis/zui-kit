@@ -191,6 +191,7 @@ pub fn MeterOf(comptime Part: type) type {
     };
 }
 pub threadlocal var meter: Meter = .{};
+const read_least_ns = 50 * std.time.ns_per_us;
 pub const Parts = struct {
     due_ns: u64 = 0,
     at_ns: u64 = 0,
@@ -208,7 +209,7 @@ pub const Parts = struct {
 
     fn enter(p: *Parts, phase: Phase) Phase {
         p.leave();
-        if (p.at_ns > p.due_ns) _ = faults(.disk);
+        if (p.at_ns > p.due_ns and p.longest_ns >= read_least_ns) _ = faults(.disk);
         defer p.phase = phase;
         return p.phase;
     }
