@@ -798,18 +798,6 @@ pub fn scrollFrom(i: *Interact, from: Hit, delta: [2]f32, step: ?[2]f32) bool {
     }
 }
 
-pub fn warm(i: *Interact) void {
-    if (!i.waiting or i.texts.fonts.inked or i.texts.fonts.owed_ns != 0) return;
-    const until_ns = units.clock(.MONOTONIC) + rows_ns / 10;
-    for (i.scenes) |sc| for (sc.list, 0..) |*tiles, at| {
-        if (tiles.widget != .window_list or tiles.widget.window_list.per_row == 0) continue;
-        for (sc.list[at + 1 .. @max(at + 1, tiles.end)]) |*n| {
-            if (units.clock(.MONOTONIC) >= until_ns) return;
-            if (controls.labelled(n)) i.texts.warm(n.label, &controls.textStyle(n));
-        }
-    };
-}
-
 pub fn rowsDue(i: *Interact, now_ns: u64) ?u64 {
     const until_ns = i.input_ns +| @min(rows_ns, commit_ns -| i.layout.paced[1]);
     if (!i.layout.stale or now_ns >= until_ns) return null;
