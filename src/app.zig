@@ -951,7 +951,9 @@ pub const Driver = struct {
             units.meter.submit_ns = 0;
         }
         d.settle(d.interact.paint(), begun, ns);
-        if (d.painter.shown.drawn) d.cost_ns = @min(units.clock(.MONOTONIC) -| ns, look_ns / 2);
+        const end_ns = units.clock(.MONOTONIC);
+        if (!d.painter.shown.drawn) d.idle = .{ ns, end_ns };
+        if (d.painter.shown.drawn) d.cost_ns = @min(end_ns -| ns, look_ns / 2);
         if (d.due_ns == never) d.events.armAt(d.change_timer, ns);
     }
 
@@ -1089,6 +1091,11 @@ pub const Driver = struct {
         const now_ms: u32 = @truncate(now_ns / std.time.ns_per_ms);
         const moved_ms = if (@hasField(window.Window, "moved_ms")) d.window.moved_ms else now_ms;
         trace_lines.tellHover(from_ns, ns, now_ns, now_ms -% moved_ms);
+        if (now_ms -% moved_ms -% 4 > 96) return;
+        log.info("work before the late hover: {d} us, ended {d} us before it", .{
+            (d.idle[1] -| d.idle[0]) / std.time.ns_per_us,
+            (from_ns -| d.idle[1]) / std.time.ns_per_us,
+        });
     }
 
     fn noteSent(d: *Driver) void {
