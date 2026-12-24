@@ -385,8 +385,9 @@ pub const Interact = struct {
                 const held = got[0] <= rows.first and rows.end <= got[0] + got[1];
                 const hops = moved >= size and i.layout.eyed(sc.id, node.id) != null;
                 const past = !held and (hops or i.drag.axis != null);
-                const near_by: u64 = if (moved < size) 8 else 0;
-                const lead = if (past) near_by else 16 + @min(moved, size / 2);
+                const step: u64 = @max(8, wl.per_row);
+                const near_by = if (moved < size) step else 0;
+                const lead = if (past) near_by else 2 * step + @min(moved, size / 2);
                 const lo = rows.first -| lead;
                 const extra: u64 = if (past) 0 else 16 -| rows.first;
                 const hi = @min(wl.total, rows.end +| lead +| extra);
