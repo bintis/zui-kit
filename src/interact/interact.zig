@@ -76,6 +76,7 @@ pub const Sink = struct {
     picture: *const fn (*anyopaque, scene: u32, url: []const u8) bool,
 };
 
+const slow_us = 3000;
 pub const Moves = struct {
     at_ns: u64 = 0,
     from_ns: u64 = 0,
@@ -94,6 +95,7 @@ pub const Moves = struct {
     shown: [2]u64 = @splat(0),
     load: [2]u64 = @splat(0),
     last: [3]u64 = @splat(0),
+    parts: [std.enums.values(units.Phase).len]u64 = @splat(0),
     asked_ns: u64 = 0,
 
     pub fn start(m: *Moves, sent_ms: ?u32) void {
@@ -104,6 +106,7 @@ pub const Moves = struct {
         const now_ms: u32 = @truncate(now_ns / std.time.ns_per_ms);
         m.from_ns, m.sent_ms = .{ now_ns, now_ms -% (sent_ms orelse now_ms) };
         m.cpu_ns, m.faults = .{ units.clock(.THREAD_CPUTIME_ID), units.faults(.thread) };
+        units.parts.start(now_ns, now_ns + slow_us * std.time.ns_per_us);
     }
 
     fn seen(m: *Moves, callback_ns: u64) void {
@@ -131,8 +134,11 @@ pub const Moves = struct {
             m.sent_ms,
         };
         if (m.frames == 0) m.first = took;
-        if (took[0] > m.worst[0]) m.worst = took;
-        m.late += @intFromBool(took[0] > 3000);
+        if (took[0] > m.worst[0]) {
+            m.worst = took;
+            for (&m.parts, units.parts.took.values) |*us, ns| us.* = ns / std.time.ns_per_us;
+        }
+        m.late += @intFromBool(took[0] > slow_us);
         m.frames += 1;
         m.bare += @intFromBool(bare);
         m.last = .{ @intFromBool(lacking), 0, 0 };
@@ -146,9 +152,11 @@ pub const Moves = struct {
             "{d} tries with no image; commit us, frame start us, cpu us, pages in, sent ms ago: " ++
             "first {any}, slowest {any}; most cpu us between two images, over us {any}; " ++
             "{d} without their rows, {d} more over 1000 us with no new input; the last: lists " ++
-            "with rows to come, frame callback us after its input, images after it {any}", .{
+            "with rows to come, frame callback us after its input, images after it {any}; the " ++
+            "slowest: event, compose, layout, shape, glyph, paint, picture, submit, trace us " ++
+            "{any}", .{
             m.at_ns, m.inputs, m.frames, m.late, m.missed, m.first,
-            m.worst, m.load,   m.bare,   m.more, m.last,
+            m.worst, m.load,   m.bare,   m.more, m.last,   m.parts,
         });
         m.* = .{};
     }

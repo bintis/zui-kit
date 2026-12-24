@@ -269,7 +269,7 @@ pub fn barAt(i: *Interact, h: Hit, pressed: bool, slack: f32) void {
     i.layout.scrollTo(sc.id, sc.list[h.n].id, to, units.clock(.MONOTONIC));
 }
 
-fn grabBar(i: *Interact, from: Hit) bool {
+fn barUnder(i: *const Interact, from: Hit) ?struct { Hit, ?u1 } {
     var b = from;
     while (true) {
         const sc = i.scenes[b.s];
@@ -277,20 +277,23 @@ fn grabBar(i: *Interact, from: Hit) bool {
         const box = &sc.boxes[b.n];
         const g = [2]f32{ box.rect.x + box.rect.w - 12, box.rect.y + box.rect.h - 12 };
         const p = laid(i, b);
-        if (controls.locateRect(n, box)) |t| if (root.inside(t, p)) {
-            i.layout.locate(sc.id, n.id);
-            i.follow();
-            return true;
-        };
-        for (0..2) |a| if (p[1 - a] >= g[1 - a] and controls.barSpan(n, box, a) != null) {
-            i.drag.axis, i.waited_ns = .{ @intCast(a), 0 };
-            i.assign(&i.press, sc.id, n.id);
-            barAt(i, b, true, 0);
-            i.follow();
-            return true;
-        };
-        b.n = if (n.parent == types.none) return false else n.parent;
+        if (controls.locateRect(n, box)) |t| if (root.inside(t, p)) return .{ b, null };
+        for (0..2) |a| if (p[1 - a] >= g[1 - a] and controls.barSpan(n, box, a) != null)
+            return .{ b, @intCast(a) };
+        b.n = if (n.parent == types.none) return null else n.parent;
     }
+}
+
+fn grabBar(i: *Interact, from: Hit) bool {
+    const b, const axis = barUnder(i, from) orelse return false;
+    const sc = i.scenes[b.s];
+    if (axis) |a| {
+        i.drag.axis, i.waited_ns = .{ a, 0 };
+        i.assign(&i.press, sc.id, sc.list[b.n].id);
+        barAt(i, b, true, 0);
+    } else i.layout.locate(sc.id, sc.list[b.n].id);
+    i.follow();
+    return true;
 }
 
 pub fn openPopup(i: *const Interact) ?Hit {
@@ -748,7 +751,10 @@ pub fn motion(i: *Interact, arena: Allocator, p: window.Pointer) void {
             }
             at = if (found == null) n.parent else types.none;
         }
-        if (enters and sc.handler != null) i.send(arena, h.s, t.?.n, .hover, .{});
+        if (sc.handler == null) return;
+        if (enters) i.send(arena, h.s, t.?.n, .hover, .{});
+        const on, const axis = barUnder(i, h) orelse return;
+        if (axis == 1) i.sink.outcome(i.sink.context, sc.id, &sc.list[on.n], .{ .event = .hover });
         return;
     }
     if (follow(i, arena)) return;

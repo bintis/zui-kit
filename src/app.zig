@@ -916,7 +916,7 @@ pub const Driver = struct {
         }
         d.due_ns = never;
         const told = d.tap_ns != i.input_ns or d.fed_ns == d.tap_ns;
-        if (told and i.hover_ns == 0) units.parts.due_ns = 0;
+        if (told and i.hover_ns == 0 and d.moves.from_ns == 0) units.parts.due_ns = 0;
         _ = units.meter.enter(.compose);
         defer _ = units.meter.enter(.event);
         const begun = units.meter.at_ns;
