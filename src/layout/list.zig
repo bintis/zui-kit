@@ -15,6 +15,7 @@ pub const Geometry = struct {
     extent: f32 = 0,
     cell: f32 = 0,
     gap: f32 = 0,
+    head: f32 = 0,
 };
 
 pub const HeightCache = struct {
@@ -153,6 +154,7 @@ pub fn geometry(wl: *const types.WindowList, fit: Fit) Geometry {
         .extent = extent,
         .cell = cell,
         .gap = fit.gap[0],
+        .head = if (wl.columns.len > 0) layout.head_band else 0,
     };
 }
 
@@ -163,8 +165,8 @@ pub fn start(g: Geometry, index: u64) f32 {
 pub fn visible(g: Geometry, from: f32, to: f32) [2]u64 {
     if (!(g.pitch > 0) or g.total == 0 or g.cols == 0) return .{ 0, 0 };
     const max_r: f32 = @floatFromInt((g.total - 1) / g.cols + 1);
-    const first: u64 = @intFromFloat(@min(@floor(@max(0, from) / g.pitch), max_r));
-    const last: u64 = @intFromFloat(@min(@ceil(@max(0, to) / g.pitch), max_r));
+    const first: u64 = @intFromFloat(@min(@floor(@max(0, from - g.head) / g.pitch), max_r));
+    const last: u64 = @intFromFloat(@min(@ceil(@max(0, to - g.head) / g.pitch), max_r));
     return .{ @min(first *| g.cols, g.total), @min(last *| g.cols, g.total) };
 }
 
@@ -503,6 +505,10 @@ test "the visible range follows the offsets and stays inside the list" {
     try std.testing.expectEqual([2]u64{ 0, 1 }, visible(g, -50, 10));
     try std.testing.expectEqual([2]u64{ 0, 10 }, visible(g, 0, 100000));
     try std.testing.expectEqual([2]u64{ 0, 0 }, visible(.{}, 0, 100));
+    var table = flat(100, 10);
+    table.columns = &.{.{ .label = "Title", .sort = 1 }};
+    const headed = geometry(&table, .{ .gap = @splat(4), .main = 30, .room = 500 });
+    try std.testing.expectEqual([2]u64{ 0, 2 }, visible(headed, 35, 70));
 }
 
 test "the rows built for a window list follow the view and not the length of the list" {
