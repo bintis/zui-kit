@@ -14,6 +14,7 @@ else
     .{std.posix.MADV.DONTNEED};
 const calm_ns = 100 * std.time.ns_per_ms;
 const recall_ns = 200 * std.time.ns_per_us;
+const recall_period_ns = 8 * std.time.ns_per_s;
 const recall_pages = 64;
 const keeps = @import("builtin").os.tag == .linux and !@import("builtin").abi.isAndroid();
 const lookup = switch (@import("builtin").os.tag) {
@@ -206,6 +207,7 @@ pub const Fonts = struct {
     ring: ?*@import("raster.zig").Ring = null,
     maps: std.ArrayList(Mapping) = .empty,
     recalled: [2]usize = @splat(0),
+    recall_due_ns: u64 = 0,
 
     pub fn init(gpa: Allocator) error{Unavailable}!Fonts {
         var found: lookup.System = try .init();
@@ -329,7 +331,9 @@ pub const Fonts = struct {
 
     fn recall(f: *Fonts) void {
         const page = std.heap.pageSize();
-        const until_ns = units.clock(.MONOTONIC) + recall_ns;
+        const began_ns = units.clock(.MONOTONIC);
+        if (began_ns < f.recall_due_ns) return;
+        const until_ns = began_ns + recall_ns;
         for (0..f.maps.items.len) |_| {
             const map = &f.maps.items[f.recalled[0] % f.maps.items.len];
             const count = map.read.bit_length;
@@ -348,7 +352,10 @@ pub const Fonts = struct {
                 f.recalled[1] = at;
                 return;
             }
-            f.recalled = .{ f.recalled[0] +% 1, 0 };
+            f.recalled = .{ (f.recalled[0] + 1) % f.maps.items.len, 0 };
+            if (f.recalled[0] != 0) continue;
+            f.recall_due_ns = began_ns + recall_period_ns;
+            return;
         }
     }
 
