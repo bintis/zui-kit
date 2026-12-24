@@ -16,6 +16,8 @@ const log = std.log.scoped(.text);
 const side = 1024;
 const max_pages = 8;
 const glyph_budget_ns = 300 * std.time.ns_per_us;
+const told_ns = 100 * std.time.ns_per_us;
+const busy_hint = std.math.maxInt(u16);
 
 pub const Slot = struct {
     page: i16 = -1,
@@ -27,6 +29,14 @@ pub const Slot = struct {
     top: i16 = 0,
 };
 const Shelf = struct { y: u16, height: u16, x: u16 };
+const Need = enum { unasked, waiting, running, dropped, unfit };
+const Own = struct {
+    at_ns: u64 = 0,
+    ns: u64 = 0,
+    needs: std.EnumArray(Need, u32) = .initFill(0),
+    most_ns: u64 = 0,
+    most: [3]u64 = @splat(0),
+};
 const Page = struct {
     mask: u32,
     color: bool,
@@ -51,6 +61,7 @@ pub const Atlas = struct {
     stamp: u64 = 1,
     torn: bool = false,
     spent: u64 = 0,
+    own: Own = .{},
     build: u64 = 1,
 
     pub fn deinit(a: *Atlas) void {
@@ -137,6 +148,7 @@ pub const Atlas = struct {
     pub fn post(a: *Atlas, l: *const Layout, size: f32, soon: bool) void {
         const q = a.jobs orelse return;
         const size26 = a.sized(size);
+        if (l.stamp == a.stamp ^ (@as(u64, size26) << 40)) return;
         for (l.glyphs) |g| {
             const key = keyOf(g.face, g.id, size26);
             if (a.near[@intCast(key >> 54)][0] == key) continue;
@@ -169,24 +181,51 @@ pub const Atlas = struct {
         const face = &a.fonts.faces.items[at];
         face.used = true;
         const job = face.job(id, size);
-        if (job) |w| if (a.jobs) |q| if (q.glyphs.take(hint, w.font.?, id, size, own)) |j| {
-            if (j) |done| {
+        var need: Need = switch (hint) {
+            0 => .unasked,
+            busy_hint => .running,
+            else => .dropped,
+        };
+        if (job == null) need = .unfit;
+        if (job) |w| if (a.jobs) |q| {
+            if (q.glyphs.holds(hint, w.font.?, id, size)) need = .waiting;
+            const held = q.glyphs.take(hint, w.font.?, id, size, own) catch return .{};
+            if (held) |done| {
                 units.note("new_glyphs");
                 defer q.glyphs.finish(q.gpa, hint);
                 if (done.box.w == 0) return .{ .page = -2 };
                 return a.store(done.box, false, done.pixels.?, done.box.w);
             }
-        } else |_| return .{};
+        };
         if (!own) return .{};
         units.note("new_glyphs");
         units.note("own");
-        const begun = units.clock(.MONOTONIC);
-        defer {
-            const own_ns = units.clock(.MONOTONIC) -| begun;
-            a.spent += own_ns;
-            paint.Painter.work[2] += own_ns;
-            if (units.meter.on) units.work.own_ns += own_ns;
-        }
+        a.own.at_ns = units.clock(.MONOTONIC);
+        const slot = a.render(at, id, size);
+        const own_ns = units.clock(.MONOTONIC) -| a.own.at_ns;
+        a.spent += own_ns;
+        paint.Painter.work[2] += own_ns;
+        if (units.meter.on) units.work.own_ns += own_ns;
+        a.own.ns += own_ns;
+        a.own.needs.getPtr(need).* += 1;
+        if (own_ns > a.own.most_ns) a.own.most_ns, a.own.most = .{ own_ns, .{ id, at, size } };
+        return slot;
+    }
+
+    pub fn tellOwn(a: *Atlas) void {
+        defer a.own = .{};
+        if (a.own.ns < told_ns) return;
+        const us = std.time.ns_per_us;
+        const line = "own glyphs of a paint, last at {d} ns: {d} us; without a job, waiting, " ++
+            "running, dropped, of a font with no jobs {any}; longest {d} us: " ++
+            "glyph, face, size {any}";
+        const o = &a.own;
+        const values = .{ o.at_ns, o.ns / us, o.needs.values, o.most_ns / us, o.most };
+        log.info(line, values);
+    }
+
+    fn render(a: *Atlas, at: usize, id: u32, size: u32) Slot {
+        const face = &a.fonts.faces.items[at];
         if (face.outline) |font| {
             const library = a.fonts.library;
             const box = a.outline.raster(a.gpa, library, font, id, size, &a.pixels) orelse
@@ -325,7 +364,7 @@ pub const Atlas = struct {
                         const own = pass == 1 and (!ahead or a.spent < glyph_budget_ns);
                         const drawn = a.rasterize(g.face, g.id, size26, old.x, own);
                         if (drawn.page != -1 or pass != 2 or ahead) break :made drawn;
-                        break :made a.rasterize(g.face, g.id, size26, 0, true);
+                        break :made a.rasterize(g.face, g.id, size26, busy_hint, true);
                     };
                     if (made.page == -1) break :blk made;
                     a.slots.getPtr(key).?.* = made;
@@ -444,7 +483,7 @@ test "the render thread leaves a glyph to its waiting or running job and rasters
     q.glyphs.close(gpa);
 }
 
-test "a draw takes each glyph from the job of its text, makes none itself and keeps the look" {
+test "a draw takes each glyph from the job of its text, also after a rest, and keeps the look" {
     const testing = std.testing;
     const gpa = testing.allocator;
     const loop = @import("loop");
@@ -474,6 +513,9 @@ test "a draw takes each glyph from the job of its text, makes none itself and ke
         if (helped) t.atlas.jobs = &q;
         for ([_][]const u8{ "B", "l", "u", "e" }, &looks) |letter, *look| {
             if (t.measure(letter, 500, &.{})[0] == 0) return error.SkipZigTest;
+            t.trim(false);
+            t.foreseen = t.turn;
+            _ = t.measure(letter, 500, &.{});
             _ = q.glyphs.serve(gpa, null, &q);
             _ = units.takeWork();
             t.draw(letter, .{ .w = 500, .h = 40 }, &.{});
