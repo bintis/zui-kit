@@ -16,7 +16,6 @@ const text_module = @import("text/text.zig");
 const fonts = @import("text/fonts.zig");
 const layout_module = @import("layout/layout.zig");
 const controls = @import("layout/controls.zig");
-const motion = @import("layout/motion.zig");
 const interact_module = @import("interact/interact.zig");
 const pointer = @import("interact/pointer.zig");
 const overlays = @import("overlays.zig");
@@ -844,7 +843,6 @@ pub const Driver = struct {
         const taps = event == .press or event == .release or event == .key;
         if (taps) d.tap_ns = d.interact.input_ns;
         d.trail.begin(d.events.now(), if (taps) d.tap_ns else 0, d.interact.hover_ns);
-        if (event == .motion and d.painter.moving()) d.window.requestFrame(0);
         if (@hasField(window.Window, "frame_wanted")) {
             if (moved and !d.window.frame_wanted) d.moves = moves;
         }
@@ -1115,15 +1113,8 @@ pub const Driver = struct {
         const again = d.stale or asked or d.painter.moving();
         const step_ns = d.painter.shown.step_ns +| ns;
         const step_ms = loop.ceilMs(step_ns -| units.clock(.MONOTONIC));
-        const calm_view = again and !d.stale and !asked and d.painter.shown.drawn and
-            d.interact.glided_ns != d.interact.input_ns and
-            d.layout.lead_ns -% 1 < 8 * std.time.ns_per_ms;
-        const pace_ns = if (calm_view) motion.stepNs(d.painter.canvas) else 0;
-        const spare = pace_ns != 0;
-        if (spare) d.due_ns = gate.spareNs(units.clock(.MONOTONIC), d.layout.lead_ns, pace_ns);
-        d.images.faded(spare, d.painter.moving(), ns, d.window);
-        if (step_ns != never and !spare) d.window.requestFrame(step_ms);
-        if (spare or d.painter.due_ns != never) d.events.armAt(d.change_timer, ns);
+        if (step_ns != never) d.window.requestFrame(step_ms);
+        if (d.painter.due_ns != never) d.events.armAt(d.change_timer, ns);
         const going = d.painter.moving() or @min(step_ns, d.painter.due_ns) != never;
         d.text.fonts.releaseInked(going or again);
         const long = going and ns -| d.interact.input_ns > quiet_ns;
@@ -1135,7 +1126,6 @@ pub const Driver = struct {
         }
         if (again or d.retry()) {
             if (d.release_timer) |t| d.events.disarm(t);
-            if (spare) return;
             const blank = !d.painter.shown.drawn and (still or !d.stale) and !asked;
             const hovers = d.interact.hover_ns != 0;
             const waited_ns = ns -| @max(d.interact.input_ns, d.interact.hover_ns);
@@ -1585,21 +1575,14 @@ test "a press draws at once in the frame gap, frames wait, a press closes an ove
     d.settle(false, touch.input_ns, touch.input_ns);
     try std.testing.expect(d.stale and win.frame_wanted and events.waitMs() == -1);
     lay.busy, d.stale = .{ false, false };
-    const owned = &painter.canvas.scene(0).owned;
-    try owned.append(a, .{ .tag = 1, .property = .scale, .track = .rest(.scale) });
-    owned.items[0].track.to = .{ 0, 0 };
-    const kinds = [_]zui.Property{ .scale, .translation, .opacity, .opacity };
-    for (kinds, [_]u64{ 4, 4, 4, 16 }) |property, ms| {
-        owned.items[0].property, lay.lead_ns = .{ property, ms * std.time.ns_per_ms };
+    for ([_]u64{ 360, 240, 144, 120, 60 }) |rate| {
+        lay.lead_ns = std.time.ns_per_s / rate;
         painter.shown = .{ .drawn = true, .more = true, .instances = 0, .draws = 0 };
         d.due_ns, win.frame_wanted = .{ never, false };
         const begun = units.clock(.MONOTONIC);
         d.settle(true, begun, begun);
-        const spared = d.due_ns != never and d.due_ns > begun + lay.lead_ns;
-        try std.testing.expectEqual(property != .scale and ms == 4, spared);
-        try std.testing.expect(spared != win.frame_wanted);
+        try std.testing.expect(win.frame_wanted and d.due_ns == never);
     }
-    owned.clearRetainingCapacity();
     painter.shown.more = false;
     touch.input_ns += 1;
     const paced_ns = d.pacer.at_ns;
