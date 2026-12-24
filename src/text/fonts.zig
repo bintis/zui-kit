@@ -16,6 +16,7 @@ const calm_ns = 100 * std.time.ns_per_ms;
 const recall_ns = 200 * std.time.ns_per_us;
 const recall_period_ns = 8 * std.time.ns_per_s;
 const recall_pages = 64;
+const note_pages = 16;
 const keeps = @import("builtin").os.tag == .linux and !@import("builtin").abi.isAndroid();
 const lookup = switch (@import("builtin").os.tag) {
     .windows => @import("directwrite.zig"),
@@ -320,9 +321,10 @@ pub const Fonts = struct {
         const base = @intFromPtr(data.ptr) / page;
         var at = first;
         while (at < end) for (scan.next(&at, end)) |span| {
+            const past = std.mem.alignForward(usize, span[1] / page - base, note_pages);
             const range: std.bit_set.Range = .{
-                .start = span[0] / page - base,
-                .end = span[1] / page - base,
+                .start = std.mem.alignBackward(usize, span[0] / page - base, note_pages),
+                .end = @min(past, map.read.bit_length),
             };
             map.read.setRangeValue(range, true);
         };
