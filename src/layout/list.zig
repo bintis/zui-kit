@@ -4,6 +4,7 @@ const std = @import("std");
 const types = @import("../types.zig");
 const units = @import("../units.zig");
 const layout = @import("layout.zig");
+const controls = @import("controls.zig");
 const paint = @import("../paint/paint.zig");
 const log = std.log.scoped(.layout);
 const list = @This();
@@ -333,6 +334,42 @@ pub fn widen(l: *layout.Layout, again: bool) bool {
     }
     l.stale = l.stale or short;
     return short;
+}
+
+fn alike(all: []const types.Node, m: *const types.Node, n: *const types.Node) bool {
+    const s = n.style;
+    if (m.style != s or m.text_scale != n.text_scale) return false;
+    if (m.interactive != n.interactive) return false;
+    if (std.meta.activeTag(m.widget) != std.meta.activeTag(n.widget)) return false;
+    if ((m.label.len == 0) != (n.label.len == 0)) return false;
+    switch (n.widget) {
+        .window_list, .custom, .text_area => return false,
+        else => {},
+    }
+    const level = !s.text_wrap and s.writing_mode == .horizontal;
+    const sized = n.widget == .text and s.clip and s.full_width and level;
+    if (!controls.labelled(n) or (sized and !all[n.parent].style.clip)) return true;
+    return std.mem.eql(u8, m.label, n.label) and std.mem.eql(u8, m.language, n.language);
+}
+
+pub fn lend(c: *layout.Ctx, a: u32, b: u32) void {
+    const ends = [2]u32{ c.all[a].end, c.all[b].end };
+    const focus = c.sc.focus;
+    const typed = (focus >= a and focus < ends[0]) or (focus >= b and focus < ends[1]);
+    if (typed or ends[0] - a != ends[1] - b or c.start[b + 1] == c.start[b]) return;
+    if (c.fmemo[c.dmemo[b].slot].n > 0) return;
+    for (c.all[a..ends[0]], c.all[b..ends[1]], 0..) |*m, *n, at| {
+        if (m.end - a != n.end - b or (at > 0 and m.order != n.order)) return;
+        if (!alike(c.all, m, n)) return;
+    }
+    for (a..ends[0], b..) |from, to| if (c.start[from + 1] > c.start[from]) {
+        const held = &c.fmemo[c.dmemo[from].slot];
+        const way = &c.fmemo[c.dmemo[to].slot];
+        if (held.n == 0) continue;
+        way.n, way.free = .{ 1, held.free };
+        way.keys[0] = held.keys[held.last];
+        way.flows[0] = held.flows[held.last];
+    };
 }
 
 pub fn indexOf(nodes: []const types.Node, id: []const u8) u32 {
