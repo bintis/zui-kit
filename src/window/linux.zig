@@ -610,6 +610,20 @@ pub const Window = struct {
         win.events.setInterest(&win.watcher, if (blocked) .read_write else .read);
     }
 
+    fn receive(win: *Window) bool {
+        const linux = std.os.linux;
+        const d = win.display;
+        const fd = c.wl_display_get_fd(d);
+        var fds = [1]linux.pollfd{.{ .fd = fd, .events = linux.POLL.IN, .revents = 0 }};
+        if (linux.poll(&fds, fds.len, 0) == 1) {
+            while (c.wl_display_prepare_read(d) != 0) {
+                if (c.wl_display_dispatch_pending(d) < 0) return false;
+            }
+            if (c.wl_display_read_events(d) < 0) return false;
+        }
+        return c.wl_display_dispatch_pending(d) >= 0;
+    }
+
     pub fn kick(win: *Window) void {
         if (win.timer) |t| win.events.arm(t, 0);
     }
@@ -670,7 +684,7 @@ fn deliver(win: *Window) void {
     }
     if (win.dead) return;
     if (win.wl_surface != null) {
-        if (c.wl_display_dispatch_pending(win.display) < 0) return lost(win);
+        if (!win.receive()) return lost(win);
         if (win.dead or !win.live) return;
     }
     if (win.leaving) win.hide();
@@ -690,10 +704,7 @@ fn ready(win: *Window, r: loop.Readiness) void {
     if (r.hangup or r.failure) return lost(win);
     if (r.writable) win.flush();
     if (r.readable) {
-        const d = win.display;
-        while (c.wl_display_prepare_read(d) != 0) _ = c.wl_display_dispatch_pending(d);
-        if (c.wl_display_read_events(d) < 0) return lost(win);
-        if (c.wl_display_dispatch_pending(d) < 0) return lost(win);
+        if (!win.receive()) return lost(win);
         win.settle();
         win.flush();
     }
@@ -1300,6 +1311,51 @@ test "a draw-now request draws at once, also in the input turn; a plain request 
     win.draw_now = true;
     ready(&win, .{});
     try std.testing.expectEqual(@as(u32, 2), seen.count);
+}
+
+test "an input that waits in the socket reaches the app before the frame that a timer draws" {
+    const linux = std.os.linux;
+    const Tag = std.meta.Tag(w.Event);
+    const Seen = struct {
+        tags: [2]Tag = undefined,
+        count: usize = 0,
+
+        fn event(context: *anyopaque, value: w.Event) void {
+            const seen: *@This() = @ptrCast(@alignCast(context));
+            seen.tags[seen.count] = std.meta.activeTag(value);
+            seen.count += 1;
+        }
+    };
+    var events = try loop.Loop.init(std.testing.allocator, .{});
+    defer events.deinit();
+    var ends: [2]linux.fd_t = undefined;
+    const made = linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM, 0, &ends);
+    try std.testing.expectEqual(linux.E.SUCCESS, linux.errno(made));
+    defer _ = linux.close(ends[1]);
+    var seen: Seen = .{};
+    var win = try @import("../fixtures.zig").idleWindow(&events);
+    win.sink = .{ .context = &seen, .event = Seen.event };
+    win.display = c.wl_display_connect_to_fd(ends[0]) orelse return error.Unavailable;
+    defer c.wl_display_disconnect(win.display);
+    win.registry = c.wl_display_get_registry(win.display);
+    bind(&win.compositor, win.registry, 1, &c.wl_compositor_interface, 1);
+    bind(&win.seat, win.registry, 2, &c.wl_seat_interface, 1);
+    win.wl_surface = c.wl_compositor_create_surface(win.compositor);
+    win.pointer = c.wl_seat_get_pointer(win.seat);
+    _ = c.wl_pointer_add_listener(win.pointer, &pointer_listener, &win);
+    win.frame_callback = null;
+    defer for ([_]?*anyopaque{
+        win.frame_callback, win.pointer,    win.wl_surface,
+        win.seat,           win.compositor, win.registry,
+    }) |proxy| c.wl_proxy_destroy(@ptrCast(proxy));
+    win.live = true;
+    win.sent_valid, win.frame_wanted, win.draw_now = .{ true, true, true };
+    const id = c.wl_proxy_get_id(@ptrCast(win.pointer));
+    const move = [_]u32{ id, 20 << 16 | 2, 7, 4 << 8, 5 << 8 };
+    try std.testing.expectEqual(@sizeOf(@TypeOf(move)), linux.write(ends[1], @ptrCast(&move), 20));
+    deliver(&win);
+    try std.testing.expectEqualSlices(Tag, &.{ .motion, .frame }, seen.tags[0..seen.count]);
+    try std.testing.expectEqual([2]f32{ 4, 5 }, [2]f32{ win.x, win.y });
 }
 
 test "a delayed request with no frame callback arms the timer once and asks for no callback" {

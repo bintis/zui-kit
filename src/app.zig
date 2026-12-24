@@ -840,6 +840,12 @@ pub const Driver = struct {
             if (d.stale and d.interact.passing) d.stale, d.interact.stale = .{ false, true };
         }
         d.interact.event(arena, scaled);
+        const steps = d.painter.moving() or d.painter.shown.step_ns != never;
+        if (event == .motion and !d.interact.down and steps and d.images.last != .hover) {
+            d.interact.hover_ns = units.clock(.MONOTONIC);
+            d.window.draw_now = true;
+            d.window.requestFrame(0);
+        }
         const taps = event == .press or event == .release or event == .key;
         if (taps) d.tap_ns = d.interact.input_ns;
         d.trail.begin(d.events.now(), if (taps) d.tap_ns else 0, d.interact.hover_ns);
@@ -1613,6 +1619,52 @@ test "a press draws at once in the frame gap, frames wait, a press closes an ove
     try std.testing.expect(d.paintAhead(units.clock(.MONOTONIC)));
     try std.testing.expect(page.fresh and !touch.stale and !d.stale and !painter.ahead);
     try std.testing.expectEqual(frames, painter.canvas.atlas.textures.frame);
+}
+
+test "a pointer move in a motion draws at once, one time between two steps of the motion" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var events: loop.Loop = try .init(std.testing.allocator, .{});
+    defer events.deinit();
+    var win = try fixtures.idleWindow(&events);
+    var painter: paint.Painter = .{
+        .gpa = a,
+        .canvas = undefined,
+        .scene = undefined,
+        .arena = .init(a),
+        .trace = false,
+    };
+    var lay: layout_module.Layout = .{ .gpa = a, .texts = undefined };
+    var touch = fixtures.interact(a, .{ .win = &win, .painter = &painter, .layout = &lay });
+    var stub: StubHost = .{};
+    var d: Driver = .{
+        .gpa = a,
+        .events = loop.EventLoop.from(&events),
+        .host = stub.host(),
+        .window = &win,
+        .painter = &painter,
+        .layout = &lay,
+        .interact = &touch,
+        .frame_arena = .init(a),
+        .event_arena = .init(a),
+        .overlay_arena = .init(a),
+        .ready = true,
+    };
+    const Case = struct { more: bool, step_ns: u64, last: interact_module.Images.Why, asks: bool };
+    for ([_]Case{
+        .{ .more = false, .step_ns = never, .last = .motion, .asks = false },
+        .{ .more = true, .step_ns = never, .last = .motion, .asks = true },
+        .{ .more = false, .step_ns = std.time.ns_per_ms, .last = .paint, .asks = true },
+        .{ .more = true, .step_ns = never, .last = .hover, .asks = false },
+    }) |case| {
+        painter.shown.more, painter.shown.step_ns = .{ case.more, case.step_ns };
+        d.images.last, touch.hover_ns = .{ case.last, 0 };
+        win.draw_now, win.frame_wanted = .{ false, false };
+        d.onEvent(.{ .motion = .{ .x = 4, .y = 4 } });
+        try std.testing.expectEqual(case.asks, win.draw_now and win.frame_wanted);
+        try std.testing.expectEqual(case.asks, touch.hover_ns != 0);
+    }
 }
 
 test "a rest after new input waits one rest delay, starts at the first step and does no work" {
