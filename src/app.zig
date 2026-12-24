@@ -174,6 +174,7 @@ pub const Driver = struct {
     rest_timer: loop.Timer = undefined,
     rest_ns: u64 = 0,
     wide_ns: u64 = never,
+    widened: bool = false,
     tap_ns: u64 = never,
     tap_use: trace_lines.Use = .{},
     cost_ns: u64 = 0,
@@ -653,7 +654,7 @@ pub const Driver = struct {
         if (d.interact.down) return d.armRelease(release_ms);
         const again = d.wide_ns != d.interact.input_ns;
         if (!d.hidden and !d.detached and d.layout.widen(again)) {
-            d.wide_ns = d.interact.input_ns;
+            d.wide_ns, d.widened = .{ d.interact.input_ns, true };
             return d.interact.redraw();
         }
         if (d.hidden and !d.detached and d.paintAhead(from_ns))
@@ -1021,6 +1022,16 @@ pub const Driver = struct {
         const marks = [_]u64{ ns, d.painter.begun_ns, units.clock(.MONOTONIC) };
         if (@hasField(window.Window, "input_ns")) d.window.input_ns = d.interact.input_ns;
         d.window.presented(d.painter.shown.drawn);
+        if (d.widened) {
+            d.widened = false;
+            const line = "image after the reach grew, {d} us after the input: {d} areas " ++
+                "changed {any}, pictures missing before it {d}, in it {d}";
+            const at_us = (marks[2] -| d.interact.input_ns) / std.time.ns_per_us;
+            const count = if (d.painter.shown.drawn) d.painter.shown.rects.len else 0;
+            const areas = d.painter.shown.rects[0..@min(count, 4)];
+            const absent = &d.painter.absent;
+            log.info(line, .{ at_us, count, areas, absent[1].count, absent[0].count });
+        }
         if (d.painter.shown.drawn) {
             if (d.sent[0] == 0) d.noteSent();
             const tap = d.tap_ns == d.interact.input_ns and d.fed_ns != d.tap_ns;
