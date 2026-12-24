@@ -280,7 +280,7 @@ pub fn eyed(l: *const layout.Layout, scene: u32, id: []const u8) ?[2]u64 {
     const sc = l.scenes.getPtr(scene) orelse return null;
     const e = sc.map.getPtr(layout.hash(0, id)) orelse return null;
     const by = sc.map.getPtr(e.under) orelse return null;
-    if (e.rows == null or by.glide[1].active) return null;
+    if (e.rows == null or (by.glide[1].active and by.paused)) return null;
     return visible(e.geo, by.scroll[1] + e.spans[0], by.scroll[1] + e.spans[1]);
 }
 
@@ -769,6 +769,11 @@ test "the rows built for a window list follow the view and not the length of the
         const rows = l.rows(1, "list").?;
         try std.testing.expect(rows.first > 0 and rows.end > rows.first);
         count.* = rows.end - rows.first;
+        const by = l.find(1, "wrap").?;
+        by.glide[1].active = true;
+        try std.testing.expect(l.eyed(1, "list") == null);
+        by.paused = false;
+        try std.testing.expect(l.eyed(1, "list") != null);
     }
     try std.testing.expectEqual(built[0], built[1]);
     try std.testing.expect(built[1] <= 3 * 400 / 20 + 4);
