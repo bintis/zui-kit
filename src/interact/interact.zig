@@ -61,7 +61,13 @@ pub const Scene = struct {
     shape: Shape = .{},
 };
 pub const Rim = enum { none, start, end };
-pub const Shape = struct { round: f32 = 0, lifted: bool = false, rim: Rim = .none };
+pub const Shape = struct {
+    round: f32 = 0,
+    lifted: bool = false,
+    rim: Rim = .none,
+    scale: f32 = 1,
+    shade: f32 = 0,
+};
 const Rows = struct { rows: layout.Rows, got: [2]u64, seen: u32, laid: layout.Rows };
 pub const Sink = struct {
     context: *anyopaque,

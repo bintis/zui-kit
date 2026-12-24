@@ -274,12 +274,38 @@ fn frameEdge(
     if (first and panel) i.painter.outline(rim, round, border, 1);
 }
 
-fn walk(i: *root.Interact, sc: root.Scene, lo: i32, hi: i32) void {
+fn pose(i: *root.Interact, sc: root.Scene, area: Rect) void {
+    const tag = layout.tagOf(sc.id, "scene.pose", 3);
+    const size: [2]f32 = @splat(sc.shape.scale);
+    const middle = [6]f32{ 1, 0, 0, 1, area.x + area.w / 2, area.y + area.h / 2 };
+    i.painter.group(tag, null, 0, middle, null);
+    i.layout.motions.append(i.layout.gpa, .{
+        .tag = tag,
+        .property = .scale,
+        .to = size,
+        .from = size,
+        .transition = tokens.motion.tint,
+        .at_ns = i.painter.begun_ns,
+    }) catch {};
+}
+
+fn walk(i: *root.Interact, sc: root.Scene, lo: i32, end: i32) void {
+    const low = lo < tiers[2][0];
+    const turned = low and sc.shape.scale != 1;
+    const shaded = low and sc.shape.shade > 0;
+    const posed = turned or shaded;
+    if (posed and lo == tiers[1][0]) return;
+    const hi = if (posed) tiers[2][0] else end;
     var layer: i32 = std.math.maxInt(i32);
     for (sc.boxes) |b| if (b.shown and !b.hidden and b.layer >= lo and b.layer < hi) {
         if (b.layer < layer) layer = b.layer;
     };
     if (layer == std.math.maxInt(i32)) return;
+    const area = sc.boxes[0].clip;
+    if (turned) pose(i, sc, area);
+    defer if (turned) i.painter.restore();
+    const shade: units.Color = .{ 0, 0, 0, sc.shape.shade };
+    defer if (shaded) i.painter.fill(area, @splat(sc.shape.round), shade);
     const framed = sc.boxes.len != 0 and (sc.shape.round > 0 or sc.shape.rim != .none);
     const panel = framed and sc.shape.round > 0 and lo < 100000;
     const rim = if (framed) sc.boxes[0].rect else Rect{};
@@ -1658,6 +1684,120 @@ test "a popup or a floating sheet dims the screen under the sheet on a phone, no
         try std.testing.expectEqual(@as(usize, @intFromBool(phone)), fills);
         if (phone) try std.testing.expectEqual(@as(usize, if (floating) 0 else 2), at);
     };
+}
+
+test "a posed page scales about its middle with its raised nodes under one shade, not its popup" {
+    const area: Rect = .{ .x = 0, .y = 50, .w = 400, .h = 600 };
+    const raised: Rect = .{ .x = 20, .y = 70, .w = 40, .h = 40 };
+    const menu: Rect = .{ .x = 30, .y = 90, .w = 90, .h = 90 };
+    const dark: types.Style = .{ .background = .{ 0.1, 0.1, 0.1, 1 } };
+    const list: [3]Node = @splat(fixtures.node("page", .container, &dark));
+    var boxes: [3]layout.Box = undefined;
+    for (&boxes, [_]Rect{ area, raised, menu }, [_]i32{ 0, 2000, 100000 }) |*box, rect, layer| {
+        box.* = fixtures.box(rect.x, rect.y, rect.w, rect.h, layer);
+        box.clip = area;
+    }
+    var painter: @import("../paint/paint.zig").Painter = .{
+        .gpa = std.testing.allocator,
+        .canvas = undefined,
+        .scene = undefined,
+        .arena = .init(std.testing.allocator),
+        .trace = false,
+        .depth = 1,
+    };
+    defer painter.arena.deinit();
+    var l: layout.Layout = .{ .gpa = std.testing.allocator, .texts = undefined };
+    defer l.motions.deinit(l.gpa);
+    var i = fixtures.interact(std.testing.allocator, .{ .painter = &painter, .layout = &l });
+    for ([_]root.Shape{ .{}, .{ .scale = 0.9, .shade = 0.5 } }, 0..) |shape, posed| {
+        painter.layers[0].clearRetainingCapacity();
+        const sc: root.Scene = .{ .id = 1, .list = &list, .boxes = &boxes, .shape = shape };
+        for (tiers) |tier| walk(&i, sc, tier[0], tier[1]);
+        var drawn: [4]Rect = undefined;
+        var count: usize = 0;
+        var turns: usize = 0;
+        for (painter.layers[0].items) |op| switch (op) {
+            .item => |one| {
+                drawn[count] = one.value.box.rect;
+                count += 1;
+                if (count != 3 or posed == 0) continue;
+                try std.testing.expectEqual([4]f32{ 0, 0, 0, 0.5 }, one.value.box.fill.color);
+            },
+            .push => |one| if (one.tag != 0) {
+                turns += 1;
+                try std.testing.expectEqual([6]f32{ 1, 0, 0, 1, 200, 350 }, one.group.transform);
+            },
+            .pop => {},
+        };
+        const all = [_]Rect{ area, raised, area, menu };
+        const want: []const Rect = if (posed == 0) &.{ area, raised, menu } else &all;
+        try std.testing.expectEqualSlices(Rect, want, drawn[0..count]);
+        try std.testing.expectEqual(posed, turns);
+        try std.testing.expectEqual(posed, l.motions.items.len);
+        for (l.motions.items) |sent| try std.testing.expectEqual([2]f32{ 0.9, 0.9 }, sent.to);
+    }
+}
+
+test "a posed page damages its area at each change and once at its end, a page at rest nothing" {
+    const gpa = std.testing.allocator;
+    var heap: std.heap.ArenaAllocator = .init(gpa);
+    defer heap.deinit();
+    const a = heap.allocator();
+    const canvas = try fixtures.canvas(a, .{ .width = 1000, .height = 600, .scale = 1 });
+    const target = canvas.target;
+    var painter: @import("../paint/paint.zig").Painter = .{
+        .gpa = gpa,
+        .canvas = canvas,
+        .scene = canvas.scene(0),
+        .arena = .init(gpa),
+        .trace = false,
+    };
+    defer painter.arena.deinit();
+    var l: layout.Layout = .{ .gpa = gpa, .texts = undefined };
+    defer l.motions.deinit(gpa);
+    var i = fixtures.interact(gpa, .{ .painter = &painter, .layout = &l });
+    const dark: types.Style = .{ .background = .{ 0.1, 0.1, 0.1, 1 } };
+    const list: [2]Node = @splat(fixtures.node("page", .container, &dark));
+    const bar_boxes = [_]layout.Box{fixtures.box(0, 500, 1000, 100, 0)};
+    var boxes = [_]layout.Box{
+        fixtures.box(200, 50, 700, 450, 0),
+        fixtures.box(300, 90, 60, 60, 2000),
+    };
+    for (&boxes) |*box| box.clip = boxes[0].rect;
+    const full = [4]i64{ 200, 50, 700, 450 };
+    const Step = struct { shape: root.Shape = .{}, want: ?[4]i64 = null };
+    for ([_]Step{
+        .{},
+        .{},
+        .{ .shape = .{ .scale = 0.95, .shade = 0.3 }, .want = full },
+        .{ .shape = .{ .scale = 0.9, .shade = 0.6 }, .want = .{ 216, 60, 668, 430 } },
+        .{ .shape = .{ .scale = 0.9, .shade = 0.6 } },
+        .{ .shape = .{ .shade = 0.6 }, .want = full },
+        .{ .want = full },
+        .{},
+    }, 0..) |step, at| {
+        const scenes = [_]root.Scene{
+            .{ .id = 2, .list = list[0..1], .boxes = &bar_boxes },
+            .{ .id = 1, .list = &list, .boxes = &boxes, .shape = step.shape },
+        };
+        target.damaged = 0;
+        try std.testing.expect(painter.begin(&.{}));
+        for (tiers) |tier| for (&scenes) |sc| walk(&i, sc, tier[0], tier[1]);
+        painter.scene.end();
+        try std.testing.expect(!painter.scene.failed);
+        for (l.motions.items) |sent| try painter.animate(sent);
+        l.motions.clearRetainingCapacity();
+        _ = painter.scene.advance(units.clock(.MONOTONIC));
+        canvas.damageAll();
+        if (at == 0) continue;
+        try std.testing.expect(!target.whole);
+        try std.testing.expectEqual(@intFromBool(step.want != null), target.damaged);
+        const want = step.want orelse continue;
+        const got = target.damage[0];
+        const size = got.extent;
+        const seen = [4]i64{ got.offset.x, got.offset.y, size.width, size.height };
+        try std.testing.expectEqual(want, seen);
+    }
 }
 
 test "a page change damages the page and two route rows, not the bar, the edge or the tools" {
