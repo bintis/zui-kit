@@ -78,6 +78,7 @@ pub const Window = struct {
     app_id: []u8 = &.{},
     title: []u8 = &.{},
     hidden: bool = false,
+    leaving: bool = false,
     registry: ?*c.struct_wl_registry = null,
     compositor: ?*c.struct_wl_compositor = null,
     shm: ?*c.struct_wl_shm = null,
@@ -272,8 +273,10 @@ pub const Window = struct {
     }
 
     pub fn hide(win: *Window) void {
-        if (win.hidden or win.dead) return;
+        if (win.dead or (win.hidden and !win.leaving)) return;
+        win.leaving = !win.hidden and !win.panel_mode;
         win.hidden = true;
+        if (win.leaving) return win.kick();
         win.configured = win.panel_mode and !win.popup.drawn and win.configured;
         win.mapped = false;
         win.first_ns = 0;
@@ -316,6 +319,7 @@ pub const Window = struct {
             win.flush();
         }
         win.hidden = false;
+        win.leaving = false;
         win.draw_now = true;
         win.kick();
     }
@@ -660,6 +664,7 @@ fn deliver(win: *Window) void {
         if (c.wl_display_dispatch_pending(win.display) < 0) return lost(win);
         if (win.dead or !win.live) return;
     }
+    if (win.leaving) win.hide();
     win.settle();
     if (win.frame_wanted and win.draw_now and win.sent_valid) {
         win.frame_wanted = false;
