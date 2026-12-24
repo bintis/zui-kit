@@ -316,7 +316,8 @@ pub const Ring = struct {
         const glyph = held.ft.*.glyph;
         if (c.FT_Render_Glyph(glyph, 0) != 0) return null;
         const bitmap = glyph.*.bitmap;
-        if (bitmap.width == 0 or bitmap.rows == 0 or bitmap.pitch <= 0) return null;
+        if (bitmap.width == 0 or bitmap.rows == 0) return .{ .left = 0, .top = 0, .w = 0, .h = 0 };
+        if (bitmap.pitch <= 0) return null;
         if (bitmap.pixel_mode != 2) return null;
         const box: Box = .{
             .left = glyph.*.bitmap_left,
