@@ -161,21 +161,6 @@ pub const Images = struct {
     last_ns: u64 = 0,
     before: Why = .none,
     before_ns: u64 = 0,
-    fade_ns: u64 = 0,
-    steps: u32 = 0,
-
-    pub fn faded(m: *Images, waits: bool, moving: bool, ns: u64, win: *const window.Window) void {
-        if (waits) {
-            if (m.steps == 0) m.fade_ns = ns;
-            m.steps += 1;
-        } else if (m.steps != 0 and !moving) {
-            const at_ms = if (@hasField(window.Window, "moved_ms")) win.moved_ms else 0;
-            const line = "fade from {d} ns: {d} steps, ended at {d} ns, " ++
-                "newest pointer motion at {d} ms";
-            std.log.scoped(.app).info(line, .{ m.fade_ns, m.steps, ns, at_ms });
-            m.steps = 0;
-        }
-    }
 
     pub fn begin(m: *Images, i: *const Interact, composed: bool, tipped: bool) void {
         const drawn: Why = if (i.stale) .layout else if (i.arrival) .paint else .motion;
@@ -276,6 +261,8 @@ pub const Interact = struct {
     hopped: bool = false,
     owed: bool = false,
     waited_ns: u64 = 0,
+    lack_ns: u64 = 0,
+    bare: bool = false,
     touch: tch.State = .{},
     ed: ted.Edit = .{},
     sel: selection.Selection = .{},
@@ -321,6 +308,7 @@ pub const Interact = struct {
     }
 
     pub fn retry(i: *Interact) void {
+        i.bare = false;
         const known = i.asked.count();
         while (true) {
             var it = i.asked.iterator();
@@ -445,7 +433,7 @@ pub const Interact = struct {
             const run = e == .motion or e == .scroll;
             i.gap_ns = if (run) at_ns -| i.input_ns else std.math.maxInt(u64);
             i.first_run = run and i.hold_ns != 0;
-            i.input_ns = at_ns;
+            i.input_ns, i.bare = .{ at_ns, false };
             i.win.draw_now = true;
         }
         const tap = e == .press or e == .release or e == .key;
@@ -519,7 +507,9 @@ pub const Interact = struct {
     }
 
     pub fn heldUntil(i: *const Interact) ?u64 {
-        return if (i.holds() and units.clock(.MONOTONIC) < i.hold_ns) i.hold_ns else null;
+        const until_ns =
+            if (i.bare) i.lack_ns +| ptr.bare_ns else if (i.holds()) i.hold_ns else 0;
+        return if (units.clock(.MONOTONIC) < until_ns) until_ns else null;
     }
 
     pub fn redraw(i: *Interact) void {

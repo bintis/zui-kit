@@ -49,6 +49,7 @@ pub const Drag = struct {
 pub const rows_ns = 1700 * std.time.ns_per_us;
 pub const covers_ns = 2 * std.time.ns_per_ms;
 pub const answer_ns = 1500 * std.time.ns_per_us;
+pub const bare_ns = 100 * std.time.ns_per_ms;
 const commit_ns = 3200 * std.time.ns_per_us;
 const edge_zone = [2]f32{ -1, 8 };
 const move_slop: f32 = 4;
@@ -804,12 +805,28 @@ pub fn scrollFrom(i: *Interact, from: Hit, delta: [2]f32, step: ?[2]f32) bool {
 }
 
 pub fn rowsDue(i: *Interact, now_ns: u64) ?u64 {
-    const sent_ns: u64 = if (i.drag.axis != null) commit_ns / 8 * 7 else commit_ns;
-    const until_ns = i.input_ns +| @min(rows_ns, sent_ns -| i.layout.paced[1]);
-    const late = i.drag.axis != null and i.input_ns +| i.waited_ns >= until_ns;
+    const dragged = i.drag.axis != null;
+    const most_ns = if (dragged) rows_ns else commit_ns -| i.layout.paced[1];
+    const until_ns = i.input_ns +| @min(rows_ns, most_ns);
+    const late = dragged and i.waited_ns >= rows_ns;
     if (!i.layout.stale or late or now_ns >= until_ns) return null;
     if (i.layout.foresee(now_ns)) i.setScenes(i.scenes);
     return if (lacks(i)) until_ns else null;
+}
+
+pub fn waitsRows(i: *Interact) bool {
+    const lacking = (i.lack_ns != 0 or i.layout.paced[0] != 0) and lacks(i);
+    const now_ns = units.clock(.MONOTONIC);
+    if (lacking and i.lack_ns == 0) i.lack_ns = now_ns;
+    i.bare = lacking and now_ns < i.lack_ns +| bare_ns;
+    i.arrival = i.arrival or i.bare;
+    if (lacking) return i.bare;
+    if (i.lack_ns != 0) log.info("an image waited {d} us for its rows, {d} us after the input", .{
+        (now_ns - i.lack_ns) / std.time.ns_per_us,
+        (now_ns -| i.input_ns) / std.time.ns_per_us,
+    });
+    i.lack_ns = 0;
+    return false;
 }
 
 pub fn lacks(i: *const Interact) bool {

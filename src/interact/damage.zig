@@ -592,6 +592,7 @@ fn scrimOf(i: *root.Interact, k: usize, s: usize) void {
 pub fn paintAll(i: *root.Interact) bool {
     const was = units.meter.enter(.paint);
     defer _ = units.meter.enter(was);
+    if (ptr.waitsRows(i)) return false;
     const begun_ns = i.layout.paced[0];
     i.layout.paced[0] = 0;
     const dirty = i.dirty;
@@ -638,9 +639,6 @@ pub fn paintAll(i: *root.Interact) bool {
     if (p.present(i.layout.motions.items)) {
         i.layout.motions.clearRetainingCapacity();
     } else i.arrival = true;
-    const scrolled = begun_ns != 0 and begun_ns -| i.input_ns < 4 * ptr.rows_ns;
-    const worst_ns = @max(units.clock(.MONOTONIC) -| begun_ns, i.layout.paced[1] / 8 * 7);
-    if (scrolled and i.drag.axis != null) i.layout.paced[1] = worst_ns;
     owe(i);
     turnStage(i);
     if (!i.waiting) i.touchRef(i.released);
@@ -715,7 +713,10 @@ test "an absent picture is asked once until a retry asks with no paint, a failed
     missing(&i, 1, &list[0]);
     missing(&i, 1, &list[0]);
     try std.testing.expectEqual(@as(u32, 1), count.asked);
+    i.bare, i.lack_ns = .{ true, units.clock(.MONOTONIC) };
+    try std.testing.expectEqual(i.lack_ns + ptr.bare_ns, i.heldUntil().?);
     i.retry();
+    try std.testing.expect(!i.bare);
     try std.testing.expectEqual(@as(u32, 2), count.asked);
     try std.testing.expectEqual(!decoder.enabled, i.arrival);
     count.found = true;
