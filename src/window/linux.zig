@@ -1351,7 +1351,7 @@ test "an input that waits in the socket reaches the app before the frame that a 
     win.live = true;
     win.sent_valid, win.frame_wanted, win.draw_now = .{ true, true, true };
     const id = c.wl_proxy_get_id(@ptrCast(win.pointer));
-    const move = [_]u32{ id, 20 << 16 | 2, 7, 4 << 8, 5 << 8 };
+    const move = [_]u32{ id, (20 << 16) | 2, 7, 4 << 8, 5 << 8 };
     try std.testing.expectEqual(@sizeOf(@TypeOf(move)), linux.write(ends[1], @ptrCast(&move), 20));
     deliver(&win);
     try std.testing.expectEqualSlices(Tag, &.{ .motion, .frame }, seen.tags[0..seen.count]);
