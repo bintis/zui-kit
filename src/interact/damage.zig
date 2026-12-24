@@ -91,7 +91,9 @@ pub fn missing(i: *root.Interact, scene: u32, node: *const Node) void {
     const copy = i.gpa.dupe(u8, url) catch return;
     const absent = !i.sink.picture(i.sink.context, scene, url);
     i.asked.put(i.gpa, copy, absent) catch return i.gpa.free(copy);
-    if (absent) missing(i, scene, node);
+    if (!absent) return;
+    i.arrival = i.arrival or (i.owed and i.painter.pictureSize(url) != null);
+    missing(i, scene, node);
 }
 
 fn asks(i: *root.Interact, sc: root.Scene, shut: bool) void {
@@ -125,14 +127,33 @@ fn reads(i: *root.Interact, node: *const Node) bool {
         const late = now_ns -| i.input_ns >= ptr.covers_ns;
         if (late or now_ns -| p.begun_ns >= ptr.covers_ns / 20) return false;
         const from: usize = if (std.mem.startsWith(u8, url, "file://")) 7 else 0;
-        if (p.pictureRead(url, url[from..])) return true;
+        if (!p.pictureRead(url, url[from..])) continue;
+        i.arrival = i.arrival or i.owed;
+        return true;
     }
     return true;
 }
 
 pub fn owe(i: *root.Interact) void {
     if (!i.hopped or !i.painter.drawn()) return;
-    i.hopped, i.arrival = .{ false, true };
+    i.hopped, i.owed = .{ false, true };
+}
+
+pub fn askLeft(i: *root.Interact) void {
+    if (!i.owed or i.arrival) return;
+    const begun_ns = i.painter.begun_ns;
+    i.painter.begun_ns = units.clock(.MONOTONIC);
+    askAll(i, i.scenes);
+    i.painter.begun_ns = begun_ns;
+    i.owed = false;
+}
+
+fn askAll(i: *root.Interact, scenes: []const root.Scene) void {
+    const shut = i.painter.isShut(i.painter.begun_ns);
+    const work = &@TypeOf(i.painter.*).work;
+    work[4] -%= units.clock(.THREAD_CPUTIME_ID);
+    for (scenes) |sc| asks(i, sc, shut);
+    work[4] +%= units.clock(.THREAD_CPUTIME_ID);
 }
 
 fn above(frames: []const layout.Frame, from: u32, frame: u32) bool {
@@ -526,11 +547,8 @@ pub fn paintAll(i: *root.Interact) bool {
     const late = p.begun_ns -| i.input_ns >= ptr.covers_ns;
     i.hopped = i.hopped or (late and begun_ns != 0 and i.drag.axis != null);
     const pages = i.scenes[0..root.pagesOf(i.scenes)];
-    const shut = p.isShut(p.begun_ns);
-    const work = &@TypeOf(p.*).work;
-    work[4] -%= units.clock(.THREAD_CPUTIME_ID);
-    for (if (alone) i.scenes[pages.len..] else i.scenes) |sc| asks(i, sc, shut);
-    work[4] +%= units.clock(.THREAD_CPUTIME_ID);
+    i.owed = false;
+    askAll(i, if (alone) i.scenes[pages.len..] else i.scenes);
     for (i.scenes[pages.len..]) |sc| for (tiers) |tier| walk(i, sc, tier[0], tier[1]);
     if (alone) {
         if (p.present(i.layout.motions.items)) i.layout.motions.clearRetainingCapacity();
@@ -593,7 +611,7 @@ test "an absent picture is asked once until a retry asks with no paint, a failed
     var i: root.Interact = undefined;
     i.gpa = std.testing.allocator;
     i.asked = .empty;
-    i.arrival, i.passing, i.hopped = .{ false, false, false };
+    i.arrival, i.passing, i.hopped, i.owed = .{ false, false, false, false };
     var events: @import("loop").Loop = try .init(i.gpa, .{});
     defer events.deinit();
     var win = try fixtures.idleWindow(&events);
@@ -646,6 +664,9 @@ test "an absent picture is asked once until a retry asks with no paint, a failed
     i.retry();
     missing(&i, 1, &other);
     try std.testing.expectEqual(@as(u32, 4), count.asked);
+    i.arrival, i.owed, painter.answers = .{ false, true, false };
+    askLeft(&i);
+    try std.testing.expect(!i.arrival and !i.owed);
 }
 
 test "a small picture shows until the large one arrives, and the change damages only its box" {

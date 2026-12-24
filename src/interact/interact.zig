@@ -255,6 +255,8 @@ pub const Interact = struct {
     drag: ptr.Drag = .{},
     passing: bool = false,
     hopped: bool = false,
+    owed: bool = false,
+    waited_ns: u64 = 0,
     touch: tch.State = .{},
     ed: ted.Edit = .{},
     sel: selection.Selection = .{},
@@ -480,6 +482,7 @@ pub const Interact = struct {
     }
 
     pub const arrived = dmg.arrive;
+    pub const askLeft = dmg.askLeft;
     pub const wanted = dmg.missing;
     pub const shortcut = kbd.shortcut;
     pub const cycle = kbd.cycle;
