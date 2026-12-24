@@ -177,6 +177,7 @@ pub const Driver = struct {
     widened: bool = false,
     tap_ns: u64 = never,
     tap_use: trace_lines.Use = .{},
+    hovered: trace_lines.Hover = .{},
     cost_ns: u64 = 0,
     insets: [4]f32 = @splat(0),
     keyboard: units.Rect = .{},
@@ -643,6 +644,7 @@ pub const Driver = struct {
 
     fn releasePages(d: *Driver) void {
         const from_ns = units.clock(.MONOTONIC);
+        d.hoverShown(0);
         defer d.idle = .{ from_ns, units.clock(.MONOTONIC) };
         const release_cpu = if (d.trace) units.clock(.THREAD_CPUTIME_ID) else 0;
         const release_flt = if (d.trace) units.faults(.thread) else 0;
@@ -1146,19 +1148,24 @@ pub const Driver = struct {
     }
 
     fn hoverShown(d: *Driver, ns: u64) void {
+        const gate: units.FrameGate =
+            if (@hasField(window.Window, "frames")) d.window.frames else .{};
+        const callback_ns = gate.vsync_ns orelse 0;
+        d.hovered.tell(callback_ns);
         const from_ns = d.interact.hover_ns;
-        if (from_ns == 0) return;
+        if (from_ns == 0 or ns == 0) return;
         d.interact.hover_ns = 0;
         if (d.tap_ns >= from_ns and d.tap_ns != never) return;
         const now_ns = units.clock(.MONOTONIC);
         const now_ms: u32 = @truncate(now_ns / std.time.ns_per_ms);
         const moved_ms = if (@hasField(window.Window, "moved_ms")) d.window.moved_ms else now_ms;
-        trace_lines.tellHover(from_ns, ns, now_ns, now_ms -% moved_ms);
-        if (now_ms -% moved_ms -% 4 > 96) return;
-        log.info("work before the late hover: {d} us, ended {d} us before it", .{
-            (d.idle[1] -| d.idle[0]) / std.time.ns_per_us,
-            (from_ns -| d.idle[1]) / std.time.ns_per_us,
-        });
+        d.hovered = .{
+            .at_ns = from_ns,
+            .marks = .{ ns, d.painter.begun_ns, now_ns },
+            .sent_ms = now_ms -% moved_ms,
+            .before_ns = callback_ns,
+            .idle = d.idle,
+        };
     }
 
     fn noteSent(d: *Driver) void {

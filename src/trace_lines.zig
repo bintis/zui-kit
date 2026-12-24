@@ -57,15 +57,39 @@ pub fn tellTap(tap_ns: u64, marks: [3]u64, from: Use, idle: [2]u64, glyphs_ns: u
     });
 }
 
-pub fn tellHover(from_ns: u64, start_ns: u64, now_ns: u64, sent_ms: u32) void {
-    const us = std.time.ns_per_us;
-    const took_us = (now_ns -| from_ns) / us;
-    const late = took_us > 3000 or (sent_ms > 3 and sent_ms <= 100);
-    if (!late or took_us > (@as(u64, sent_ms) + 1) * 1000) return;
-    const line = "hover at {d} ns: frame start {d}, present {d} us after the move, " ++
-        "sent {d} ms ago";
-    std.log.scoped(.app).info(line, .{ from_ns, (start_ns -| from_ns) / us, took_us, sent_ms });
-}
+pub const Hover = struct {
+    at_ns: u64 = 0,
+    marks: [3]u64 = @splat(0),
+    sent_ms: u32 = 0,
+    before_ns: u64 = 0,
+    idle: [2]u64 = @splat(0),
+
+    pub fn tell(h: *Hover, callback_ns: u64) void {
+        const from_ns = h.at_ns;
+        if (from_ns == 0) return;
+        defer h.at_ns = 0;
+        const us = std.time.ns_per_us;
+        const took_us = (h.marks[2] -| from_ns) / us;
+        const late = took_us > 3000 or (h.sent_ms > 3 and h.sent_ms <= 100);
+        const shown = callback_ns > h.marks[2];
+        const quick = callback_ns == 0 or (shown and callback_ns -| from_ns <= 4000 * us);
+        if ((!late and quick) or took_us > (@as(u64, h.sent_ms) + 1) * 1000) return;
+        const line = "hover at {d} ns: frame start {d}, present {d} us after the move, " ++
+            "sent {d} ms ago, paint {d}, frame callback {d} us after it (0: none yet), " ++
+            "callback before it {d} us earlier, idle work {d} us, ended {d} us before it";
+        std.log.scoped(.app).info(line, .{
+            from_ns,
+            (h.marks[0] -| from_ns) / us,
+            took_us,
+            h.sent_ms,
+            (h.marks[1] -| from_ns) / us,
+            if (shown) (callback_ns - from_ns) / us else 0,
+            (from_ns -| h.before_ns) / us,
+            (h.idle[1] -| h.idle[0]) / us,
+            (from_ns -| h.idle[1]) / us,
+        });
+    }
+};
 
 threadlocal var rested: [2]u64 = @splat(0);
 
