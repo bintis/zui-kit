@@ -4,7 +4,8 @@ const std = @import("std");
 const c = @import("text_c");
 const paint = @import("../paint/paint.zig");
 const Fonts = @import("fonts.zig").Fonts;
-const Layout = @import("lines.zig").Layout;
+const lines = @import("lines.zig");
+const Layout = lines.Layout;
 const units = @import("../units.zig");
 const outlines = @import("outline.zig");
 const raster = @import("raster.zig");
@@ -336,22 +337,34 @@ pub const Atlas = struct {
         };
     }
 
-    pub fn draw(a: *Atlas, l: *Layout, origin: [2]f32, size: f32, color: Color, ahead: bool) void {
+    pub fn draw(
+        a: *Atlas,
+        l: *Layout,
+        cut: ?lines.Cut,
+        origin: [2]f32,
+        size: f32,
+        color: Color,
+        ahead: bool,
+    ) void {
         const scale = a.painter.scale;
         const build = a.painter.scene.textures.builds[a.painter.scene.index];
         if (build != a.build) a.spent = 0;
         a.build = build;
         const size26 = a.sized(size);
-        const glyphs = l.glyphs;
-        const stamp = a.stamp ^ (@as(u64, size26) << 40);
-        if (l.stamp != stamp or l.slots.len != glyphs.len) {
-            if (l.slots.len != glyphs.len) l.slots = a.gpa.alloc(Slot, glyphs.len) catch return;
+        const end = if (cut) |part| part.glyphs else l.glyphs.len;
+        const tail = if (cut) |part| part.tail else null;
+        const count = end + @intFromBool(tail != null);
+        const drawn_as: u64 = if (tail != null) count else 0;
+        const mark = (@as(u64, size26) << 40) ^ (drawn_as << 20);
+        const stamp = a.stamp ^ mark;
+        if (l.stamp != stamp or l.slots.len == 0) {
+            if (l.slots.len == 0) l.slots = a.gpa.alloc(Slot, l.glyphs.len + 1) catch return;
             var open: usize = 0;
             const spare = !ahead or a.spent < glyph_budget_ns;
-            for (0..3) |pass| if (pass == 0 or (open != 0 and spare)) for (0..glyphs.len) |step| {
+            for (0..3) |pass| if (pass == 0 or (open != 0 and spare)) for (0..count) |step| {
                 if (step == 0) open = 0;
-                const at = if (pass == 1) glyphs.len - 1 - step else step;
-                const g = &glyphs[at];
+                const at = if (pass == 1) count - 1 - step else step;
+                const g = if (at < end) &l.glyphs[at] else &tail.?;
                 const held = &l.slots[at];
                 if (pass != 0 and held.page != -1) continue;
                 const key = keyOf(g.face, g.id, size26);
@@ -374,25 +387,26 @@ pub const Atlas = struct {
                 open += @intFromBool(held.page == -1);
                 if (held.page >= 0) a.pages.items[@intCast(held.page)].drawn = a.build;
             };
-            const kept = a.stamp ^ (@as(u64, size26) << 40) == stamp and open == 0;
+            const kept = a.stamp ^ mark == stamp and open == 0;
             a.torn = a.torn or !kept;
             l.stamp = if (kept) stamp else 0;
             if (open != 0 and !spare) return a.post(l, size, false);
         }
         var home: i16 = -1;
         var mixed = false;
-        for (l.slots) |slot| {
+        for (l.slots[0..count]) |slot| {
             if (slot.page < 0) continue;
             mixed = mixed or (home != -1 and home != slot.page);
             home = slot.page;
         }
         if (home < 0) return;
-        a.quads.ensureTotalCapacity(a.gpa, glyphs.len) catch return;
+        a.quads.ensureTotalCapacity(a.gpa, count) catch return;
         for (a.pages.items, 0..) |*page, index| {
             if (!page.live or (!mixed and index != home)) continue;
             a.quads.clearRetainingCapacity();
-            for (glyphs, l.slots) |g, slot| {
+            for (l.slots[0..count], 0..) |slot, at| {
                 if (slot.page != index) continue;
+                const g = if (at < end) &l.glyphs[at] else &tail.?;
                 const gx = @round((origin[0] + g.x) * scale);
                 const gy = @round((origin[1] + g.y) * scale);
                 a.quads.appendAssumeCapacity(.{

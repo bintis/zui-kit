@@ -306,10 +306,27 @@ pub const Text = struct {
     ) [2]f32 {
         const count = if (style.size > 0) t.layouts.count() else 0;
         const base = if (key != 0) key else styleKey(bytes, style);
-        const l = t.laid(base, bytes, width, 0, style) orelse return .{ 0, 0 };
+        const single = style.writing_mode == .horizontal and !style.wrap;
+        const l, const cut = t.fitted(base, bytes, .{ width, 0 }, single, style) orelse
+            return .{ 0, 0 };
         const soon = t.foreseen == t.turn;
         if (soon or t.layouts.count() != count) t.atlas.post(l, style.size, soon);
-        return .{ l.width, l.height };
+        return .{ if (cut) |part| part.width else l.width, l.height };
+    }
+
+    fn fitted(
+        t: *Text,
+        base: u64,
+        bytes: []const u8,
+        box: [2]f32,
+        loose: bool,
+        style: *const Style,
+    ) ?struct { *Layout, ?lines.Cut } {
+        if (loose) {
+            const l = t.laid(base, bytes, std.math.inf(f32), 0, style) orelse return null;
+            if (lines.fit(l, box, style.wrap)) |cut| return .{ l, cut };
+        }
+        return .{ t.laid(base, bytes, box[0], box[1], style) orelse return null, null };
     }
 
     pub fn draw(t: *Text, bytes: []const u8, rect: Rect, style: *const Style) void {
@@ -320,24 +337,14 @@ pub const Text = struct {
         const alpha = style.color[3] * style.alpha;
         if (bytes.len == 0 or !(rect.w > 0) or !(rect.h > 0) or !(alpha > 0)) return;
         const base = if (key != 0) key else styleKey(bytes, style);
-        const direct = style.alignment == .start and !style.wrap;
         const flat = style.writing_mode == .horizontal;
-        const free = if (!direct and flat)
-            t.laid(base, bytes, std.math.inf(f32), 0, style)
-        else
-            null;
-        const fits = if (free) |f| f.width <= rect.w + 0.0625 and f.height <= rect.h else false;
         const box: [2]f32 = if (flat) .{ rect.w, rect.h } else .{ rect.h, rect.w };
-        const l = if (fits) free.? else t.laid(base, bytes, box[0], box[1], style) orelse return;
-        const shift: f32 = if (fits) (rect.w - l.width) * @as(f32, switch (style.alignment) {
-            .start => 0,
-            .center => 0.5,
-            .end => 1,
-        }) else 0;
+        const l, const cut = t.fitted(base, bytes, box, flat, style) orelse return;
+        const shift = if (cut) |part| lines.indent(style, rect.w, part.width) else 0;
         var color = style.color;
         color[3] = alpha;
         const origin: [2]f32 = .{ rect.x + shift, rect.y + top(l, rect.h, style) };
-        t.atlas.draw(l, origin, style.size, color, t.ahead);
+        t.atlas.draw(l, cut, origin, style.size, color, t.ahead);
     }
 
     pub fn hit(t: *Text, bytes: []const u8, size: [2]f32, style: *const Style, point: [2]f32) u32 {
@@ -572,7 +579,7 @@ test "a limited layout from the unlimited layout has the positions of a new shap
                 .line_height = if (spacing == 0) 0 else 18.85,
                 .language = "zh-CN",
             };
-            _ = t.layout(bytes, inf, 0, &style) orelse return error.SkipZigTest;
+            const free = t.layout(bytes, inf, 0, &style) orelse return error.SkipZigTest;
             const shapes = units.work.shapes;
             const slack: f32 = if (alignment == .start or spacing == 0) 0 else 0.001;
             for ([_]f32{ 0, 8, 37.5, 90, 160, 1000 }) |limit| {
@@ -582,6 +589,16 @@ test "a limited layout from the unlimited layout has the positions of a new shap
                 const want = try lines.build(gpa, arena, &shaped.?, bytes, &style, limit, 4);
                 defer want.destroy(gpa);
                 try expectPlaced(want, got, slack);
+                const cut = lines.fit(free, .{ limit, 0 }, false) orelse continue;
+                try std.testing.expectEqual(want.width, cut.width);
+                const tail = @intFromBool(cut.tail != null);
+                try std.testing.expectEqual(want.glyphs.len, cut.glyphs + tail);
+                for (want.glyphs, 0..) |a, at| {
+                    const b = if (at < cut.glyphs) free.glyphs[at] else cut.tail.?;
+                    try std.testing.expectApproxEqAbs(a.x, b.x + want.lines[0].x, 0.001);
+                    try std.testing.expectEqual(a.y, b.y);
+                    try std.testing.expectEqual([2]u32{ a.face, a.id }, [2]u32{ b.face, b.id });
+                }
             }
             try std.testing.expectEqual(shapes, units.work.shapes);
         }
