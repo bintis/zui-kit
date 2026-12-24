@@ -262,6 +262,13 @@ pub const Text = struct {
         return built;
     }
 
+    pub fn warm(t: *Text, bytes: []const u8, style: *const Style) void {
+        if (!std.unicode.utf8ValidateSlice(bytes)) return;
+        _ = t.scratch.reset(.retain_capacity);
+        const arena = t.scratch.allocator();
+        _ = shape.shape(&t.fonts, t.buffer, arena, bytes, style) catch return;
+    }
+
     fn area(t: *Text, bytes: []const u8, width: f32, height: f32, style: *const Style) ?*Layout {
         const flip = style.writing_mode != .horizontal;
         return t.layout(bytes, if (flip) height else width, if (flip) width else height, style);

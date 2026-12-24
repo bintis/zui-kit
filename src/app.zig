@@ -897,6 +897,7 @@ pub const Driver = struct {
             d.window.presented(false);
             d.window.draw_now = true;
             d.due_ns = @min(d.due_ns, held_ns);
+            pointer.warm(i);
             return d.events.armAt(d.change_timer, d.due_ns);
         }
         const asked_ns = @max(i.input_ns, i.hover_ns);
