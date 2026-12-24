@@ -1892,7 +1892,7 @@ pub const Layout = struct {
         const was = units.meter.enter(.layout);
         defer _ = units.meter.enter(was);
         const begun = units.clock(.THREAD_CPUTIME_ID);
-        defer paint.Painter.work[0] += units.clock(.THREAD_CPUTIME_ID) -| begun;
+        defer list.tellSlow(begun, task.list.len);
         const n = task.list.len;
         const boxes = out.alloc(Box, n) catch return &.{};
         @memset(boxes, .{});
