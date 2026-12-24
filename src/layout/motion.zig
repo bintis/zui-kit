@@ -129,6 +129,13 @@ const Look = struct {
     tone: [2]f32 = .{ 1, 1 },
 };
 
+pub fn resizes(s: *const types.Style) bool {
+    const m = s.motion orelse return false;
+    const grows = if (m.hover) |h| h.grow[0] != 0 or h.grow[1] != 0 else false;
+    const moved = m.layout != null or m.timeline != null or m.enter != null or m.exit != null;
+    return grows or moved or s.scale != null;
+}
+
 pub fn lookOf(p: Pose, goal: Pose) Look {
     const x = p.rect.x + p.translation[0] - goal.rect.x - goal.translation[0];
     const y = p.rect.y + p.translation[1] - goal.rect.y - goal.translation[1];

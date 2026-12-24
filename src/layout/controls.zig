@@ -453,6 +453,19 @@ fn drawToggle(
     p.eased(0, null);
 }
 
+fn emblem(p: *Painter, n: *const Node, r: Rect, tone: units.Color) void {
+    const s = n.style;
+    const pt = paintOf(n);
+    const sy = pt.symbol orelse return;
+    const pad = layout.padEdges(s);
+    const lead = iconLeads(n) and !pt.hide_label and n.label.len > 0;
+    const fit = @min(r.w - pad[1] - pad[3], r.h - pad[0] - pad[2]);
+    const side = if (lead) tokens.size.lead_icon else fit;
+    const inset: [2]f32 = .{ if (lead) pad[3] else (r.w - side) / 2, (r.h - side) / 2 };
+    const spot: Rect = .{ .x = r.x + inset[0], .y = r.y + inset[1], .w = side, .h = side };
+    p.symbol(sy, spot, tone);
+}
+
 pub fn draw(
     p: *Painter,
     texts: *text.Text,
@@ -525,15 +538,11 @@ pub fn draw(
     if (wet) tone = liquid.inked(p, r, tone);
     for (pt.gradients) |g| p.gradient(r, rad, g);
     if (pt.image) |url| _ = p.picture(url, r, pt.image_fit, rad, 1, false);
-    if (pt.symbol) |sy| {
-        const pad = layout.padEdges(s);
-        const lead = iconLeads(n) and !pt.hide_label and n.label.len > 0;
-        const fit = @min(r.w - pad[1] - pad[3], r.h - pad[0] - pad[2]);
-        const side = if (lead) tokens.size.lead_icon else fit;
-        const inset: [2]f32 = .{ if (lead) pad[3] else (r.w - side) / 2, (r.h - side) / 2 };
-        const spot: Rect = .{ .x = r.x + inset[0], .y = r.y + inset[1], .w = side, .h = side };
-        p.symbol(sy, spot, tone);
-    }
+    const covers = if (n.widget == .image)
+        n.widget.image.opacity >= 1 and pt.image_fit != .contain
+    else
+        false;
+    if (!covers) emblem(p, n, r, tone);
     if (pt.polyline.len > 0) p.polyline(pt.polyline, r, s.foreground, 1.5);
     if (!dressed and (s.border > 0 or (eased and !pt.thumb))) {
         p.eased(tag +% 6, pace);
@@ -543,7 +552,10 @@ pub fn draw(
     const ring: Rect = .{ .x = r.x - 1, .y = r.y - 1, .w = r.w + 2, .h = r.h + 2 };
     const wider = rad + @as(@Vector(4, f32), @splat(1));
     switch (n.widget) {
-        .image => |im| _ = p.picture(im.url, r, pt.image_fit, rad, im.opacity, im.flip_y),
+        .image => |im| {
+            const ready = p.picture(im.url, r, pt.image_fit, rad, im.opacity, im.flip_y);
+            if (covers and !ready) emblem(p, n, r, tone);
+        },
         .toggle => |w| if (wet) {
             liquid.toggle(p, scene, n, switchTrack(n, r), w.checked, state.pressed);
         } else drawToggle(p, scene, n, r, w.checked, tag, pace),

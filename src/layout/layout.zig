@@ -473,7 +473,7 @@ pub const Ctx = struct {
     fn textOf(c: *Ctx, i: u32) u64 {
         const n = &c.all[i];
         const m = &c.dmemo[i];
-        const due = m.text == 0 and n.label.len > 0;
+        const due = m.text == 0 and controls.labelled(n);
         if (due) m.text = text.Text.styleKey(n.label, &controls.textStyle(n));
         return m.text;
     }
@@ -1253,6 +1253,7 @@ pub const Ctx = struct {
         const top = org[1] - scr[1] + pass.shift[1];
         const lift: f32 = if (shown) |rows| c.lifted(i, fl, rows, top, pass) else 0;
         var band_scroll: f32 = 0;
+        var prior: ?u32 = null;
         for (k, fl.frames) |kid, f| {
             const row = c.all[kid].row;
             if (shown) |rows| {
@@ -1278,7 +1279,9 @@ pub const Ctx = struct {
                 y = @min(@max(y, st.top), @max(y, ch - scr[1] - f.h));
             }
             const x = org[0] + f.x - scr[0];
+            if (prior) |from| list.lend(c, from, kid);
             c.place(kid, .{ .x = x, .y = org[1] + y, .w = f.w, .h = f.h }, held);
+            if (shown != null and c.all[i].style.wrap) prior = kid;
             if (shown != null) c.remember(kid);
             const table = c.all[kid].widget == .window_list and !c.all[kid].style.row;
             const headed = table and c.all[kid].widget.window_list.columns.len > 0;
@@ -1475,7 +1478,6 @@ pub const Ctx = struct {
         var live = true;
         var hidden = pass.hidden;
         var frame = pass.frame;
-        var own = pass.frame;
         var local = pass.local;
         if (s.motion) |m| {
             const e = c.moveOf(i);
@@ -1520,7 +1522,8 @@ pub const Ctx = struct {
             .w = size[0],
             .h = size[1],
         };
-        if (s.motion != null or s.rotation != null) {
+        var own = frame;
+        if (s.rotation != null or motion.resizes(s)) {
             const o = s.origin orelse [2]f32{ 0.5, 0.5 };
             const at = [2]f32{ shown.x + shown.w * o[0], shown.y + shown.h * o[1] };
             const r = std.math.degreesToRadians(s.rotation orelse 0);

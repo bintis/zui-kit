@@ -3,6 +3,9 @@
 
 const std = @import("std");
 const units = @import("units.zig");
+const us = std.time.ns_per_us;
+const tap_late_ns = 2 * std.time.ns_per_ms;
+const hover_late_ns = 3 * std.time.ns_per_ms;
 
 pub fn writeFrame(
     w: *std.Io.Writer,
@@ -33,29 +36,75 @@ pub const Use = struct {
     }
 };
 
-pub fn tellTap(tap_ns: u64, marks: [3]u64, from: Use, idle: [2]u64, glyphs_ns: u64) void {
-    const us = std.time.ns_per_us;
-    const now_ns = units.clock(.MONOTONIC);
-    if (now_ns -| tap_ns <= 2 * std.time.ns_per_ms) return;
-    const line = "tap at {d} ns: frame {d}, paint {d}, sent {d}, present {d} us after it, " ++
-        "idle work {d} us, ended {d} us before it, cpu {d}, glyphs {d} us, " ++
-        "{d} pages read, {d} sleeps, {d} times put off the CPU";
-    const use: Use = .now();
-    std.log.scoped(.app).info(line, .{
-        tap_ns,
-        (marks[0] -| tap_ns) / us,
-        (marks[1] -| tap_ns) / us,
-        (marks[2] -| tap_ns) / us,
-        (now_ns -| tap_ns) / us,
-        (idle[1] -| idle[0]) / us,
-        (tap_ns -| idle[1]) / us,
-        (use.cpu_ns -| from.cpu_ns) / us,
-        glyphs_ns / us,
-        use.read -| from.read,
-        use.turns[0] -| from.turns[0],
-        use.turns[1] -| from.turns[1],
-    });
-}
+pub const Turn = struct {
+    began_us: u64 = 0,
+    image: [2]u64 = @splat(0),
+    took: units.Meter.Spent = .initFill(0),
+    read: units.Meter.Spent = .initFill(0),
+
+    pub fn format(t: Turn, w: *std.Io.Writer) std.Io.Writer.Error!void {
+        const line = "; turn began {d} us before it, {d} us of CPU in {d} us since the last image";
+        try w.print(line, .{ t.began_us, t.image[0], t.image[1] });
+        for (std.enums.values(units.Phase)) |phase| {
+            const part = .{ phase, t.took.get(phase) / us, t.read.get(phase) };
+            if (part[1] + part[2] != 0) try w.print(", {t} {d} us {d} read", part);
+        }
+    }
+};
+
+pub const Trail = struct {
+    turns: [2]u64 = @splat(0),
+    before: [2]u64 = @splat(0),
+    use: Use = .{},
+    hovered: Hover = .{},
+
+    pub fn begin(t: *Trail, turn_ns: u64, tap_ns: u64, hover_ns: u64) void {
+        if (tap_ns != 0) {
+            t.use, t.turns[0] = .{ .now(), turn_ns };
+            units.parts.start(tap_ns, tap_ns +| tap_late_ns);
+        } else if (hover_ns > turn_ns) {
+            t.turns[1] = turn_ns;
+            units.parts.start(hover_ns, hover_ns + hover_late_ns);
+        }
+    }
+
+    pub fn shown(t: *Trail, hovered: Hover, now: [2]u64) void {
+        const same = hovered.marks[0] <= hovered.at_ns;
+        t.hovered = hovered;
+        t.hovered.turn = t.turnOf(hovered.at_ns, if (same) hovered.marks[0] else t.turns[1], now);
+    }
+
+    fn turnOf(t: *const Trail, from_ns: u64, turn_ns: u64, now: [2]u64) Turn {
+        var turn: Turn = .{ .began_us = (from_ns -| turn_ns) / us };
+        for (&turn.image, now, t.before) |*spent, at, was| spent.* = (at -| was) / us;
+        if (units.parts.due_ns != 0) turn.took, turn.read = .{ units.parts.took, units.parts.read };
+        return turn;
+    }
+
+    pub fn tellTap(t: *const Trail, tap_ns: u64, marks: [3]u64, idle: [2]u64, glyphs: u64) void {
+        const now_ns = units.clock(.MONOTONIC);
+        if (now_ns -| tap_ns <= tap_late_ns) return;
+        const line = "tap at {d} ns: frame {d}, paint {d}, sent {d}, present {d} us after it, " ++
+            "idle work {d} us, ended {d} us before it, cpu {d}, glyphs {d} us, " ++
+            "{d} pages read, {d} sleeps, {d} times put off the CPU{f}";
+        const use: Use = .now();
+        std.log.scoped(.app).info(line, .{
+            tap_ns,
+            (marks[0] -| tap_ns) / us,
+            (marks[1] -| tap_ns) / us,
+            (marks[2] -| tap_ns) / us,
+            (now_ns -| tap_ns) / us,
+            (idle[1] -| idle[0]) / us,
+            (tap_ns -| idle[1]) / us,
+            (use.cpu_ns -| t.use.cpu_ns) / us,
+            glyphs / us,
+            use.read -| t.use.read,
+            use.turns[0] -| t.use.turns[0],
+            use.turns[1] -| t.use.turns[1],
+            t.turnOf(tap_ns, t.turns[0], .{ t.use.cpu_ns, tap_ns }),
+        });
+    }
+};
 
 pub const Hover = struct {
     at_ns: u64 = 0,
@@ -63,30 +112,34 @@ pub const Hover = struct {
     sent_ms: u32 = 0,
     before_ns: u64 = 0,
     idle: [2]u64 = @splat(0),
+    turn: Turn = .{},
+
+    fn late(h: *const Hover) bool {
+        const slow = h.marks[2] -| h.at_ns > hover_late_ns;
+        return slow or (h.sent_ms > 3 and h.sent_ms <= 100);
+    }
 
     pub fn tell(h: *Hover, callback_ns: u64) void {
         const from_ns = h.at_ns;
         if (from_ns == 0) return;
         defer h.at_ns = 0;
-        const us = std.time.ns_per_us;
-        const took_us = (h.marks[2] -| from_ns) / us;
-        const late = took_us > 3000 or (h.sent_ms > 3 and h.sent_ms <= 100);
         const shown = callback_ns > h.marks[2];
         const quick = callback_ns == 0 or (shown and callback_ns -| from_ns <= 4000 * us);
-        if ((!late and quick) or took_us > (@as(u64, h.sent_ms) + 1) * 1000) return;
+        if (!h.late() and quick) return;
         const line = "hover at {d} ns: frame start {d}, present {d} us after the move, " ++
             "sent {d} ms ago, paint {d}, frame callback {d} us after it (0: none yet), " ++
-            "callback before it {d} us earlier, idle work {d} us, ended {d} us before it";
+            "callback before it {d} us earlier, idle work {d} us, ended {d} us before it{f}";
         std.log.scoped(.app).info(line, .{
             from_ns,
             (h.marks[0] -| from_ns) / us,
-            took_us,
+            (h.marks[2] -| from_ns) / us,
             h.sent_ms,
             (h.marks[1] -| from_ns) / us,
             if (shown) (callback_ns - from_ns) / us else 0,
             (from_ns -| h.before_ns) / us,
             (h.idle[1] -| h.idle[0]) / us,
             (from_ns -| h.idle[1]) / us,
+            h.turn,
         });
     }
 };
@@ -155,6 +208,20 @@ test "a frame trace line keeps its seven leading fields, names each phase, then 
     };
     try writeFrame(&w, @splat(most), &spent, full, top);
     try std.testing.expect(std.mem.endsWith(u8, w.buffered(), "\n"));
+}
+
+test "a late input line names the part that waited while the pages were read" {
+    var parts: units.Parts = .{ .seen = 5 };
+    parts.start(units.clock(.MONOTONIC) -| std.time.ns_per_s, 1);
+    parts.phase = .layout;
+    parts.saw(7);
+    parts.phase = .paint;
+    parts.saw(7);
+    var buffer: [256]u8 = undefined;
+    const turn: Turn = .{ .began_us = 40, .read = parts.read };
+    const told = try std.mem.print(&buffer, "{f}", .{turn});
+    try std.testing.expect(std.mem.startsWith(u8, told, "; turn began 40 us before it"));
+    try std.testing.expect(std.mem.endsWith(u8, told, "since the last image, layout 0 us 2 read"));
 }
 
 test "a memory trace line ends with the heap values, the kit owners and the notes of the host" {

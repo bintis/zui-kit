@@ -176,8 +176,7 @@ pub const Driver = struct {
     wide_ns: u64 = never,
     widened: bool = false,
     tap_ns: u64 = never,
-    tap_use: trace_lines.Use = .{},
-    hovered: trace_lines.Hover = .{},
+    trail: trace_lines.Trail = .{},
     cost_ns: u64 = 0,
     insets: [4]f32 = @splat(0),
     keyboard: units.Rect = .{},
@@ -288,9 +287,10 @@ pub const Driver = struct {
 
     pub fn requestFrame(d: *Driver) void {
         if (d.ready and !d.detached) {
+            const i = d.interact;
+            if (i.passing and !d.stale) i.waited_ns = units.clock(.MONOTONIC) -| i.input_ns;
             d.stale = true;
             if (d.hidden) return d.armRelease(ahead_ms);
-            const i = d.interact;
             const tapped = i.scenes.len != 0 and d.tap_ns == i.input_ns and
                 units.clock(.MONOTONIC) < i.input_ns +| d.layout.lead_ns;
             if (i.waiting or tapped) d.window.draw_now = true;
@@ -842,7 +842,8 @@ pub const Driver = struct {
         }
         d.interact.event(arena, scaled);
         const taps = event == .press or event == .release or event == .key;
-        if (taps) d.tap_ns, d.tap_use = .{ d.interact.input_ns, .now() };
+        if (taps) d.tap_ns = d.interact.input_ns;
+        d.trail.begin(d.events.now(), if (taps) d.tap_ns else 0, d.interact.hover_ns);
         if (event == .motion and d.painter.moving()) d.window.requestFrame(0);
         if (@hasField(window.Window, "frame_wanted")) {
             if (moved and !d.window.frame_wanted) d.moves = moves;
@@ -910,6 +911,8 @@ pub const Driver = struct {
             return d.window.requestFrame(loop.ceilMs(wait_ns));
         }
         d.due_ns = never;
+        const told = d.tap_ns != i.input_ns or d.fed_ns == d.tap_ns;
+        if (told and i.hover_ns == 0) units.parts.due_ns = 0;
         _ = units.meter.enter(.compose);
         defer _ = units.meter.enter(.event);
         const begun = units.meter.at_ns;
@@ -917,11 +920,17 @@ pub const Driver = struct {
         d.images.begin(d.interact, d.stale, d.tipped);
         d.tipped = false;
         d.painter.shown.drawn = false;
-        if (!d.interact.takeArrival() and !whole) return d.settle(d.interact.show(), begun, ns);
+        if (!whole) i.askLeft();
+        if (!i.takeArrival() and !whole) return d.settle(i.show(), begun, ns);
         if (d.decoder) |q| q.paint +%= 1;
         d.interact.texts.trimLayouts(384);
         if (!whole) return d.settle(d.interact.paint(), begun, ns);
         if (!d.arrange(style, ns)) return;
+        if (d.widened and i.stale and d.fed_ns == i.input_ns and i.hover_ns == 0) {
+            d.widened = false;
+            d.window.presented(false);
+            return d.window.requestFrame(0);
+        }
         if (d.sent[0] == 0) {
             d.ends[0] = units.clock(.THREAD_CPUTIME_ID);
             units.meter.submit_ns = 0;
@@ -1022,24 +1031,26 @@ pub const Driver = struct {
         const marks = [_]u64{ ns, d.painter.begun_ns, units.clock(.MONOTONIC) };
         if (@hasField(window.Window, "input_ns")) d.window.input_ns = d.interact.input_ns;
         d.window.presented(d.painter.shown.drawn);
-        if (d.widened) {
-            d.widened = false;
-            const line = "image after the reach grew, {d} us after the input: {d} areas " ++
-                "changed {any}, pictures missing before it {d}, in it {d}";
-            const at_us = (marks[2] -| d.interact.input_ns) / std.time.ns_per_us;
-            const count = if (d.painter.shown.drawn) d.painter.shown.rects.len else 0;
-            const areas = d.painter.shown.rects[0..@min(count, 4)];
-            const absent = &d.painter.absent;
-            log.info(line, .{ at_us, count, areas, absent[1].count, absent[0].count });
+        if (!d.painter.shown.drawn and marks[1] >= ns) {
+            const line = "paint with no image at {d} ns: {t}, reach grew {}, waits for an " ++
+                "image {}, {d} us after the input, took {d} us, {d} pictures missing";
+            const since_us = (marks[1] -| d.interact.input_ns) / std.time.ns_per_us;
+            const took_us = (marks[2] -| marks[1]) / std.time.ns_per_us;
+            const waits = d.painter.canvas.target.changed();
+            const absent = d.painter.absent[0].count;
+            const why = .{ d.images.next, d.widened, waits, since_us, took_us, absent };
+            log.info(line, .{marks[1]} ++ why);
         }
+        d.widened = false;
         if (d.painter.shown.drawn) {
             if (d.sent[0] == 0) d.noteSent();
             const tap = d.tap_ns == d.interact.input_ns and d.fed_ns != d.tap_ns;
-            if (tap) trace_lines.tellTap(d.tap_ns, marks, d.tap_use, d.idle, d.text.atlas.spent);
+            if (tap) d.trail.tellTap(d.tap_ns, marks, d.idle, d.text.atlas.spent);
             d.images.sent(if (tap) d.tap_ns else 0, d.layout.lead_ns);
             d.fed_ns = d.interact.input_ns;
             d.moves.drew(ns, d.interact.passing);
             d.hoverShown(ns);
+            d.trail.before, units.parts.due_ns = .{ d.moves.shown, 0 };
         }
         defer if (d.painter.shown.drawn and !d.reported) {
             d.drawn, d.reported = .{ true, true };
@@ -1099,10 +1110,11 @@ pub const Driver = struct {
         if (left) d.interact.unhovered = false;
         if (d.layout.busy or due or left) d.stale = true;
         if (pending) d.interact.arrival = true;
-        const again = d.stale or d.interact.arrival or d.painter.moving();
+        const asked = d.interact.arrival or d.interact.owed;
+        const again = d.stale or asked or d.painter.moving();
         const step_ns = d.painter.shown.step_ns +| ns;
         const step_ms = loop.ceilMs(step_ns -| units.clock(.MONOTONIC));
-        const calm_view = again and !d.stale and !d.interact.arrival and d.painter.shown.drawn and
+        const calm_view = again and !d.stale and !asked and d.painter.shown.drawn and
             d.interact.glided_ns != d.interact.input_ns and
             d.layout.lead_ns -% 1 < 8 * std.time.ns_per_ms;
         const pace_ns = if (calm_view) motion.stepNs(d.painter.canvas) else 0;
@@ -1123,7 +1135,7 @@ pub const Driver = struct {
         if (again or d.retry()) {
             if (d.release_timer) |t| d.events.disarm(t);
             if (spare) return;
-            const blank = !d.painter.shown.drawn and !d.stale and !d.interact.arrival;
+            const blank = !d.painter.shown.drawn and !d.stale and !asked;
             const hovers = d.interact.hover_ns != 0;
             const waited_ns = ns -| @max(d.interact.input_ns, d.interact.hover_ns);
             const fresh = waited_ns < 4 * blank_frame_ms * std.time.ns_per_ms;
@@ -1149,7 +1161,7 @@ pub const Driver = struct {
         const gate: units.FrameGate =
             if (@hasField(window.Window, "frames")) d.window.frames else .{};
         const callback_ns = gate.vsync_ns orelse 0;
-        d.hovered.tell(callback_ns);
+        d.trail.hovered.tell(callback_ns);
         const from_ns = d.interact.hover_ns;
         if (from_ns == 0 or ns == 0) return;
         d.interact.hover_ns = 0;
@@ -1157,13 +1169,13 @@ pub const Driver = struct {
         const now_ns = units.clock(.MONOTONIC);
         const now_ms: u32 = @truncate(now_ns / std.time.ns_per_ms);
         const moved_ms = if (@hasField(window.Window, "moved_ms")) d.window.moved_ms else now_ms;
-        d.hovered = .{
+        d.trail.shown(.{
             .at_ns = from_ns,
             .marks = .{ ns, d.painter.begun_ns, now_ns },
             .sent_ms = now_ms -% moved_ms,
             .before_ns = callback_ns,
             .idle = d.idle,
-        };
+        }, d.moves.shown);
     }
 
     fn noteSent(d: *Driver) void {

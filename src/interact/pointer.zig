@@ -765,7 +765,11 @@ pub fn motion(i: *Interact, arena: Allocator, p: window.Pointer) void {
     if (ted.drag(i)) return;
     if (i.findRef(i.press)) |h| {
         if (comptime glass) pull(i, h);
-        if (isRange(&i.scenes[h.s].list[h.n])) return rangeAt(i, arena, h);
+        if (isRange(&i.scenes[h.s].list[h.n])) {
+            const run_ns = i.layout.lead_ns / 2 * 3;
+            i.first_run, i.gap_ns = .{ i.first_run or i.gap_ns > run_ns, 0 };
+            return rangeAt(i, arena, h);
+        }
     }
     dragMove(i, arena);
 }
@@ -799,8 +803,10 @@ pub fn scrollFrom(i: *Interact, from: Hit, delta: [2]f32, step: ?[2]f32) bool {
 }
 
 pub fn rowsDue(i: *Interact, now_ns: u64) ?u64 {
-    const until_ns = i.input_ns +| @min(rows_ns, commit_ns -| i.layout.paced[1]);
-    if (!i.layout.stale or now_ns >= until_ns) return null;
+    const sent_ns: u64 = if (i.drag.axis != null) commit_ns / 8 * 7 else commit_ns;
+    const until_ns = i.input_ns +| @min(rows_ns, sent_ns -| i.layout.paced[1]);
+    const late = i.drag.axis != null and i.input_ns +| i.waited_ns >= until_ns;
+    if (!i.layout.stale or late or now_ns >= until_ns) return null;
     if (i.layout.foresee(now_ns)) i.setScenes(i.scenes);
     for (i.scenes) |sc| for (sc.list) |*node| if (node.widget == .window_list) {
         const shown = i.layout.eyed(sc.id, node.id) orelse continue;

@@ -251,13 +251,13 @@ pub const Painter = struct {
         const use = work;
         work = @splat(0);
         const all_us = (p.image[0] - cpu) / us;
-        const paint_us = (sent_cpu - p.paint_cpu) / us;
+        const painted, const sent = .{ sent_cpu - p.paint_cpu, p.image[0] - sent_cpu };
+        const paint_us = painted / us;
         if (p.image[1] - ns > run_gap_ns) {
             p.tellRun(ns);
             p.run = .{ .from_ns = p.image[1] };
         } else {
             const before = p.paint_cpu -| cpu;
-            const painted, const sent = .{ sent_cpu - p.paint_cpu, p.image[0] - sent_cpu };
             const whole = p.image[0] - cpu;
             const parts = [_]u64{ whole, before, painted, sent, use[0], use[2], use[3] };
             p.run.cpu += @as(@Vector(7, u64), parts);
@@ -278,7 +278,7 @@ pub const Painter = struct {
             (p.image[1] - ns) / us,
             (p.paint_cpu -| cpu) / us,
             paint_us,
-            (p.image[0] - sent_cpu) / us,
+            sent / us,
             p.image[2] - faults,
             use[0] / us,
             use[1],
