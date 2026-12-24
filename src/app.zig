@@ -924,6 +924,7 @@ pub const Driver = struct {
         d.interact.texts.trimLayouts(384);
         if (!whole) return d.settle(d.interact.paint(), begun, ns);
         if (!d.arrange(style, ns)) return;
+        if (pointer.parks(i) and !d.arrange(style, ns)) return;
         const rested = d.fed_ns == i.input_ns and i.hover_ns == 0;
         if (d.widened and rested and (i.stale or i.wanting)) {
             d.widened, i.arrival = .{ false, true };
@@ -952,6 +953,7 @@ pub const Driver = struct {
             scenes.capacity = pages + 1;
             arena = d.overlay_arena.allocator();
         } else {
+            if (d.stale) d.layout.unparkViews();
             if (d.layout.stale and d.layout.foresee(ns)) d.interact.setScenes(d.interact.scenes);
             d.interact.texts.turn +%= 1;
             d.stale = false;
@@ -1045,7 +1047,7 @@ pub const Driver = struct {
             if (tap) d.trail.tellTap(d.tap_ns, marks, d.idle, d.text.atlas.spent);
             d.images.sent(if (tap) d.tap_ns else 0, d.layout.lead_ns);
             d.fed_ns = d.interact.input_ns;
-            const lacking = pointer.lacks(d.interact);
+            const lacking = pointer.lacks(d.interact) or pointer.owes(d.interact);
             d.moves.drew(ns, d.interact.passing, lacking, d.callbackNs());
             d.hoverShown(ns);
             d.trail.before, units.parts.due_ns = .{ d.moves.shown, 0 };

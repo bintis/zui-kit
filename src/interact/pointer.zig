@@ -49,8 +49,7 @@ pub const Drag = struct {
 pub const rows_ns = 1700 * std.time.ns_per_us;
 pub const covers_ns = 2 * std.time.ns_per_ms;
 pub const answer_ns = 1500 * std.time.ns_per_us;
-pub const bare_ns = 100 * std.time.ns_per_ms;
-const commit_ns = 3200 * std.time.ns_per_us;
+pub const bare_ns = 32 * std.time.ns_per_ms;
 const edge_zone = [2]f32{ -1, 8 };
 const move_slop: f32 = 4;
 const widths = [2]f32{ 44, 640 };
@@ -805,22 +804,21 @@ pub fn scrollFrom(i: *Interact, from: Hit, delta: [2]f32, step: ?[2]f32) bool {
 }
 
 pub fn rowsDue(i: *Interact, now_ns: u64) ?u64 {
-    const dragged = i.drag.axis != null;
-    const most_ns = if (dragged) rows_ns else commit_ns -| i.layout.paced[1];
-    const until_ns = i.input_ns +| @min(rows_ns, most_ns);
-    const late = dragged and i.waited_ns >= rows_ns;
-    if (!i.layout.stale or late or now_ns >= until_ns) return null;
-    if (i.layout.foresee(now_ns)) i.setScenes(i.scenes);
-    return if (lacks(i)) until_ns else null;
+    const until_ns = i.input_ns +| rows_ns;
+    const late = now_ns >= until_ns or (i.drag.axis != null and i.waited_ns >= rows_ns);
+    if (i.layout.stale and i.layout.foresee(now_ns)) i.setScenes(i.scenes);
+    if (i.layout.stale and !late) return if (lacks(i)) until_ns else null;
+    _ = waitsRows(i);
+    return null;
 }
 
 pub fn waitsRows(i: *Interact) bool {
-    const lacking = (i.lack_ns != 0 or i.layout.paced[0] != 0) and lacks(i);
+    const lacking = (i.lack_ns != 0 or i.layout.paced != 0) and lacks(i);
     const now_ns = units.clock(.MONOTONIC);
     if (lacking and i.lack_ns == 0) i.lack_ns = now_ns;
     i.bare = lacking and now_ns < i.lack_ns +| bare_ns;
-    i.arrival = i.arrival or i.bare;
-    if (lacking) return i.bare;
+    i.arrival, i.stale = .{ i.arrival or i.bare, i.stale or i.bare };
+    if (lacking or (i.lack_ns != 0 and owes(i))) return i.bare;
     if (i.lack_ns != 0) log.info("an image waited {d} us for its rows, {d} us after the input", .{
         (now_ns - i.lack_ns) / std.time.ns_per_us,
         (now_ns -| i.input_ns) / std.time.ns_per_us,
@@ -830,13 +828,21 @@ pub fn waitsRows(i: *Interact) bool {
 }
 
 pub fn lacks(i: *const Interact) bool {
-    for (i.scenes) |sc| for (sc.list) |*node| if (node.widget == .window_list) {
-        const shown = i.layout.eyed(sc.id, node.id) orelse continue;
-        const have = node.widget.window_list.ranges;
-        const got = if (have.len != 0) have[0] else continue;
-        if (shown[0] < got.start or shown[1] > got.start + got.len) return true;
-    };
+    for (i.scenes) |sc| if (i.layout.lacksRows(sc.id)) return true;
     return false;
+}
+
+pub fn owes(i: *const Interact) bool {
+    for (i.scenes) |sc| if (i.layout.owesGoal(sc.id)) return true;
+    return false;
+}
+
+pub fn parks(i: *Interact) bool {
+    if (i.lack_ns == 0 or units.clock(.MONOTONIC) < i.lack_ns +| bare_ns) return false;
+    var stays = false;
+    for (i.scenes) |sc| stays = i.layout.parkView(sc.id) or stays;
+    i.stale = i.stale or stays;
+    return stays;
 }
 
 pub fn files(i: *Interact, arena: Allocator, paths: []const []const u8) void {

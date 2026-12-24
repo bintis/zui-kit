@@ -104,6 +104,9 @@ pub const Entry = struct {
     anchor: u64 = 0,
     generation: u64 = std.math.maxInt(u64),
     rows: ?Rows = null,
+    have: [2]u64 = .{ 0, std.math.maxInt(u64) },
+    goal: ?f32 = null,
+    kept: f32 = 0,
     base: [2]f32 = .{ 0, 0 },
     reach: [2][2]f32 = .{ .{ 0, 0 }, .{ 0, 0 } },
     way: [2]f32 = .{ 0, 0 },
@@ -229,7 +232,9 @@ pub fn aim(e: *Entry, ax: usize, now: f64, dense: ?f32) void {
         @abs(e.base[ax] - to) <= view and lo <= to and to <= hi;
     if (!held) e.base[ax] = if (e.pinned) e.scroll[ax] else to;
     const way: f32 = if (e.paused and dense != null) e.way[ax] else 0;
-    const low, const high = .{ @min(e.scroll[ax], e.base[ax]), @max(e.scroll[ax], e.base[ax]) };
+    const wish = if (ax == 1) list.nearGoal(e) orelse e.base[ax] else e.base[ax];
+    const low = @min(e.scroll[ax], e.base[ax], wish);
+    const high = @max(e.scroll[ax], e.base[ax], wish);
     const cap = if ((dense orelse 0) > 0) view / 4 else inf;
     const wide = @min(@max(0, room - (high - low)) / 2 + 1, cap);
     const free: f32 = if (e.paused) wide else if (e.rested) @min(wide, view / 4) else 0;
@@ -1164,13 +1169,14 @@ pub const Ctx = struct {
             const wl = &n.widget.window_list;
             if (e.generation != wl.generation) {
                 e.generation = wl.generation;
-                e.scroll = .{ 0, 0 };
+                e.scroll, e.goal = .{ .{ 0, 0 }, null };
                 for (&e.glide) |*g| g.active = false;
             }
             if (wl.per_row > 0) {
                 const step = @abs(e.geo.pitch - fl.geo.pitch);
                 if (e.rows) |r| if (e.geo.cols != fl.geo.cols or step > 0.5) {
                     e.scroll[a] = c.l.snap(list.start(fl.geo, r.first) + space[0][a]);
+                    e.goal = null;
                     for (&e.glide) |*g| g.active = false;
                 };
             }
@@ -1185,7 +1191,7 @@ pub const Ctx = struct {
             const got = if (at == i) c.locateIn(i, fl, null) else c.kidSpot(at, fr, null);
             e = c.entry(i);
             const spot = got orelse continue;
-            e.anchor = an.request;
+            e.anchor, e.goal = .{ an.request, null };
             e.scroll[a] = c.l.snap((if (a == 0) spot.x else spot.y) + an.offset + space[0][a]);
             for (&e.glide) |*g| g.active = false;
         };
@@ -1207,11 +1213,13 @@ pub const Ctx = struct {
                 goal = sp[0] - (size - sp[1]) * f.@"align";
             };
         };
+        if (goal == null) list.advanceGoal(c.l, c.scene, hash(0, n.id), e, c.now);
         current(e, now);
         for (0..2) |ax| e.scroll[ax] = std.math.clamp(e.scroll[ax], 0, limit[ax]);
         if (goal) |g| {
             const to = std.math.clamp(c.l.snap(g), 0, limit[a]);
             const jump = c.l.reduced or resized;
+            list.leavePlace(c.l, c.scene, hash(0, n.id), e);
             if (jump) e.scroll[a] = to;
             e.drift = true;
             if (!e.glide[a].active) e.glide[a].to = e.scroll[a];
@@ -1672,7 +1680,7 @@ pub const Layout = struct {
     due: f64 = std.math.inf(f64),
     busy: bool = false,
     lead_ns: u64 = 0,
-    paced: [2]u64 = .{ 0, 0 },
+    paced: u64 = 0,
     motions: std.ArrayList(paint.Motion) = .empty,
     hover: Marked = .{},
     host: Marked = .{},
@@ -1777,9 +1785,16 @@ pub const Layout = struct {
         }
     }
 
-    fn follow(l: *Layout, e: *Entry, before: [2]f32, at_ns: u64, glide: bool) void {
+    pub fn follow(
+        l: *Layout,
+        e: *Entry,
+        before: [2]f32,
+        at_ns: u64,
+        glide: bool,
+        whole: bool,
+    ) void {
         var target = e.scroll;
-        var inside = e.tags[0] != 0;
+        var inside = whole and e.tags[0] != 0;
         var far = false;
         for (0..2) |a| {
             if (e.glide[a].active) target[a] = @floatCast(e.glide[a].to);
@@ -1817,6 +1832,13 @@ pub const Layout = struct {
     }
 
     pub const eyed = list.eyed;
+    pub const scrollTo = list.scrollTo;
+    pub const scrollBy = list.scrollBy;
+    pub const lacksRows = list.lacksRows;
+    pub const parkView = list.parkView;
+    pub const unparkViews = list.unparkViews;
+    pub const isParked = list.isParked;
+    pub const owesGoal = list.owesGoal;
     pub const foresee = list.foresee;
     pub const widen = list.widen;
     pub const prepare = list.prepare;
@@ -1827,68 +1849,14 @@ pub const Layout = struct {
         return (l.find(scene, id) orelse return null).rows;
     }
 
-    fn snap(l: *const Layout, v: f32) f32 {
+    pub fn snap(l: *const Layout, v: f32) f32 {
         return @round(v * l.scale) / l.scale;
-    }
-
-    pub fn scrollTo(l: *Layout, scene: u32, id: []const u8, offset: [2]f32, now_ns: u64) void {
-        const e = l.find(scene, id) orelse return;
-        current(e, @as(f64, @floatFromInt(now_ns)) / 1e6);
-        const before = e.scroll;
-        var moved = false;
-        for (0..2) |a| {
-            const to = std.math.clamp(l.snap(offset[a]), 0, e.limit[a]);
-            moved = moved or e.glide[a].active or to != e.scroll[a];
-            e.scroll[a] = to;
-            e.glide[a].active = false;
-        }
-        e.paused = true;
-        if (moved) l.follow(e, before, now_ns, false);
     }
 
     pub fn locate(l: *Layout, scene: u32, id: []const u8) void {
         const e = l.find(scene, id) orelse return;
         e.locate = true;
         l.stale = true;
-    }
-
-    pub fn scrollBy(
-        l: *Layout,
-        scene: u32,
-        id: []const u8,
-        delta: [2]f32,
-        lines: ?[2]f32,
-        now_ns: u64,
-    ) bool {
-        const e = l.find(scene, id) orelse return false;
-        const now = @as(f64, @floatFromInt(now_ns)) / 1e6;
-        current(e, now);
-        const before = e.scroll;
-        const glide = lines != null and !l.reduced;
-        var moved = false;
-        for (0..2) |a| {
-            const step = if (lines) |w|
-                (if (w[a] != 0) w[a] * e.view[a] / 8 else delta[a])
-            else
-                delta[a];
-            if (step == 0) continue;
-            const cur = if (e.glide[a].active) @as(f32, @floatCast(e.glide[a].to)) else e.scroll[a];
-            const to = std.math.clamp(l.snap(cur + step), 0, e.limit[a]);
-            if (to == cur) continue;
-            moved = true;
-            if (glide) {
-                if (!e.glide[a].active) e.glide[a].to = e.scroll[a];
-                e.glide[a].go(now, motion.glide, to, true);
-            } else {
-                e.scroll[a] = to;
-                e.glide[a].active = false;
-            }
-        }
-        if (moved) {
-            e.paused = true;
-            l.follow(e, before, now_ns, glide);
-        }
-        return moved;
     }
 
     pub fn arrange(l: *Layout, out: Allocator, task: Arrange) []const Box {
@@ -1959,7 +1927,9 @@ pub const Layout = struct {
             var ordered = false;
             for (k) |kid| ordered = ordered or task.list[kid].order >= 0;
             if (ordered) std.sort.insertion(u32, @constCast(k), task.list, orderBefore);
-            if (task.list[i].widget == .window_list) c.recall(@intCast(i));
+            if (task.list[i].widget != .window_list) continue;
+            list.noteRows(c.entry(@intCast(i)), &task.list[i].widget.window_list);
+            c.recall(@intCast(i));
         }
         const root = c.dims(0, task.area.w, task.area.h);
         const cap = sheet_share * (task.area.h - c.sheet_bottom) + c.sheet_bottom;

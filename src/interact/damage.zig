@@ -593,8 +593,8 @@ pub fn paintAll(i: *root.Interact) bool {
     const was = units.meter.enter(.paint);
     defer _ = units.meter.enter(was);
     if (ptr.waitsRows(i)) return false;
-    const begun_ns = i.layout.paced[0];
-    i.layout.paced[0] = 0;
+    const begun_ns = i.layout.paced;
+    i.layout.paced = 0;
     const dirty = i.dirty;
     i.dirty = @splat(.{});
     const a: usize = @intFromBool(!(dirty[0].w > 0) and dirty[1].w > 0);

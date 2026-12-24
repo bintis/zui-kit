@@ -459,10 +459,77 @@ test "a scroll past the built rows asks for the new rows before the layout and n
     try std.testing.expectEqual(pointer.rows_ns, pointer.rowsDue(&i, 0).?);
     try std.testing.expect(i.wanting and !i.passing);
     try std.testing.expect(pointer.rowsDue(&i, pointer.rows_ns) == null);
-    l.paced[1] = 3 * std.time.ns_per_ms;
-    try std.testing.expect(pointer.rowsDue(&i, 0).? < pointer.rows_ns);
     i.drag.axis, i.waited_ns = .{ 1, pointer.rows_ns };
     try std.testing.expect(pointer.rowsDue(&i, 0) == null);
+}
+
+fn heldRows(l: *Layout, a: Allocator, first: u64, count: u32) ![]const Box {
+    const all = try a.alloc(Node, 2 + count);
+    @memset(all, fixtures.node("line", .container, &.{ .width = 200, .height = 20 }));
+    const wrap: *const types.Style = &.{ .width = 200, .height = 400, .scroll_y = true };
+    all[0] = fixtures.node("wrap", .container, wrap);
+    const ranges = try a.alloc(types.WindowRange, 1);
+    ranges[0] = .{ .start = first, .len = count };
+    var wl = list.flat(1000, 0);
+    wl.ranges = ranges;
+    all[1] = fixtures.node("list", .{ .window_list = wl }, &.{ .full_width = true });
+    adopt(all);
+    all[1].end = @intCast(all.len);
+    for (all[2..], first..) |*node, at| {
+        node.parent = 1;
+        node.row = at;
+    }
+    l.stale = false;
+    return arranged(l, a, all);
+}
+
+test "a glide goes as far as the held rows, asks for its whole path and goes on when it arrives" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var l: Layout = .{ .gpa = std.testing.allocator, .texts = undefined };
+    defer dropScenes(&l);
+    _ = try heldRows(&l, a, 0, 40);
+    try std.testing.expect(l.scrollBy(1, "wrap", .{ 0, 0 }, .{ 0, 12 }, 0));
+    try std.testing.expectEqual(399, l.find(1, "wrap").?.glide[1].to);
+    try std.testing.expect(l.stale and l.foresee(0));
+    try std.testing.expect(l.rows(1, "list").?.end >= 50);
+    for ([_]u32{ 40, 45, 60 }, [_]f32{ 399, 499, 600 }) |count, to| {
+        _ = try heldRows(&l, a, 0, count);
+        const e = l.find(1, "wrap").?;
+        try std.testing.expect(e.glide[1].active and !l.lacksRows(1));
+        try std.testing.expectEqual(to, e.glide[1].to);
+        try std.testing.expectEqual(to != 600, l.owesGoal(1));
+    }
+}
+
+test "a jump with no answer stays at the last whole view and goes on when its rows arrive" {
+    const pointer = @import("../interact/pointer.zig");
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var l: Layout = .{ .gpa = std.testing.allocator, .texts = undefined };
+    defer dropScenes(&l);
+    var i = fixtures.interact(std.testing.allocator, .{ .layout = &l });
+    i.scenes = &.{.{ .id = 1, .list = &.{}, .boxes = &.{} }};
+    _ = try heldRows(&l, a, 0, 40);
+    l.scrollTo(1, "wrap", .{ 0, 10_000 }, 0);
+    _ = try heldRows(&l, a, 0, 40);
+    l.paced = 1;
+    try std.testing.expect(pointer.waitsRows(&i) and i.heldUntil() != null);
+    i.lack_ns = 1;
+    try std.testing.expect(pointer.parks(&i) and l.isParked(1, "list"));
+    const boxes = try heldRows(&l, a, 0, 40);
+    var filled: f32 = 0;
+    for (boxes[2..]) |b| filled += b.rect.overlap(boxes[0].rect).h;
+    try std.testing.expectEqual(400, filled);
+    l.scrollTo(1, "wrap", .{ 0, 10_000 }, 0);
+    try std.testing.expect(!l.stale and !pointer.waitsRows(&i) and i.lack_ns == 1);
+    l.unparkViews();
+    try std.testing.expect(l.stale and l.foresee(0));
+    _ = try heldRows(&l, a, 490, 60);
+    try std.testing.expectEqual(10_000, l.find(1, "wrap").?.scroll[1]);
+    try std.testing.expect(!l.lacksRows(1) and !pointer.waitsRows(&i) and i.lack_ns == 0);
 }
 
 fn stampOf(node: *const Node) u64 {

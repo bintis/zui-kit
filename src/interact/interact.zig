@@ -398,7 +398,8 @@ pub const Interact = struct {
                 const resting = slot.found_existing and moved == 0 and old.rows.top != rows.top;
                 const ample = got[0] <= rows.first -| 8 and
                     @min(wl.total, rows.end +| 8) <= got[0] + got[1];
-                const near = !resting and (if (moved == 0) covered else ample);
+                const parked = i.layout.isParked(sc.id, node.id);
+                const near = parked or (!resting and (if (moved == 0) covered else ample));
                 if (slot.found_existing) {
                     const same = std.meta.eql(old.rows, rows);
                     const laid = if (covered)
