@@ -132,6 +132,7 @@ const Scene = struct {
     wide: u32 = 0,
     hover: u32 = types.none,
     focus: u32 = types.none,
+    ahead: ?[]paint.Motion = null,
 };
 
 const Flow = struct {
@@ -1714,6 +1715,7 @@ pub const Layout = struct {
             map.deinit(l.gpa);
         }
         sc.frames.deinit(l.gpa);
+        if (sc.ahead) |held| l.gpa.free(held);
     }
 
     pub fn forget(l: *Layout, scene: u32) void {
@@ -1815,6 +1817,8 @@ pub const Layout = struct {
     pub const foresee = list.foresee;
     pub const widen = list.widen;
     pub const prepare = list.prepare;
+    pub const hold = list.hold;
+    pub const reveal = list.reveal;
 
     pub fn rows(l: *const Layout, scene: u32, id: []const u8) ?Rows {
         return (l.find(scene, id) orelse return null).rows;

@@ -978,6 +978,35 @@ test "a reveal node placed but not drawn sends its rest look again when it is dr
     }
 }
 
+test "a scene placed ahead keeps its motions until it is shown and starts again elsewhere" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const hidden: types.Motion = .{ .hover = .{ .ancestor = true, .opacity = .{ 0, 1 } } };
+    const wrap: types.Style = .{ .width = 200, .height = 400, .scroll_y = true };
+    const shade: types.Style = .{ .full_width = true, .height = 40, .motion = &hidden };
+    const wide: types.Style = .{ .full_width = true };
+    var all = [_]Node{
+        fixtures.node("wrap", .container, &wrap),
+        fixtures.node("shade", .container, &shade),
+        fixtures.node("list", .{ .window_list = list.flat(1000, 0) }, &wide),
+    };
+    adopt(&all);
+    for ([_]bool{ true, false }) |kept| {
+        var l: Layout = .{ .gpa = std.testing.allocator, .texts = undefined };
+        defer dropScenes(&l);
+        const boxes = arranged(&l, arena.allocator(), &all);
+        const state = list.settled(&l, 1, &all, boxes);
+        const sent = l.motions.items.len;
+        try std.testing.expect(state != 0 and sent != 0);
+        l.hold(1, 0);
+        try std.testing.expect(l.motions.items.len == 0 and !l.widen(true) and !l.foresee(0));
+        try std.testing.expectEqual(state, list.settled(&l, 1, &all, boxes));
+        l.reveal(1, kept);
+        try std.testing.expectEqual(if (kept) sent else 0, l.motions.items.len);
+        try std.testing.expectEqual(kept, l.widen(true));
+    }
+}
+
 test {
     _ = @import("grid.zig");
 }

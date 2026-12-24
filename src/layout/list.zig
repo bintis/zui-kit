@@ -4,6 +4,7 @@ const std = @import("std");
 const types = @import("../types.zig");
 const units = @import("../units.zig");
 const layout = @import("layout.zig");
+const paint = @import("../paint/paint.zig");
 const log = std.log.scoped(.layout);
 const list = @This();
 
@@ -229,13 +230,30 @@ pub fn prepare(l: *layout.Layout, nodes: []const types.Node) void {
     l.spare.clearRetainingCapacity();
 }
 
+pub fn hold(l: *layout.Layout, scene: u32, from: usize) void {
+    const sc = l.scenes.getPtr(scene) orelse return;
+    defer l.motions.shrinkRetainingCapacity(from);
+    sc.ahead = l.gpa.dupe(paint.Motion, l.motions.items[from..]) catch return l.forget(scene);
+}
+
+pub fn reveal(l: *layout.Layout, scene: u32, kept: bool) void {
+    const sc = l.scenes.getPtr(scene) orelse return;
+    const sent = sc.ahead orelse return;
+    if (!kept) return l.forget(scene);
+    l.motions.appendSlice(l.gpa, sent) catch {
+        l.stale = true;
+    };
+    l.gpa.free(sent);
+    sc.ahead = null;
+}
+
 pub fn foresee(l: *layout.Layout, now_ns: u64) bool {
     l.paced[0] = now_ns;
     const lead = @as(f64, @floatFromInt(l.lead_ns)) / std.time.ns_per_ms;
     const now = @as(f64, @floatFromInt(now_ns)) / 1e6 + lead;
     var changed = false;
     var scenes = l.scenes.valueIterator();
-    while (scenes.next()) |sc| {
+    while (scenes.next()) |sc| if (sc.ahead == null) {
         var entries = sc.map.valueIterator();
         while (entries.next()) |e| {
             const old = e.rows orelse continue;
@@ -249,7 +267,7 @@ pub fn foresee(l: *layout.Layout, now_ns: u64) bool {
             e.rows = .{ .first = r[0], .end = r[1], .top = visible(e.geo, eye, eye)[0] };
             changed = changed or r[0] != old.first or r[1] != old.end;
         }
-    }
+    };
     return changed;
 }
 
@@ -294,7 +312,7 @@ pub fn widen(l: *layout.Layout, again: bool) bool {
     var short = false;
     var scenes = l.scenes.valueIterator();
     while (scenes.next()) |sc| {
-        if (sc.wide == sc.tick) continue;
+        if (sc.wide == sc.tick or sc.ahead != null) continue;
         var entries = sc.map.valueIterator();
         while (entries.next()) |e| {
             const led = e.target != null and !e.paused;
