@@ -170,6 +170,10 @@ pub fn MeterOf(comptime Part: type) type {
             if (Part == Phase) if (phase == .submit and m.submit_ns == 0) {
                 m.submit_ns = clock(.THREAD_CPUTIME_ID);
             };
+            if (Part == Phase) if (parts.due_ns != 0) {
+                const was = parts.enter(phase);
+                if (!m.on) return was;
+            };
             if (!m.on) return .event;
             const wall_ns = if (m.walled) clock(.MONOTONIC) else 0;
             return m.step(phase, clock(.THREAD_CPUTIME_ID), wall_ns);
@@ -187,6 +191,43 @@ pub fn MeterOf(comptime Part: type) type {
     };
 }
 pub threadlocal var meter: Meter = .{};
+pub const Parts = struct {
+    due_ns: u64 = 0,
+    at_ns: u64 = 0,
+    seen: u64 = 0,
+    longest_ns: u64 = 0,
+    phase: Phase = .event,
+    longest: Phase = .event,
+    took: Meter.Spent = .initFill(0),
+    read: Meter.Spent = .initFill(0),
+
+    pub fn start(p: *Parts, at_ns: u64, due_ns: u64) void {
+        const seen = p.seen;
+        p.* = .{ .due_ns = due_ns, .at_ns = at_ns, .seen = seen };
+    }
+
+    fn enter(p: *Parts, phase: Phase) Phase {
+        p.leave();
+        if (p.at_ns > p.due_ns) _ = faults(.disk);
+        defer p.phase = phase;
+        return p.phase;
+    }
+
+    fn leave(p: *Parts) void {
+        const now_ns = clock(.MONOTONIC);
+        const stay_ns = now_ns -| p.at_ns;
+        p.took.getPtr(p.phase).* += stay_ns;
+        p.at_ns = now_ns;
+        if (stay_ns > p.longest_ns) p.longest_ns, p.longest = .{ stay_ns, p.phase };
+    }
+
+    pub fn saw(p: *Parts, count: u64) void {
+        if (p.due_ns != 0) p.leave();
+        p.read.getPtr(p.longest).* += count -| p.seen;
+        p.seen, p.longest_ns = .{ count, 0 };
+    }
+};
+pub threadlocal var parts: Parts = .{};
 pub const Work = struct {
     shapes: u64 = 0,
     new_glyphs: u64 = 0,
@@ -235,6 +276,20 @@ pub fn heapInUse() i64 {
     const blocks: Blocks = if (has_mallinfo) mallinfo2() else std.mem.zeroes(Blocks);
     return @intCast(blocks.uordblks + blocks.hblkhd);
 }
+pub fn words(path: [*:0]const u8) [3]u64 {
+    var found: [3]u64 = @splat(0);
+    if (builtin.os.tag != .linux) return found;
+    const opened = linux.open(path, .{ .ACCMODE = .RDONLY, .CLOEXEC = true }, 0);
+    if (linux.errno(opened) != .SUCCESS) return found;
+    const fd: i32 = @intCast(opened);
+    defer _ = linux.close(fd);
+    var text: [128]u8 = undefined;
+    const got = linux.read(fd, &text, text.len);
+    if (linux.errno(got) != .SUCCESS) return found;
+    var each = std.mem.tokenizeAny(u8, text[0..got], " \n");
+    for (&found) |*word| word.* = std.fmt.parseInt(u64, each.next() orelse "", 10) catch 0;
+    return found;
+}
 pub const Heap = struct {
     minflt: u64 = 0,
     anon: u64 = 0,
@@ -250,19 +305,8 @@ pub const Heap = struct {
             heap.fordblks = blocks.fordblks;
             heap.hblkhd = blocks.hblkhd;
         }
-        if (builtin.os.tag != .linux) return heap;
-        const opened = linux.open("/proc/self/statm", .{ .ACCMODE = .RDONLY, .CLOEXEC = true }, 0);
-        if (linux.errno(opened) != .SUCCESS) return heap;
-        const fd: i32 = @intCast(opened);
-        defer _ = linux.close(fd);
-        var text: [128]u8 = undefined;
-        const got = linux.read(fd, &text, text.len);
-        if (linux.errno(got) != .SUCCESS) return heap;
-        var words = std.mem.tokenizeScalar(u8, text[0..got], ' ');
-        _ = words.next();
-        const resident = std.fmt.parseInt(u64, words.next() orelse "", 10) catch return heap;
-        const shared = std.fmt.parseInt(u64, words.next() orelse "", 10) catch return heap;
-        heap.anon = (resident -| shared) * std.heap.pageSize();
+        const held = words("/proc/self/statm");
+        heap.anon = (held[1] -| held[2]) * std.heap.pageSize();
         return heap;
     }
 };
@@ -272,6 +316,7 @@ pub fn faults(scope: enum { process, thread, disk }) u64 {
     const who: i32 = if (scope == .process) linux.rusage.SELF else linux.rusage.THREAD;
     const rc = linux.getrusage(who, &usage);
     if (linux.errno(rc) != .SUCCESS) return 0;
+    if (scope != .process) parts.saw(@intCast(usage.majflt));
     return @intCast(usage.majflt + if (scope == .disk) 0 else usage.minflt);
 }
 pub fn switches() [2]u64 {
