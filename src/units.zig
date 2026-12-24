@@ -325,6 +325,14 @@ pub fn switches() [2]u64 {
     if (linux.errno(linux.getrusage(linux.rusage.THREAD, &usage)) != .SUCCESS) return @splat(0);
     return .{ @intCast(usage.nvcsw), @intCast(usage.nivcsw) };
 }
+pub fn shortTurns() void {
+    if (builtin.os.tag != .linux or builtin.abi.isAndroid()) return;
+    var turn: linux.sched_attr = .{};
+    if (linux.sched_getattr(0, &turn, turn.size, 0) != 0) return;
+    if (turn.policy != @backingInt(linux.SCHED.Mode.NORMAL)) return;
+    turn.runtime = 100 * std.time.ns_per_us;
+    _ = linux.sched_setattr(0, &turn, 0);
+}
 pub const pages: std.mem.Allocator = if (builtin.os.tag == .linux and @sizeOf(usize) == 8)
     .{ .ptr = undefined, .vtable = &Reserve.vtable }
 else
