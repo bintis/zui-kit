@@ -15,6 +15,7 @@ const lines = @import("lines.zig");
 const shape = @import("shape.zig");
 
 const Allocator = std.mem.Allocator;
+const log = std.log.scoped(.text);
 const Style = text.Style;
 const Rect = text.Rect;
 const Held = std.HashMapUnmanaged(u64, *Layout, units.Hashed, 80);
@@ -102,8 +103,10 @@ pub const Text = struct {
         } else q.glyphs.sweep(q.gpa, true);
         for (t.atlas.pages.items) |*page| page.used = false;
         t.atlas.torn = false;
-        if (t.layouts.count() <= if (soon) 2 * most else most) return;
-        const age: u16 = if (most == 0) 0 else kept_turns;
+        const cap = if (soon) 2 * most else most;
+        const total = t.layouts.count();
+        if (total <= cap) return;
+        const age = if (most == 0) 0 else t.lasting(cap * 3 / 4);
         for ([_]*Held{ &t.layouts, &t.shapes }) |map| {
             const before = map.count();
             var it = map.iterator();
@@ -117,6 +120,22 @@ pub const Text = struct {
             };
             if (map.count() != before) map.rehash(units.Hashed{});
         }
+        const left = t.layouts.count();
+        if (most == 0 or left == total) return;
+        log.info("{d} of {d} texts kept, {d} turns back", .{ left, total, age });
+    }
+
+    fn lasting(t: *const Text, room: usize) u16 {
+        var ages: [64]usize = @splat(0);
+        var held = t.layouts.valueIterator();
+        while (held.next()) |l| ages[@min(t.turn -% l.*.seen, ages.len - 1)] += 1;
+        var sum: usize = 0;
+        var age: u16 = 0;
+        while (age < ages.len - 1) : (age += 1) {
+            sum += ages[age];
+            if (sum > room) break;
+        }
+        return @max(age, kept_turns + 1) - 1;
     }
 
     pub fn trim(t: *Text, hidden: bool) void {
@@ -413,6 +432,15 @@ test "a trim over the cap keeps the layouts of the last turns" {
     t.trimLayouts(1);
     try std.testing.expectEqual(@as(u32, 2), t.layouts.count());
     try std.testing.expect(t.layouts.get(2) == null);
+    t.foreseen = null;
+    for ([_]u16{ 9, 6, 8, 7 }, 2..) |age, key| {
+        const held = try gpa.create(Layout);
+        held.* = .{ .seen = t.turn -% age };
+        try t.layouts.put(gpa, key, held);
+    }
+    t.trimLayouts(5);
+    try std.testing.expectEqual(@as(u32, 3), t.layouts.count());
+    try std.testing.expect(t.layouts.get(3) != null);
 }
 
 test "the glyph jobs of a foreseen text wait through the frames of the last turns" {
