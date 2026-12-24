@@ -94,13 +94,13 @@ pub const Painter = struct {
     left_ns: u64 = 0,
     answers: bool = false,
     ahead: bool = false,
+    beyond: bool = false,
     begun_ns: u64 = 0,
     paint_cpu: u64 = 0,
     image: [3]u64 = @splat(0),
     run: Run = .{},
     held: zui.Memory = .{},
     parked: u64 = 0,
-    adopted: usize = 0,
     stage: Stage = .{},
 
     pub threadlocal var work: [12]u64 = @splat(0);
@@ -212,9 +212,9 @@ pub const Painter = struct {
         return std.meta.eql(p.cleared, p.ground());
     }
 
-    pub fn spent(p: *const Painter) bool {
+    pub fn spent(p: *const Painter, next: usize) bool {
         const x = &p.canvas.atlas.textures;
-        return x.running and x.uploaded + p.adopted > paint.decoder.ready_bytes;
+        return x.running and x.uploaded + next > paint.decoder.ready_bytes;
     }
 
     fn ground(p: *const Painter) zui.Color {
@@ -830,7 +830,6 @@ pub const Painter = struct {
         const was = units.meter.enter(.picture);
         defer _ = units.meter.enter(was);
         const coded = image.block_levels != 0;
-        p.adopted = if (coded) 0 else image.data.len;
         try p.canvas.atlas.picture(key, .{
             .format = if (coded) .bc7 else .rgba8,
             .width = image.width,
@@ -930,7 +929,17 @@ pub const Painter = struct {
         const q, const to = p.covers orelse return false;
         const uploads = p.canvas.atlas.textures.uploads.items;
         for (uploads) |u| if (u.key != null and !u.immediate) return false;
-        var ask = q.claim(to, key, p.covers_until_ns) orelse return false;
+        const from_ns = units.clock(.MONOTONIC);
+        const made = q.made.load(.monotonic);
+        const got = q.claim(to, key, if (p.beyond) 0 else p.covers_until_ns);
+        const waited_us = (units.clock(.MONOTONIC) -| from_ns) / std.time.ns_per_us;
+        if (waited_us > 200) {
+            const early: ?bool = if (got) |ask| ask.pushed_ns < p.begun_ns else null;
+            const line = "paint waited {d} us for {d} covers, asked for before the paint {?}";
+            const values = .{ waited_us, q.made.load(.monotonic) -% made, early };
+            std.log.scoped(.app).info(line, values);
+        }
+        var ask = got orelse return false;
         p.pictureAdopt(key, ask.image.?) catch {};
         ask.image = null;
         q.free(ask);
@@ -1224,12 +1233,10 @@ test "a frame with no change does not reach the canvas" {
     try std.testing.expectEqual(0, x.frame);
     x.running = true;
     x.uploaded = 1 << 20;
-    painter.adopted = 1 << 20;
-    try std.testing.expect(!painter.spent() and !painter.unchanged());
-    painter.adopted += 1;
-    try std.testing.expect(painter.spent());
+    try std.testing.expect(!painter.spent(1 << 20) and !painter.unchanged());
+    try std.testing.expect(painter.spent((1 << 20) + 1));
     x.running = false;
-    try std.testing.expect(!painter.spent() and painter.unchanged());
+    try std.testing.expect(!painter.spent((1 << 20) + 1) and painter.unchanged());
     canvas.damage(.{ .w = 4, .h = 4 });
     try std.testing.expect(!painter.unchanged());
     painter.ahead = true;

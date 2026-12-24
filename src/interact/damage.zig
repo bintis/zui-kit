@@ -424,9 +424,9 @@ fn walk(i: *root.Interact, sc: root.Scene, lo: i32, end: i32) void {
             }
             const edit = if (has_focus) i.editOf(sc.id, node) else null;
             if (node.widget == .range and !i.layout.touch.hover) state.hovered = true;
-            if (box.ahead) i.texts.ahead = true;
+            if (box.ahead) i.texts.ahead, i.painter.beyond = .{ true, true };
             controls.draw(i.painter, i.texts, sc.id, sc.list, sc.boxes, n, state, edit);
-            if (box.ahead) i.texts.ahead = false;
+            if (box.ahead) i.texts.ahead, i.painter.beyond = .{ false, false };
             if (grown) i.painter.restore();
             i.painter.restore();
             if (node.widget == .window_list and node.widget.window_list.columns.len > 0) header = n;

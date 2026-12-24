@@ -452,7 +452,7 @@ pub const Driver = struct {
         var held: [2]usize = @splat(0);
         for (uploads) |u| held = .{ held[0] + @intFromBool(!u.immediate), held[1] + u.bytes.len };
         q.tell(&d.uploading, held[1]);
-        return q.isFull(held[0], held[1]) or d.painter.spent();
+        return q.isFull(held[0], held[1]) or d.painter.spent(q.nextBytes(.from(d.wake)));
     }
 
     pub fn openOptions(

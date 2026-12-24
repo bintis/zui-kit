@@ -163,6 +163,16 @@ pub const Queue = struct {
         if (bytes < was) if (q.data) |waker| waker.wake();
     }
 
+    pub fn nextBytes(q: *Queue, to: loop.WakerRef) usize {
+        while (!q.lock.tryLock()) std.atomic.spinLoopHint();
+        defer q.lock.unlock();
+        for (q.done.items) |ask| if (ask.to.same(to)) {
+            const image = ask.image orelse return 0;
+            return if (isCoded(image)) 0 else image.data.len;
+        };
+        return 0;
+    }
+
     pub fn take(q: *Queue, list: *std.ArrayList(Ask), to: ?loop.WakerRef) ?Ask {
         while (!q.lock.tryLock()) std.atomic.spinLoopHint();
         defer q.lock.unlock();
@@ -587,6 +597,7 @@ test "two decoded pictures of 512 px leave no room for a third" {
         me.retain();
     }
     try std.testing.expect(!q.hasRoom(null));
+    try std.testing.expectEqual(pixels.len, q.nextBytes(me));
     try std.testing.expect(q.claim(me, "/b", 0) == null);
     q.free(q.claim(me, "/a", 0).?);
     try std.testing.expect(q.hasRoom(null));
@@ -600,6 +611,7 @@ test "two decoded pictures of 512 px leave no room for a third" {
         me.retain();
     }
     try std.testing.expect(q.hasRoom(null));
+    try std.testing.expectEqual(0, q.nextBytes(me));
 }
 
 test {
