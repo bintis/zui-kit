@@ -84,6 +84,7 @@ pub const Painter = struct {
     covers_until_ns: u64 = 0,
     left_ns: u64 = 0,
     answers: bool = false,
+    ahead: bool = false,
     begun_ns: u64 = 0,
     paint_cpu: u64 = 0,
     image: [3]u64 = @splat(0),
@@ -221,6 +222,7 @@ pub const Painter = struct {
     }
 
     fn flip(p: *Painter) void {
+        if (p.ahead) return;
         const color = p.ground();
         if (!std.meta.eql(p.cleared, color)) p.canvas.damage(p.area);
         p.cleared = color;
@@ -1195,6 +1197,10 @@ test "a frame with no change does not reach the canvas" {
     try std.testing.expect(!painter.spent() and painter.unchanged());
     canvas.damage(.{ .w = 4, .h = 4 });
     try std.testing.expect(!painter.unchanged());
+    painter.ahead = true;
+    painter.show();
+    try std.testing.expectEqual(0, x.frame);
+    try std.testing.expect(canvas.target.changed());
 }
 
 test "a picture belongs to the outermost group that draws it" {

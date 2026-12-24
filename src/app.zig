@@ -358,6 +358,7 @@ pub const Driver = struct {
         d.reported = false;
         d.purgeDecode();
         if (d.ready) d.events.arm(d.rest_timer, features.active.rest_ms);
+        d.armRelease();
         d.window.hide();
         if (d.ready) readySwapchain(d.painter.canvas);
         return true;
@@ -368,10 +369,9 @@ pub const Driver = struct {
         d.hidden = false;
         d.drawn = false;
         d.reported = false;
-        d.tipped = true;
         const cpu = units.clock(.THREAD_CPUTIME_ID);
         d.show = .{ units.clock(.MONOTONIC), cpu, units.faults(.thread) };
-        if (d.ready) d.painter.canvas.target.whole = true;
+        if (d.ready) d.painter.canvas.target.fresh = true;
         d.window.show();
         if (d.decoder != null) d.wake.wake();
         d.window.requestFrame(0);
@@ -437,6 +437,7 @@ pub const Driver = struct {
             if (d.hidden) q.take(&q.done, wref) else null) |ask|
         {
             d.interact.forget(ask.url);
+            d.interact.arrival = d.interact.arrival or d.hidden;
             q.free(ask);
         }
         if (!d.hidden) return;
@@ -653,17 +654,26 @@ pub const Driver = struct {
             d.wide_ns = d.interact.input_ns;
             return d.interact.redraw();
         }
-        const owed = d.hidden and !d.detached and (d.stale or d.interact.stale);
-        const styled = if (owed) d.host.style(d.host.context) else null;
-        if (styled) |style| {
-            const due = !d.arrange(style, from_ns) or d.layout.due != std.math.inf(f64);
-            d.stale = d.stale or due or d.layout.busy;
-            d.interact.turn = .owed;
-        }
+        if (d.hidden and !d.detached) d.paintAhead(from_ns);
         if (d.rest_step != 0) d.events.arm(d.rest_timer, release_ms);
         d.text.fonts.release();
         _ = d.layout.scratch.reset(arena_keep);
         if (d.host.rest) |f| f(d.host.context);
+    }
+
+    fn paintAhead(d: *Driver, ns: u64) void {
+        const style = d.host.style(d.host.context) orelse return;
+        if (d.stale or d.interact.stale) {
+            const due = !d.arrange(style, ns) or d.layout.due != std.math.inf(f64);
+            d.stale = d.stale or due or d.layout.busy;
+            d.interact.arrival = true;
+        }
+        if (d.stale or !d.interact.takeArrival()) return;
+        d.painter.answers, d.painter.ahead = .{ false, true };
+        defer d.painter.ahead = false;
+        _ = d.interact.paint();
+        d.interact.arrival = d.interact.arrival or d.interact.texts.atlas.torn;
+        d.painter.pictureTrim();
     }
 
     fn place(d: *Driver) void {
@@ -1556,6 +1566,12 @@ test "a press draws at once in the frame gap, frames wait, a press closes an ove
     };
     d.onEvent(.{ .scroll = still });
     try std.testing.expect(d.moves.inputs == 0 and touch.stale and !d.stale);
+    const page = painter.canvas.scene(0);
+    const frames = painter.canvas.atlas.textures.frame;
+    page.fresh = false;
+    d.paintAhead(units.clock(.MONOTONIC));
+    try std.testing.expect(page.fresh and !touch.stale and !d.stale and !painter.ahead);
+    try std.testing.expectEqual(frames, painter.canvas.atlas.textures.frame);
 }
 
 test "a rest after new input waits one rest delay, starts at the first step and does no work" {
@@ -1878,7 +1894,7 @@ test "hideWindow, showWindow, and applyDisplay update visibility, pacing, and ba
         try std.testing.expect(d.hidden and win.hidden and !d.drawn and !d.reported);
         d.showWindow();
         try std.testing.expect(!d.hidden and !win.hidden and !d.stale);
-        try std.testing.expect(d.tipped and win.frame_wanted);
+        try std.testing.expect(!d.tipped and win.frame_wanted);
     }
 }
 
@@ -1936,7 +1952,7 @@ test "a lifecycle phase reaches the host; insets and keyboard reach the layout i
         d.stale = false;
         d.onEvent(.{ .lifecycle = .foreground });
         try std.testing.expectEqual(window.Lifecycle.foreground, stub.phase.?);
-        try std.testing.expect(!d.hidden and d.stale and target.whole);
+        try std.testing.expect(!d.hidden and d.stale and target.fresh and !target.whole);
     }
 }
 
