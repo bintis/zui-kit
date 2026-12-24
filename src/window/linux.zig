@@ -229,6 +229,7 @@ pub const Window = struct {
         const cb = loop.SourceCallback.init(win, ready);
         events.watch(&win.watcher, fd, .read, cb) catch return error.Unavailable;
         win.live = true;
+        if (options.panel and options.hidden) panel.rehearse(win);
         win.kick();
         return win;
     }

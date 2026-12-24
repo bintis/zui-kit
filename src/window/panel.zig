@@ -4,6 +4,7 @@ const std = @import("std");
 const linux = std.os.linux;
 const c = @import("wayland");
 const L = @import("linux.zig");
+const units = @import("../units.zig");
 
 const Surface = ?*c.struct_wl_surface;
 const Layer = ?*c.struct_zwlr_layer_surface_v1;
@@ -26,6 +27,8 @@ pub const State = struct {
     at: [2]i32 = @splat(0),
     output: ?usize = null,
     drawn: bool = false,
+    trial: ?*c.struct_wl_callback = null,
+    trial_ns: u64 = 0,
     dismiss: [8]Dismiss = undefined,
     count: usize = 0,
     hover_dismiss: bool = false,
@@ -40,6 +43,7 @@ const popup_listener = L.listener(
     .{ .configure = &popupConfigure, .closed = &popupClosed },
 );
 const dismiss_listener = L.listener(Listener, .{ .configure = &dismissConfigure });
+const trial_listener = L.listener(c.struct_wl_callback_listener, .{ .done = &trialShown });
 const Role = struct { name: [*:0]const u8, listener: *const Listener, cover: bool };
 const output_listener = L.listener(c.struct_zxdg_output_v1_listener, .{
     .logical_position = &outputPosition,
@@ -143,7 +147,7 @@ pub fn aim(win: *L.Window) error{Unavailable}!void {
     }
     const spot = place(&p.boxes, p.at, win.width);
     const same = p.count == 1 or (spot.output != null and spot.output == p.output);
-    if (p.layer == null or !same) try create(win, spot.output);
+    if (p.layer == null or !same or p.trial != null) try create(win, spot.output);
     c.zwlr_layer_surface_v1_set_anchor(p.layer, if (spot.output == null) 1 | 8 else 1 | 4);
     c.zwlr_layer_surface_v1_set_margin(p.layer, 48, 8, 0, spot.left);
 }
@@ -172,15 +176,43 @@ pub fn place(boxes: []const [4]i32, at: [2]i32, width: u32) Place {
     return .{};
 }
 
-pub fn sync(win: *L.Window) void {
+pub fn rehearse(win: *L.Window) void {
     const p = &win.popup;
-    if (!p.drawn) return;
+    if (!win.configured) return;
+    const nothing = c.wl_compositor_create_region(win.compositor) orelse return;
+    defer c.wl_region_destroy(nothing);
+    for (p.dismiss[0..p.count]) |d| c.wl_surface_set_input_region(d.surface, nothing);
+    c.wl_surface_set_input_region(p.parent, nothing);
+    c.zwlr_layer_surface_v1_set_keyboard_interactivity(p.layer, 0);
+    p.trial = c.wl_surface_frame(p.parent);
+    _ = c.wl_callback_add_listener(p.trial, &trial_listener, win);
+    p.trial_ns = units.clock(.MONOTONIC);
+    map(win);
+    win.flush();
+}
+
+fn trialShown(data: ?*anyopaque, _: ?*c.struct_wl_callback, _: u32) callconv(.c) void {
+    const win = L.self(data);
+    const took_us = (units.clock(.MONOTONIC) -| win.popup.trial_ns) / std.time.ns_per_us;
+    const line = "popup surfaces shown empty at {d} ns, frame callback {d} us later";
+    std.log.scoped(.window).info(line, .{ win.popup.trial_ns, took_us });
+    create(win, win.popup.output) catch {};
+    win.flush();
+}
+
+pub fn sync(win: *L.Window) void {
+    if (!win.popup.drawn) return;
+    map(win);
+    c.wl_subsurface_set_desync(win.popup.child);
+}
+
+fn map(win: *L.Window) void {
+    const p = &win.popup;
     for (p.dismiss[0..p.count]) |d| c.wl_surface_commit(d.surface);
     c.wp_viewport_set_destination(p.viewport, @intCast(win.width), @intCast(win.height));
     c.wl_surface_attach(p.parent, p.buffer, 0, 0);
     c.wl_surface_damage(p.parent, 0, 0, @intCast(win.width), @intCast(win.height));
     c.wl_surface_commit(p.parent);
-    c.wl_subsurface_set_desync(p.child);
 }
 
 pub fn owns(win: *L.Window, surface: ?*anyopaque) bool {
@@ -242,6 +274,8 @@ fn dismissConfigure(
 
 pub fn unmap(win: *L.Window) void {
     const p = &win.popup;
+    if (p.trial) |v| c.wl_callback_destroy(v);
+    p.trial = null;
     for (p.dismiss[0..p.count]) |d| {
         if (d.layer) |v| c.zwlr_layer_surface_v1_destroy(v);
         if (d.viewport) |v| c.wp_viewport_destroy(v);
