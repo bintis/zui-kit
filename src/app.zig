@@ -661,7 +661,8 @@ pub const Driver = struct {
             return d.armRelease(if (d.interact.stale) ahead_ms else release_ms);
         if (d.rest_step != 0) d.events.arm(d.rest_timer, release_ms);
         d.text.fonts.release();
-        _ = d.layout.scratch.reset(arena_keep);
+        const rested_ms = (from_ns -| d.rest_ns) / std.time.ns_per_ms;
+        if (rested_ms >= features.active.rest_ms) _ = d.layout.scratch.reset(arena_keep);
         if (d.host.rest) |f| f(d.host.context);
     }
 

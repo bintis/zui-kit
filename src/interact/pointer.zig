@@ -283,7 +283,7 @@ fn grabBar(i: *Interact, from: Hit) bool {
             return true;
         };
         for (0..2) |a| if (p[1 - a] >= g[1 - a] and controls.barSpan(n, box, a) != null) {
-            i.drag.axis = @intCast(a);
+            i.drag.axis, i.waited_ns = .{ @intCast(a), 0 };
             i.assign(&i.press, sc.id, n.id);
             barAt(i, b, true, 0);
             i.follow();
@@ -1797,7 +1797,9 @@ test "a press on a thumb that slid on the GPU holds the list, a drag moves the t
         release(&i, arena, .{ .x = 98, .y = y, .button = 1 });
         try std.testing.expectEqual([2]f32{ 80, 70 }, e.scroll);
     }
+    i.waited_ns = rows_ns;
     press(&i, arena, .{ .x = 98, .y = centre, .button = 1 });
+    try std.testing.expectEqual(0, i.waited_ns);
     for ([_]f32{ 1, 19, -10 }) |by| {
         motion(&i, arena, .{ .x = 98, .y = centre + by, .button = 1 });
         const now = rest.y - 10 - l.drift(1, frames[1], &list[1], 0)[1] * pace;
