@@ -809,13 +809,17 @@ pub fn rowsDue(i: *Interact, now_ns: u64) ?u64 {
     const late = i.drag.axis != null and i.input_ns +| i.waited_ns >= until_ns;
     if (!i.layout.stale or late or now_ns >= until_ns) return null;
     if (i.layout.foresee(now_ns)) i.setScenes(i.scenes);
+    return if (lacks(i)) until_ns else null;
+}
+
+pub fn lacks(i: *const Interact) bool {
     for (i.scenes) |sc| for (sc.list) |*node| if (node.widget == .window_list) {
         const shown = i.layout.eyed(sc.id, node.id) orelse continue;
         const have = node.widget.window_list.ranges;
         const got = if (have.len != 0) have[0] else continue;
-        if (shown[0] < got.start or shown[1] > got.start + got.len) return until_ns;
+        if (shown[0] < got.start or shown[1] > got.start + got.len) return true;
     };
-    return null;
+    return false;
 }
 
 pub fn files(i: *Interact, arena: Allocator, paths: []const []const u8) void {

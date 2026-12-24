@@ -93,6 +93,7 @@ pub const Moves = struct {
     worst: [5]u64 = @splat(0),
     shown: [2]u64 = @splat(0),
     load: [2]u64 = @splat(0),
+    last: [3]usize = @splat(0),
 
     pub fn start(m: *Moves, sent_ms: ?u32) void {
         const now_ns = units.clock(.MONOTONIC);
@@ -104,7 +105,7 @@ pub const Moves = struct {
         m.cpu_ns, m.faults = .{ units.clock(.THREAD_CPUTIME_ID), units.faults(.thread) };
     }
 
-    pub fn drew(m: *Moves, ns: u64, bare: bool) void {
+    pub fn drew(m: *Moves, ns: u64, bare: bool, short: [2]usize) void {
         const now = [2]u64{ units.clock(.THREAD_CPUTIME_ID), units.clock(.MONOTONIC) };
         var load: [2]u64 = undefined;
         for (&load, now, m.shown) |*spent, at, was| spent.* = (at -| was) / std.time.ns_per_us;
@@ -112,6 +113,7 @@ pub const Moves = struct {
         m.shown = now;
         if (m.from_ns == 0) {
             m.more += @intFromBool(m.frames != 0 and load[0] > 1000);
+            m.last[2] += 1;
             return;
         }
         const took = [5]u64{
@@ -126,6 +128,7 @@ pub const Moves = struct {
         m.late += @intFromBool(took[0] > 3000);
         m.frames += 1;
         m.bare += @intFromBool(bare);
+        m.last = .{ short[0], short[1], 0 };
         m.from_ns, m.starved = .{ 0, false };
     }
 
@@ -134,9 +137,10 @@ pub const Moves = struct {
         if (m.frames != 0) log.info("moves at {d} ns: {d} inputs, {d} frames, {d} over 3000 us, " ++
             "{d} tries with no image; commit us, frame start us, cpu us, pages in, sent ms ago: " ++
             "first {any}, slowest {any}; most cpu us between two images, over us {any}; " ++
-            "{d} without their rows, {d} more over 1000 us with no new input", .{
-            m.at_ns, m.inputs, m.frames, m.late, m.missed,
-            m.first, m.worst,  m.load,   m.bare, m.more,
+            "{d} without their rows, {d} more over 1000 us with no new input; the last: lists " ++
+            "with rows to come, covers not drawn, images after it {any}", .{
+            m.at_ns, m.inputs, m.frames, m.late, m.missed, m.first,
+            m.worst, m.load,   m.bare,   m.more, m.last,
         });
         m.* = .{};
     }
@@ -260,6 +264,7 @@ pub const Interact = struct {
     title_h: f32 = 0,
     drag: ptr.Drag = .{},
     passing: bool = false,
+    wanting: bool = false,
     hopped: bool = false,
     owed: bool = false,
     waited_ns: u64 = 0,
@@ -346,7 +351,7 @@ pub const Interact = struct {
             const typing = ted.current(i) != null;
             if (!typing and !ptr.within(o, sc.list[o.n].end, at)) i.focus(sc.id, kb.query);
         };
-        i.passing = false;
+        i.passing, i.wanting = .{ false, false };
         while (i.pendingRows()) |r| {
             var arena = std.heap.ArenaAllocator.init(i.gpa);
             defer arena.deinit();
@@ -392,7 +397,8 @@ pub const Interact = struct {
                 const built = if (node.end > n + 1) sc.list[node.end - 1].row + 1 else 0;
                 const covered = built != 0 and sc.list[n + 1].row <= rows.first and
                     rows.end <= built;
-                i.passing = i.passing or (i.drag.axis != null and !covered);
+                i.wanting = i.wanting or !covered;
+                i.passing = i.wanting and i.drag.axis != null;
                 const resting = slot.found_existing and moved == 0 and old.rows.top != rows.top;
                 const ample = got[0] <= rows.first -| 8 and
                     @min(wl.total, rows.end +| 8) <= got[0] + got[1];
@@ -489,6 +495,7 @@ pub const Interact = struct {
 
     pub const arrived = dmg.arrive;
     pub const askLeft = dmg.askLeft;
+    pub const heldDown = dmg.heldDown;
     pub const wanted = dmg.missing;
     pub const shortcut = kbd.shortcut;
     pub const cycle = kbd.cycle;
@@ -1256,12 +1263,13 @@ test "the time of a move with no image counts from the first try, a move with no
     m.from_ns = 1;
     m.start(null);
     try std.testing.expectEqual(@as(u64, 1), m.from_ns);
-    m.drew(1, true);
+    m.drew(1, true, .{ 1, 7 });
     try std.testing.expect(!m.starved and m.frames == 1 and m.inputs == 3 and m.late == 1);
     try std.testing.expectEqual(1, m.bare);
     try std.testing.expectEqual(m.first, m.worst);
     try std.testing.expectEqual(0, m.load[0]);
     m.shown[0] = 1;
-    m.drew(1, false);
+    m.drew(1, false, .{ 0, 0 });
     try std.testing.expect(m.frames == 1 and m.more == 1 and m.load[0] > 0);
+    try std.testing.expectEqual([3]usize{ 1, 7, 1 }, m.last);
 }

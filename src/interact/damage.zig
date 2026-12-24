@@ -108,7 +108,7 @@ fn asks(i: *root.Interact, sc: root.Scene, shut: bool) void {
     if (past or sc.boxes.len == 0) return;
     for ([_]bool{ false, true }) |ahead| for (sc.list, sc.boxes) |*node, *box| {
         if (!box.shown or box.hidden or box.ahead != ahead) continue;
-        if (ahead and urlsOf(node).buffer.len != 0 and putsOff(i)) {
+        if (ahead and urlsOf(node).buffer.len != 0 and (i.hopped or putsOff(i))) {
             i.hopped = true;
             return;
         }
@@ -132,7 +132,8 @@ fn reads(i: *root.Interact, node: *const Node) bool {
         if (url.len == 0 or p.pictureSize(url) != null) return true;
         const now_ns = units.clock(.MONOTONIC);
         const late = now_ns -| i.input_ns >= ptr.covers_ns;
-        if (late or now_ns -| p.begun_ns >= ptr.covers_ns / 20) return false;
+        const room_ns = @min(p.begun_ns +| ptr.covers_ns / 4, i.input_ns +| ptr.answer_ns);
+        if (late or now_ns >= @max(p.begun_ns +| ptr.covers_ns / 20, room_ns)) return false;
         const from: usize = if (std.mem.startsWith(u8, url, "file://")) 7 else 0;
         if (!p.pictureRead(url, url[from..])) continue;
         i.arrival = i.arrival or i.owed;
@@ -164,6 +165,17 @@ fn shapeAll(i: *root.Interact, sc: root.Scene) void {
         const room = if (fits) controls.textRect(node, box).w else std.math.inf(f32);
         _ = i.texts.measureAs(box.text, node.label, room, &style);
     }
+}
+
+pub fn heldDown(i: *root.Interact, zoom: f32) bool {
+    const p = i.painter;
+    if (!i.down or zoom == p.zoom) return i.down;
+    const scale = p.scale;
+    defer p.scale = scale;
+    p.scale = scale / p.zoom * zoom;
+    i.texts.foreseen = i.texts.turn;
+    for (i.scenes) |sc| shapeAll(i, sc);
+    return true;
 }
 
 fn askAll(i: *root.Interact, scenes: []const root.Scene) void {

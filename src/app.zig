@@ -650,7 +650,7 @@ pub const Driver = struct {
             (units.clock(.THREAD_CPUTIME_ID) -| release_cpu) / std.time.ns_per_us,
             units.faults(.thread) -| release_flt,
         });
-        if (d.interact.down) return d.armRelease(release_ms);
+        if (d.interact.heldDown(d.zoom)) return d.armRelease(release_ms);
         const again = d.wide_ns != d.interact.input_ns;
         if (!d.hidden and !d.detached and d.layout.widen(again)) {
             d.wide_ns, d.widened = .{ d.interact.input_ns, true };
@@ -926,10 +926,11 @@ pub const Driver = struct {
         d.interact.texts.trimLayouts(384);
         if (!whole) return d.settle(d.interact.paint(), begun, ns);
         if (!d.arrange(style, ns)) return;
-        if (d.widened and i.stale and d.fed_ns == i.input_ns and i.hover_ns == 0) {
-            d.widened = false;
+        const rested = d.fed_ns == i.input_ns and i.hover_ns == 0;
+        if (d.widened and rested and (i.stale or i.wanting)) {
+            d.widened, i.arrival = .{ false, true };
             d.window.presented(false);
-            return d.window.requestFrame(0);
+            return d.window.requestFrame(if (i.stale) 0 else blank_frame_ms);
         }
         if (d.sent[0] == 0) {
             d.ends[0] = units.clock(.THREAD_CPUTIME_ID);
@@ -1036,9 +1037,8 @@ pub const Driver = struct {
             const since_us = (marks[1] -| d.interact.input_ns) / std.time.ns_per_us;
             const took_us = (marks[2] -| marks[1]) / std.time.ns_per_us;
             const waits = d.painter.canvas.target.changed();
-            const absent = d.painter.absent[0].count;
-            const why = .{ d.images.next, d.widened, waits, since_us, took_us, absent };
-            log.info(line, .{marks[1]} ++ why);
+            const why = .{ d.images.next, d.widened, waits, since_us, took_us };
+            log.info(line, .{marks[1]} ++ why ++ .{d.painter.absent[0].count});
         }
         d.widened = false;
         if (d.painter.shown.drawn) {
@@ -1047,7 +1047,8 @@ pub const Driver = struct {
             if (tap) d.trail.tellTap(d.tap_ns, marks, d.idle, d.text.atlas.spent);
             d.images.sent(if (tap) d.tap_ns else 0, d.layout.lead_ns);
             d.fed_ns = d.interact.input_ns;
-            d.moves.drew(ns, d.interact.passing);
+            const lacking: usize = @intFromBool(pointer.lacks(d.interact));
+            d.moves.drew(ns, d.interact.passing, .{ lacking, d.painter.absent[0].count });
             d.hoverShown(ns);
             d.trail.before, units.parts.due_ns = .{ d.moves.shown, 0 };
         }
