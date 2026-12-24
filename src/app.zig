@@ -511,7 +511,7 @@ pub const Driver = struct {
         const faulted = if (d.trace) units.faults(.thread) else 0;
         switch (d.rest_step) {
             1 => {
-                d.moves.tell();
+                d.moves.tell(d.callbackNs());
                 _ = d.event_arena.reset(arena_keep);
                 _ = d.painter.arena.reset(arena_keep);
                 _ = d.layout.scratch.reset(arena_keep);
@@ -1047,8 +1047,8 @@ pub const Driver = struct {
             if (tap) d.trail.tellTap(d.tap_ns, marks, d.idle, d.text.atlas.spent);
             d.images.sent(if (tap) d.tap_ns else 0, d.layout.lead_ns);
             d.fed_ns = d.interact.input_ns;
-            const lacking: usize = @intFromBool(pointer.lacks(d.interact));
-            d.moves.drew(ns, d.interact.passing, .{ lacking, d.painter.absent[0].count });
+            const lacking = pointer.lacks(d.interact);
+            d.moves.drew(ns, d.interact.passing, lacking, d.callbackNs());
             d.hoverShown(ns);
             d.trail.before, units.parts.due_ns = .{ d.moves.shown, 0 };
         }
@@ -1158,10 +1158,12 @@ pub const Driver = struct {
             if (going) d.events.disarm(t) else d.events.arm(t, release_ms);
     }
 
+    fn callbackNs(d: *const Driver) u64 {
+        return if (@hasField(window.Window, "frames")) d.window.frames.vsync_ns orelse 0 else 0;
+    }
+
     fn hoverShown(d: *Driver, ns: u64) void {
-        const gate: units.FrameGate =
-            if (@hasField(window.Window, "frames")) d.window.frames else .{};
-        const callback_ns = gate.vsync_ns orelse 0;
+        const callback_ns = d.callbackNs();
         d.trail.hovered.tell(callback_ns);
         const from_ns = d.interact.hover_ns;
         if (from_ns == 0 or ns == 0) return;
