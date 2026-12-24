@@ -170,6 +170,12 @@ fn askAll(i: *root.Interact, scenes: []const root.Scene) void {
     const shut = i.painter.isShut(i.painter.begun_ns);
     const work = &@TypeOf(i.painter.*).work;
     work[4] -%= units.clock(.THREAD_CPUTIME_ID);
+    const held = &i.painter.canvas.atlas.textures;
+    for (scenes) |sc| for (sc.list[0..sc.boxes.len], sc.boxes) |*node, *box| {
+        var urls = urlsOf(node);
+        if (!box.shown or box.hidden or urls.buffer.len == 0) continue;
+        while (urls.next()) |url| if (held.picture(url, held.building) != null) break;
+    };
     for (scenes) |sc| asks(i, sc, shut);
     work[4] +%= units.clock(.THREAD_CPUTIME_ID);
 }
