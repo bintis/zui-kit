@@ -1107,6 +1107,7 @@ pub const Driver = struct {
         const due = d.layout.due * 1e6 <= @as(f64, @floatFromInt(ns)) and !d.painter.moving();
         const left = d.interact.unhovered and d.painter.shown.drawn;
         if (left) d.interact.unhovered = false;
+        const still = !d.stale and !d.painter.shown.drawn and !d.painter.canvas.target.changed();
         if (d.layout.busy or due or left) d.stale = true;
         if (pending) d.interact.arrival = true;
         const asked = d.interact.arrival or d.interact.owed;
@@ -1134,7 +1135,7 @@ pub const Driver = struct {
         if (again or d.retry()) {
             if (d.release_timer) |t| d.events.disarm(t);
             if (spare) return;
-            const blank = !d.painter.shown.drawn and !d.stale and !asked;
+            const blank = !d.painter.shown.drawn and (still or !d.stale) and !asked;
             const hovers = d.interact.hover_ns != 0;
             const waited_ns = ns -| @max(d.interact.input_ns, d.interact.hover_ns);
             const fresh = waited_ns < 4 * blank_frame_ms * std.time.ns_per_ms;
@@ -1146,7 +1147,7 @@ pub const Driver = struct {
                 d.due_ns = @min(d.due_ns, units.clock(.MONOTONIC) + retry_ns);
                 return d.events.armAt(d.change_timer, d.due_ns);
             }
-            const pause_ms: u64 = if (hovers and fresh) 1 else blank_frame_ms;
+            const pause_ms: u64 = if ((hovers or d.stale) and fresh) 1 else blank_frame_ms;
             return d.window.requestFrame(if (blank) pause_ms else 0);
         }
         if (!drawn) return d.window.requestFrame(1);
@@ -1576,6 +1577,11 @@ test "a press draws at once in the frame gap, frames wait, a press closes an ove
         d.settle(false, touch.input_ns, touch.input_ns);
         try std.testing.expectEqual(whole and fed_ns == never, d.due_ns != never);
     }
+    lay.busy, win.frame_wanted = .{ true, false };
+    d.stale = false;
+    d.settle(false, touch.input_ns, touch.input_ns);
+    try std.testing.expect(d.stale and win.frame_wanted and events.waitMs() == -1);
+    lay.busy, d.stale = .{ false, false };
     const owned = &painter.canvas.scene(0).owned;
     try owned.append(a, .{ .tag = 1, .property = .scale, .track = .rest(.scale) });
     owned.items[0].track.to = .{ 0, 0 };

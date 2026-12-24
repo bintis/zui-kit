@@ -118,7 +118,7 @@ pub const Queue = struct {
     }
 
     pub fn follow(q: *Queue, to: loop.WakerRef, was: []const u64, now: []const u64) void {
-        if (was.len == 0 and now.len != 0) q.tellAbsent(to, now);
+        if (now.len > was.len) q.tellAbsent(to, now);
         while (!q.lock.tryLock()) std.atomic.spinLoopHint();
         defer q.lock.unlock();
         var back = false;

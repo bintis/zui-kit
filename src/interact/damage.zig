@@ -57,8 +57,15 @@ fn urlsOf(node: *const Node) std.mem.SplitIterator(u8, .scalar) {
 
 pub fn again(i: *root.Interact) void {
     const hidden = if (@hasField(@TypeOf(i.win.*), "hidden")) i.win.hidden else false;
-    i.arrival = i.arrival or hidden or !decoder.enabled;
+    const was = .{ i.arrival or hidden or !decoder.enabled, i.owed };
+    i.arrival, i.owed = .{ false, true };
     if (!hidden) for (i.scenes) |sc| asks(i, sc, false);
+    if (i.arrival) {
+        const since_us = (units.clock(.MONOTONIC) -| i.input_ns) / std.time.ns_per_us;
+        log.info("covers read between two paints, {d} us after the input", .{since_us});
+        i.win.requestFrame(0);
+    }
+    i.arrival, i.owed = .{ i.arrival or was[0], was[1] };
 }
 
 pub fn arrive(i: *root.Interact, urls: []const []const u8) void {
@@ -626,23 +633,34 @@ pub fn paintAll(i: *root.Interact) bool {
 const fixtures = @import("../fixtures.zig");
 
 test "an absent picture is asked once until a retry asks with no paint, a failed one is not" {
+    const Painter = @import("../paint/paint.zig").Painter;
     const Count = struct {
         asked: u32 = 0,
         found: bool = false,
+        into: ?*Painter = null,
         fn outcome(_: *anyopaque, _: u32, _: *const Node, _: root.Outcome) void {}
         fn key(_: *anyopaque, _: @import("../window/window.zig").Key) bool {
             return false;
         }
-        fn picture(context: *anyopaque, _: u32, _: []const u8) bool {
+        fn picture(context: *anyopaque, _: u32, url: []const u8) bool {
             const count: *@This() = @ptrCast(@alignCast(context));
             count.asked += 1;
-            return count.found;
+            const p = count.into orelse return count.found;
+            p.canvas.atlas.textures.pictures.put(std.testing.allocator, url, .{
+                .texture = 0,
+                .layer = 0,
+                .width = 1,
+                .height = 1,
+                .side = 1,
+                .levels = 1,
+            }) catch {};
+            return false;
         }
     };
-    const Painter = @import("../paint/paint.zig").Painter;
     var canvas: @typeInfo(@FieldType(Painter, "canvas")).pointer.child = undefined;
     var atlas: @typeInfo(@FieldType(@TypeOf(canvas), "atlas")).pointer.child = undefined;
     atlas.textures.pictures = .empty;
+    defer atlas.textures.pictures.deinit(std.testing.allocator);
     canvas.atlas = &atlas;
     var painter: Painter = undefined;
     painter.canvas = &canvas;
@@ -706,6 +724,11 @@ test "an absent picture is asked once until a retry asks with no paint, a failed
     i.arrival, i.owed, painter.answers = .{ false, true, false };
     askLeft(&i);
     try std.testing.expect(!i.arrival and !i.owed);
+    i.forget("/images/absent.512");
+    try i.asked.put(i.gpa, try i.gpa.dupe(u8, "/images/absent.512"), true);
+    count.into, win.frame_wanted = .{ &painter, false };
+    i.retry();
+    try std.testing.expect(i.arrival and !i.owed and win.frame_wanted);
 }
 
 test "a small picture shows until the large one arrives, and the change damages only its box" {
