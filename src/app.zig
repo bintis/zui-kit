@@ -356,7 +356,7 @@ pub const Driver = struct {
         d.hidden = true;
         d.drawn = false;
         d.reported = false;
-        d.purgeDecode();
+        d.purgeDecode(&[_]interact_module.Scene{});
         if (d.ready) d.events.arm(d.rest_timer, features.active.rest_ms);
         d.armRelease(ahead_ms);
         d.window.hide();
@@ -430,11 +430,12 @@ pub const Driver = struct {
         return fonts_changed;
     }
 
-    pub fn purgeDecode(d: *Driver) void {
+    pub fn purgeDecode(d: *Driver, next: anytype) void {
         if (!d.ready) return;
         const q = d.decoder orelse return;
         const wref = loop.WakerRef.from(d.wake);
-        while (q.take(&q.items, wref) orelse
+        for (next) |part| d.interact.keepAsks(part.list);
+        while (q.drop(wref, d.hidden) orelse
             if (d.hidden) q.take(&q.done, wref) else null) |ask|
         {
             d.interact.forget(ask.url);
@@ -1925,7 +1926,15 @@ test "timed merges host wakes, purgeDecode drops asks, a cover with no picture i
     const wref = loop.WakerRef.from(wake);
     try std.testing.expect(try q.push(wref, "/images/one.png", 0) == null);
     try touch.asked.put(gpa, try gpa.dupe(u8, "/images/one.png"), false);
-    d.purgeDecode();
+    touch.painter = &painter;
+    painter.covers = .{ &q, wref };
+    const cover: types.Widget = .{ .image = .{ .url = "/images/one.png" } };
+    const card = [_]types.Node{fixtures.node("card", cover, &fixtures.plain)};
+    d.purgeDecode(&[_]interact_module.Scene{.{ .id = 1, .list = &card, .boxes = &.{} }});
+    try std.testing.expectEqual(q.paint + 1, q.items.items[0].paint);
+    try std.testing.expect(touch.asked.contains("/images/one.png"));
+    q.paint += 1;
+    d.purgeDecode(&[_]interact_module.Scene{});
     try std.testing.expectEqual(@as(usize, 0), q.items.items.len);
     try std.testing.expect(!touch.asked.contains("/images/one.png"));
     try std.testing.expect(try q.push(wref, "/images/bad.png", 0) == null);

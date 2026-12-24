@@ -134,6 +134,8 @@ pub const Window = struct {
     frame_callback: ?*c.struct_wl_callback = null,
     own_callback: ?*c.struct_wl_callback = null,
     frame_pending: bool = false,
+    own_pending: bool = false,
+    image_ns: u64 = 0,
     frames: @import("../units.zig").FrameGate = .{},
     serial: u32 = 0,
     focused: bool = false,
@@ -280,7 +282,7 @@ pub const Window = struct {
         win.sent_valid = false;
         win.frame_wanted = false;
         win.draw_now = false;
-        win.frame_pending = false;
+        win.frame_pending, win.own_pending = .{ false, false };
         win.presentation_set = false;
         if (win.wl_surface) |s| {
             if (win.decoration) |d| c.zxdg_toplevel_decoration_v1_destroy(d);
@@ -370,6 +372,12 @@ pub const Window = struct {
                 win.frame_callback = null;
             }
         }
+        if (win.own_pending and !committed) {
+            c.wl_callback_destroy(win.own_callback);
+            win.own_callback = null;
+        }
+        win.own_pending = false;
+        if (committed) win.image_ns = units.clock(.MONOTONIC);
         if (win.wl_surface == null) return;
         if (committed) {
             const first = !win.hidden and !win.mapped and win.first_ns == 0;
@@ -396,6 +404,7 @@ pub const Window = struct {
         } else if (win.own_callback == null) {
             win.own_callback = c.wl_surface_frame(s);
             _ = c.wl_callback_add_listener(win.own_callback, &own_listener, win);
+            win.own_pending = true;
         };
         if (win.presentation != null and win.wl_surface != null) win.follow();
         win.emit(.{ .frame = win.events.now() });
@@ -871,7 +880,6 @@ fn frameDone(data: ?*anyopaque, callback: ?*c.struct_wl_callback, _: u32) callco
         if (own) at.done_ns = units.clock(.MONOTONIC);
     };
     win.frame_callback = null;
-    win.draw_now = win.frame_wanted;
     win.frames.vsync_ns = win.events.now();
     if (win.own_callback == null and win.frames.seen_ns == 0) win.frames.seen_ns = win.events.now();
     win.frames.timed = !win.frame_wanted;
@@ -882,6 +890,8 @@ fn frameDone(data: ?*anyopaque, callback: ?*c.struct_wl_callback, _: u32) callco
     const now_ns = units.clock(.MONOTONIC);
     const waited_ns = now_ns -| win.asked_ns;
     const period_ns = @max(win.periodNs(), std.time.ns_per_ms);
+    const newer = win.own_callback != null and now_ns -| win.image_ns < period_ns / 4;
+    if (!newer) win.draw_now = win.frame_wanted;
     const input_us = (now_ns -| win.input_ns) / std.time.ns_per_us;
     const sent_us = (win.asked_ns -| win.input_ns) / std.time.ns_per_us;
     const period_us = period_ns / std.time.ns_per_us;
@@ -905,6 +915,7 @@ fn ownDone(data: ?*anyopaque, callback: ?*c.struct_wl_callback, _: u32) callconv
     const win = self(data);
     c.wl_callback_destroy(callback);
     win.own_callback = null;
+    if (win.frame_callback == null) win.draw_now = win.draw_now or win.frame_wanted;
     if (win.frames.seen_ns == 0) win.frames.seen_ns = win.events.now();
 }
 
@@ -1356,6 +1367,34 @@ test "an input that waits in the socket reaches the app before the frame that a 
     deliver(&win);
     try std.testing.expectEqualSlices(Tag, &.{ .motion, .frame }, seen.tags[0..seen.count]);
     try std.testing.expectEqual([2]f32{ 4, 5 }, [2]f32{ win.x, win.y });
+}
+
+test "a frame callback that comes just after a newer image waits for the callback of that image" {
+    const linux = std.os.linux;
+    var events = try loop.Loop.init(std.testing.allocator, .{});
+    defer events.deinit();
+    var ends: [2]linux.fd_t = undefined;
+    const made = linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM, 0, &ends);
+    try std.testing.expectEqual(linux.E.SUCCESS, linux.errno(made));
+    defer _ = linux.close(ends[1]);
+    var win = try @import("../fixtures.zig").idleWindow(&events);
+    win.display = c.wl_display_connect_to_fd(ends[0]) orelse return error.Unavailable;
+    defer c.wl_display_disconnect(win.display);
+    const registry = c.wl_display_get_registry(win.display);
+    defer c.wl_registry_destroy(registry);
+    bind(&win.compositor, registry, 1, &c.wl_compositor_interface, 1);
+    defer c.wl_compositor_destroy(win.compositor);
+    const surface = c.wl_compositor_create_surface(win.compositor);
+    defer c.wl_surface_destroy(surface);
+    for ([_]u64{ std.math.maxInt(u64), 0 }, [_]bool{ false, true }) |image_ns, draws| {
+        win.frame_callback = c.wl_surface_frame(surface);
+        win.own_callback = c.wl_surface_frame(surface);
+        win.image_ns, win.frame_wanted, win.draw_now = .{ image_ns, true, false };
+        frameDone(&win, win.frame_callback, 0);
+        try std.testing.expectEqual(draws, win.draw_now);
+        ownDone(&win, win.own_callback, 0);
+        try std.testing.expect(win.draw_now and win.own_callback == null);
+    }
 }
 
 test "a delayed request with no frame callback arms the timer once and asks for no callback" {

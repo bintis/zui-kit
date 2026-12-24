@@ -147,6 +147,14 @@ fn reads(i: *root.Interact, node: *const Node) bool {
     return true;
 }
 
+pub fn keepAsks(i: *root.Interact, list: []const Node) void {
+    const q, const to = i.painter.covers orelse return;
+    for (list) |*node| {
+        var urls = urlsOf(node);
+        while (urls.next()) |url| if (i.asked.contains(url)) q.renew(to, decoder.hashOf(url));
+    }
+}
+
 pub fn owe(i: *root.Interact) void {
     if (!i.hopped or !i.painter.drawn()) return;
     i.hopped, i.owed = .{ false, true };

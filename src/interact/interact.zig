@@ -511,6 +511,7 @@ pub const Interact = struct {
     pub const readAhead = dmg.readAhead;
     pub const heldDown = dmg.heldDown;
     pub const wanted = dmg.missing;
+    pub const keepAsks = dmg.keepAsks;
     pub const shortcut = kbd.shortcut;
     pub const cycle = kbd.cycle;
 
