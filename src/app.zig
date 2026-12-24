@@ -177,7 +177,6 @@ pub const Driver = struct {
     widened: bool = false,
     tap_ns: u64 = never,
     trail: trace_lines.Trail = .{},
-    cost_ns: u64 = 0,
     insets: [4]f32 = @splat(0),
     keyboard: units.Rect = .{},
     due_ns: u64 = never,
@@ -892,7 +891,7 @@ pub const Driver = struct {
         const i = d.interact;
         if (i.holds() and i.hold_ns != 0) {
             const slot_ns = if (d.layout.lead_ns > 0) @min(d.layout.lead_ns, look_ns) else look_ns;
-            const left_ns = if (i.waiting) slot_ns -| d.cost_ns else look_ns / 16;
+            const left_ns = if (i.waiting) slot_ns -| look_ns / 5 * 2 else look_ns / 16;
             i.hold_ns = i.input_ns +| left_ns;
         }
         const rows_due = if (d.stale) null else pointer.rowsDue(i, ns);
@@ -939,7 +938,6 @@ pub const Driver = struct {
         d.settle(d.interact.paint(), begun, ns);
         const end_ns = units.clock(.MONOTONIC);
         if (!d.painter.shown.drawn) d.idle = .{ ns, end_ns };
-        if (d.painter.shown.drawn) d.cost_ns = @min(end_ns -| ns, look_ns / 2);
         if (d.due_ns == never) d.events.armAt(d.change_timer, ns);
     }
 
@@ -1524,8 +1522,7 @@ test "a press draws at once in the frame gap, frames wait, a press closes an ove
     touch.arrival = false;
     touch.waiting = true;
     touch.input_ns = units.clock(.MONOTONIC) + std.time.ns_per_hour;
-    d.cost_ns = std.time.ns_per_ms;
-    const first_ns = touch.input_ns + look_ns - d.cost_ns;
+    const first_ns = touch.input_ns + look_ns - look_ns / 5 * 2;
     for ([_]u64{ 0, std.time.ns_per_s, look_ns - 1 }, [_]u64{ 0, 0, 1 }) |period_ns, sooner_ns| {
         lay.lead_ns, touch.hold_ns, d.due_ns = .{ period_ns, 1, never };
         win.draw_now = false;

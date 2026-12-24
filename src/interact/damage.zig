@@ -148,6 +148,17 @@ pub fn askLeft(i: *root.Interact) void {
     i.owed = false;
 }
 
+fn shapeAll(i: *root.Interact, sc: root.Scene) void {
+    for (sc.list[0..sc.boxes.len], sc.boxes) |*node, *box| {
+        if (!box.shown or box.hidden or box.ahead or !controls.labelled(node)) continue;
+        const style = controls.textStyle(node);
+        if (style.wrap) continue;
+        const fits = style.alignment == .start;
+        const room = if (fits) controls.textRect(node, box).w else std.math.inf(f32);
+        _ = i.texts.measureAs(box.text, node.label, room, &style);
+    }
+}
+
 fn askAll(i: *root.Interact, scenes: []const root.Scene) void {
     const shut = i.painter.isShut(i.painter.begun_ns);
     const work = &@TypeOf(i.painter.*).work;
@@ -574,6 +585,8 @@ pub fn paintAll(i: *root.Interact) bool {
     i.hopped = i.hopped or (late and begun_ns != 0 and i.drag.axis != null);
     const pages = i.scenes[0..root.pagesOf(i.scenes)];
     i.owed = false;
+    const tapped = i.gap_ns == std.math.maxInt(u64) and i.glided_ns != i.input_ns;
+    if (tapped and p.answers and !alone) for (pages) |sc| shapeAll(i, sc);
     askAll(i, if (alone) i.scenes[pages.len..] else i.scenes);
     for (i.scenes[pages.len..]) |sc| for (tiers) |tier| walk(i, sc, tier[0], tier[1]);
     if (alone) {
