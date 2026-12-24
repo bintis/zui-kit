@@ -586,25 +586,29 @@ pub fn hoverOf(l: *const layout.Layout, scene: u32, nodes: []const types.Node) u
     return indexOf(nodes, if (l.hover.scene == scene) l.hover.id else host);
 }
 
+pub const Settled = struct { base: u64 = 0, lit: u64 = 0 };
+
 pub fn settled(
     l: *const layout.Layout,
     scene: u32,
     nodes: []const types.Node,
     boxes: []const layout.Box,
-) u64 {
-    const sc = l.scenes.getPtr(scene) orelse return 0;
+) Settled {
+    const sc = l.scenes.getPtr(scene) orelse return .{};
     const pulled = l.touch.popups == .sheet or l.pointed.scene == scene;
-    if (pulled or nodes.len != boxes.len) return 0;
+    if (pulled or nodes.len != boxes.len) return .{};
     var entries = sc.map.valueIterator();
     while (entries.next()) |e| {
         const slides = e.glide[0].active or e.glide[1].active or e.drift or e.locate;
-        if (slides or e.goal != null or !std.meta.eql(e.base, e.scroll)) return 0;
+        if (slides or e.goal != null or !std.meta.eql(e.base, e.scroll)) return .{};
     }
+    var still = true;
     var moves = sc.moves.valueIterator();
     while (moves.next()) |s| {
         const tracks = s.layout.active ++ s.presence.active;
-        if (s.cpu or s.looped or s.opacity.active or s.hover.active) return 0;
-        if (std.mem.indexOfScalar(bool, &tracks, true) != null) return 0;
+        if (s.cpu or s.looped or s.opacity.active) return .{};
+        if (std.mem.indexOfScalar(bool, &tracks, true) != null) return .{};
+        still = still and !s.hover.active;
     }
     var fonts: u32 = 0;
     var lit: u64 = 0;
@@ -612,7 +616,7 @@ pub fn settled(
     c.all, c.hover = .{ nodes, hoverOf(l, scene, nodes) };
     sc.hover = c.hover;
     for (nodes, boxes, 0..) |*node, *box, n| {
-        if (node.widget == .custom and node.widget.custom.measure != null) return 0;
+        if (node.widget == .custom and node.widget.custom.measure != null) return .{};
         const opened = node.widget == .popup and node.widget.popup.open;
         if (opened) lit = layout.hash(lit, std.mem.asBytes(&c.hover));
         if (node.style.motion) |m| if (m.hover) |*h| if (c.hovered(@intCast(n), h.ancestor)) {
@@ -629,7 +633,47 @@ pub fn settled(
         [_]f32{ r.x, r.y, r.w, r.h, l.zoom, l.scale, l.touch.min_press_pt };
     var sum = layout.hash(layout.hash(0, std.mem.asBytes(&marks)), std.mem.asBytes(&sizes));
     sum = layout.hash(sum, if (l.focus.scene == scene) l.focus.id else "");
-    return layout.hash(sum, std.mem.asBytes(&lit)) | 1;
+    const base = sum | 1;
+    return .{ .base = base, .lit = if (still) layout.hash(base, std.mem.asBytes(&lit)) | 1 else 0 };
+}
+
+pub fn relight(
+    l: *layout.Layout,
+    scene: u32,
+    nodes: []const types.Node,
+    boxes: []layout.Box,
+    at_ns: u64,
+) bool {
+    const sc = l.scenes.getPtr(scene) orelse return false;
+    if (sc.ahead != null) return false;
+    var c: layout.Ctx = undefined;
+    c.l, c.sc, c.all, c.scene = .{ l, sc, nodes, scene };
+    c.at_ns, c.now, c.hover = .{ at_ns, @as(f64, @floatFromInt(at_ns)) / 1e6, sc.hover };
+    for ([_]bool{ false, true }) |go| for (nodes, 0..) |*node, n| {
+        if (node.widget == .popup and node.widget.popup.open) return false;
+        const m = node.style.motion orelse continue;
+        const h = m.hover orelse continue;
+        const s = sc.moves.getPtr(layout.hash(0, node.id)) orelse continue;
+        const bare = h.opacity != null and !l.touch.hover;
+        const hot = bare or c.hovered(@intCast(n), h.ancestor);
+        if (hot == s.hovered and !s.hover.active) continue;
+        const z = if (node.style.paint) |p| p.z_index else 0;
+        const lifts = h.translation != null or h.z_index != z;
+        if (lifts or m.exiting or m.timeline != null) return false;
+        if (!go) continue;
+        const when: motion.Moment = .{ .now = c.now, .reduced = l.reduced, .hovered = hot };
+        const pose = s.step(m, node.style, s.aimed(), when);
+        const calm = pose.active == 0;
+        const goal = if (calm) pose else s.view(m, node.style, motion.far_ms, l.reduced);
+        c.launch(s, m, .{ pose, goal }, c.sinkOf(node));
+        if (!boxes[n].shown) s.sent = .{};
+        for (n..node.end) |k| {
+            const up = nodes[k].parent;
+            const under = up != types.none and boxes[up].hidden;
+            boxes[k].hidden = under or c.faded(@intCast(k));
+        }
+    };
+    return true;
 }
 
 test "the first layout of a grid gives per_row columns that fill the width" {

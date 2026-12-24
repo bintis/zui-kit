@@ -1681,6 +1681,10 @@ test "a press and a release ask for a frame at once and keep the look while an a
         try std.testing.expect(i.stateOf(1, "go").pressed);
         win.frame_wanted = false;
     }
+    rules[0].act, list[0].active = .{ .both, true };
+    i.event(arena, .{ .press = at });
+    i.event(arena, .{ .release = at });
+    try std.testing.expect(!i.waiting and i.stale and win.frame_wanted and i.heldUntil() == null);
 }
 
 test "a grid scroll that moves the rows under a hovered tile leaves no tile hovered" {

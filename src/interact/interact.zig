@@ -729,7 +729,8 @@ pub const Interact = struct {
             out.event = ev;
             out.input = input;
         }
-        if (ev == .press and out.pending) i.waiting = true;
+        const shuts = out.changed and node.active;
+        if (ev == .press and out.pending and !shuts) i.waiting = true;
         if (out.changed and !i.waiting) i.hold_ns = 0;
         const opens = ev == .press and (node.widget == .choice or node.widget == .menu);
         const quiet = !out.handled and !out.changed and !out.pending;

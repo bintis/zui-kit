@@ -372,12 +372,12 @@ pub const Ctx = struct {
         return 0;
     }
 
-    fn sinkOf(c: *Ctx, n: *const Node) motion.Sink {
+    pub fn sinkOf(c: *Ctx, n: *const Node) motion.Sink {
         const tags = [2]u32{ tagOf(c.scene, n.id, 0), tagOf(c.scene, n.id, 3) };
         return .{ .gpa = c.l.gpa, .list = &c.l.motions, .tags = tags, .at_ns = c.at_ns };
     }
 
-    fn launch(
+    pub fn launch(
         c: *Ctx,
         s: *motion.State,
         m: *const types.Motion,
@@ -464,6 +464,15 @@ pub const Ctx = struct {
             }
         }
         return false;
+    }
+
+    pub fn faded(c: *const Ctx, i: u32) bool {
+        const n = &c.all[i];
+        const m = n.style.motion orelse return false;
+        if (m.exit != null) return false;
+        const s = c.sc.moves.getPtr(hash(0, n.id)) orelse return false;
+        const pose = s.view(m, n.style, c.now, c.l.reduced);
+        return pose.opacity <= 0.001 and pose.active == 0;
     }
 
     fn keyOf(c: *Ctx, kid: u32) ?u64 {

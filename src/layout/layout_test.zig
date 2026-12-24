@@ -1066,7 +1066,7 @@ test "a scene placed ahead keeps its motions until it is shown and starts again 
         const boxes = arranged(&l, arena.allocator(), &all);
         const state = list.settled(&l, 1, &all, boxes);
         const sent = l.motions.items.len;
-        try std.testing.expect(state != 0 and sent != 0);
+        try std.testing.expect(state.lit != 0 and sent != 0);
         l.hold(1, 0);
         try std.testing.expect(l.motions.items.len == 0 and !l.widen(true) and !l.foresee(0));
         try std.testing.expectEqual(state, list.settled(&l, 1, &all, boxes));
@@ -1074,6 +1074,49 @@ test "a scene placed ahead keeps its motions until it is shown and starts again 
         try std.testing.expectEqual(if (kept) sent else 0, l.motions.items.len);
         try std.testing.expectEqual(kept, l.widen(true));
     }
+}
+
+test "a hover step gives the boxes and the motions of a whole layout, a lift asks for a layout" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const fade: types.Hover = .{ .ancestor = true, .opacity = .{ 0, 1 }, .duration_ms = 100 };
+    var reveal: types.Motion = .{ .hover = fade };
+    const shade: types.Style = .{ .full_width = true, .height = 40, .motion = &reveal };
+    var all = [_]Node{
+        fixtures.node("root", .container, &fixtures.plain),
+        fixtures.node("a", .container, &shade),
+        fixtures.node("b", .container, &shade),
+    };
+    adopt(&all);
+    var both: [2]Layout = @splat(.{ .gpa = std.testing.allocator, .texts = undefined });
+    defer for (&both) |*l| {
+        l.gpa.free(l.hover.id);
+        dropScenes(l);
+    };
+    var held: [2][]Box = undefined;
+    for (&both, &held) |*l, *boxes| boxes.* = @constCast(arranged(l, arena.allocator(), &all));
+    const base = list.settled(&both[0], 1, &all, held[0]).base;
+    for ([_]?[]const u8{ "a", "b", "b", null, null }, 1..) |id, step| {
+        const at_ns = step * 60 * std.time.ns_per_ms;
+        for (&both) |*l| {
+            l.motions.clearRetainingCapacity();
+            l.mark(&l.hover, 1, id);
+        }
+        try std.testing.expectEqual(base, list.settled(&both[0], 1, &all, held[0]).base);
+        try std.testing.expect(list.relight(&both[0], 1, &all, held[0], at_ns));
+        held[1] = @constCast(both[1].arrange(arena.allocator(), .{
+            .scene = 1,
+            .list = &all,
+            .area = .{ .x = 0, .y = 0, .w = 400, .h = 500 },
+            .now_ns = at_ns,
+        }));
+        try std.testing.expectEqualDeep(held[1], held[0]);
+        try std.testing.expectEqualDeep(both[1].motions.items, both[0].motions.items);
+    }
+    reveal.hover.?.z_index = 1;
+    both[0].mark(&both[0].hover, 1, "a");
+    _ = list.settled(&both[0], 1, &all, held[0]);
+    try std.testing.expect(!list.relight(&both[0], 1, &all, held[0], 0));
 }
 
 test {

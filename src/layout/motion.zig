@@ -312,15 +312,14 @@ pub const State = struct {
         reduced: bool,
     ) Pose {
         var copy = s.*;
-        const goal = s.layout.to;
-        const target: Rect = .{
-            .x = @floatCast(goal[0]),
-            .y = @floatCast(goal[1]),
-            .w = @floatCast(goal[2]),
-            .h = @floatCast(goal[3]),
-        };
         const when: Moment = .{ .now = now, .reduced = reduced, .hovered = s.hovered };
-        return copy.step(m, style, target, when);
+        return copy.step(m, style, s.aimed(), when);
+    }
+
+    pub fn aimed(s: *const State) Rect {
+        const to = s.layout.to;
+        const at = [2]f32{ @floatCast(to[0]), @floatCast(to[1]) };
+        return .{ .x = at[0], .y = at[1], .w = @floatCast(to[2]), .h = @floatCast(to[3]) };
     }
 
     pub fn send(s: *State, m: *const Motion, pose: [2]Pose, sink: Sink) bool {
