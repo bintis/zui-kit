@@ -458,7 +458,11 @@ pub const Interact = struct {
         switch (e) {
             .motion => |p| ptr.motion(i, arena, p),
             .press => |p| ptr.press(i, arena, p),
-            .release => |p| ptr.release(i, arena, p),
+            .release => |p| {
+                const tracks = i.hover != null or i.press == null;
+                ptr.release(i, arena, p);
+                if (tracks and p.button == 1) ptr.motion(i, arena, p);
+            },
             .leave => {
                 if (!i.down) i.drag.head = null;
                 i.tip = .{};
@@ -997,6 +1001,52 @@ test "a point over a sliding list is tested at the place where the row is drawn"
     const i = fixtures.interact(std.testing.allocator, .{ .layout = &l, .scenes = &scenes });
     try std.testing.expectEqual(@as(u32, 1), i.hit(.{ 50, 50 }).?.n);
     try std.testing.expectEqual(@as(u32, 0), i.hit(.{ 50, 10 }).?.n);
+}
+
+test "a release finds the hover again for the place of the pointer" {
+    const gpa = std.testing.allocator;
+    const page = fixtures.node("page", .container, &fixtures.plain);
+    const list = [_]Node{ page, fixtures.button("row"), fixtures.button("next") };
+    const boxes = [_]Box{
+        fixtures.box(0, 0, 100, 100, 0),
+        fixtures.box(0, 0, 100, 20, 0),
+        fixtures.box(0, 40, 100, 20, 0),
+    };
+    const scenes = [_]Scene{.{ .id = 1, .list = &list, .boxes = &boxes }};
+    var events: @import("loop").Loop = try .init(gpa, .{});
+    defer events.deinit();
+    var win = try fixtures.idleWindow(&events);
+    var l: layout.Layout = .{ .gpa = gpa, .texts = undefined };
+    defer for ([_][]u8{ l.hover.id, l.host.id }) |id| gpa.free(id);
+    var probe: kbd.Probe = .{};
+    const i = try Interact.open(gpa, &win, undefined, undefined, &l, .{
+        .context = &probe,
+        .outcome = kbd.Probe.outcome,
+        .key = kbd.Probe.taken,
+        .picture = kbd.Probe.picture,
+    });
+    defer i.close();
+    i.scenes = &scenes;
+    var state = std.heap.ArenaAllocator.init(gpa);
+    defer state.deinit();
+    const arena = state.allocator();
+    const Case = struct { from: f32, to: f32, held: []const u8, want: []const u8 };
+    for ([_]Case{
+        .{ .from = 10, .to = 10, .held = "row", .want = "row" },
+        .{ .from = 10, .to = 80, .held = "row", .want = "" },
+        .{ .from = 10, .to = 50, .held = "row", .want = "next" },
+        .{ .from = 80, .to = 50, .held = "", .want = "next" },
+    }) |case| {
+        const end: window.Pointer = .{ .x = 50, .y = case.to, .button = 1 };
+        i.clicked_ms = 0;
+        i.event(arena, .{ .motion = .{ .x = 50, .y = case.from } });
+        i.event(arena, .{ .press = .{ .x = 50, .y = case.from, .button = 1 } });
+        i.event(arena, .{ .motion = end });
+        try std.testing.expectEqualStrings(case.held, l.hover.id);
+        i.event(arena, .{ .release = end });
+        try std.testing.expectEqualStrings(case.want, l.hover.id);
+        try std.testing.expectEqual(case.want.len != 0, i.hover != null);
+    }
 }
 
 test "a point is tested at the place where a hover lift draws the tile" {

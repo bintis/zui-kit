@@ -593,6 +593,7 @@ pub fn cancel(i: *Interact) void {
     i.assign(&i.drag.drop, 0, null);
     const hold = i.drag.hold;
     i.drag = .{ .hold = hold };
+    i.setHover(null);
 }
 
 fn isSwipe(n: *const root.Node) bool {

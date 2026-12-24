@@ -563,10 +563,11 @@ test "a long touch sends the secondary action and a cancel drops the press" {
     _ = r.touch(1, .up, .{ 50, 20 }, 600);
     r.probe.sent = "";
     r.i.clicked_ms = 0;
+    ptr.motion(r.i, r.state.allocator(), pointer(.{ 50, 20 }, 0));
     _ = r.touch(4, .down, .{ 50, 20 }, 700);
-    try std.testing.expect(r.i.down);
+    try std.testing.expect(r.i.down and r.i.hover != null);
     _ = r.touch(4, .cancel, .{ 0, 0 }, 710);
-    try std.testing.expect(r.i.press == null and !r.i.down);
+    try std.testing.expect(r.i.press == null and !r.i.down and r.i.hover == null);
     try std.testing.expectEqual(0, r.i.touch.contacts().len);
     hold(r.i);
     _ = r.touch(4, .up, .{ 50, 20 }, 720);
