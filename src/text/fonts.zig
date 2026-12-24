@@ -7,6 +7,7 @@ const units = @import("../units.zig");
 const zui = @import("zui");
 const packTag = @import("shape.zig").packTag;
 const Job = @import("raster.zig").Job;
+const Place = @import("raster.zig").Place;
 pub const windows = @import("builtin").os.tag == .windows;
 const page_advice = if (@import("builtin").abi.isAndroid())
     .{std.posix.MADV.RANDOM}
@@ -17,7 +18,7 @@ const recall_ns = 200 * std.time.ns_per_us;
 const recall_period_ns = 8 * std.time.ns_per_s;
 const recall_pages = 64;
 const note_pages = 16;
-const keeps = @import("builtin").os.tag == .linux and !@import("builtin").abi.isAndroid();
+pub const keeps = @import("builtin").os.tag == .linux and !@import("builtin").abi.isAndroid();
 const lookup = switch (@import("builtin").os.tag) {
     .windows => @import("directwrite.zig"),
     .macos, .ios => @import("coretext.zig"),
@@ -65,9 +66,11 @@ pub const Face = struct {
     strike: i32 = -1,
     fallback: bool = false,
     used: bool = false,
+    place: Place = .{},
 
     pub fn job(f: *const Face, id: u32, size: u32) ?Job {
-        if (f.outline) |font| return .{ .font = font, .id = id, .size = size };
+        if (f.outline) |font|
+            return .{ .font = font, .id = id, .size = size, .place = f.place };
         if (f.data.len == 0 or f.color or !f.scalable) return null;
         return .{
             .font = f.hb,
@@ -76,6 +79,7 @@ pub const Face = struct {
             .han = f.han,
             .id = id,
             .size = size,
+            .place = f.place,
         };
     }
 };
@@ -858,6 +862,9 @@ pub const Fonts = struct {
         _ = c.FT_Done_Face(face.ft);
         c.hb_font_destroy(face.hb);
         c.hb_font_destroy(face.outline);
+        if (comptime keeps) if (face.place.file >= 0) {
+            _ = std.os.linux.close(face.place.file);
+        };
         f.gpa.free(face.path);
     }
 
@@ -937,6 +944,7 @@ pub const Fonts = struct {
             .scalable = ft == null or ft.*.face_flags & 1 != 0,
             .han = han,
             .fallback = position > 0,
+            .place = if (comptime keeps) .of(c.hb_font_get_face(font), bytes, path) else .{},
         };
         face.path = f.gpa.dupe(u8, entry.path) catch {
             f.closeFace(face);
