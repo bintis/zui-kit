@@ -943,7 +943,7 @@ pub const Driver = struct {
         }
         d.settle(d.interact.paint(), begun, ns);
         const end_ns = units.clock(.MONOTONIC);
-        if (!d.painter.shown.drawn) d.idle = .{ ns, end_ns };
+        if (d.painter.shown.drawn) i.readAhead() else d.idle = .{ ns, end_ns };
         if (d.due_ns == never) d.events.armAt(d.change_timer, ns);
     }
 

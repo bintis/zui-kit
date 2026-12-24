@@ -267,6 +267,7 @@ pub const Interact = struct {
     passing: bool = false,
     wanting: bool = false,
     hopped: bool = false,
+    leapt: bool = false,
     owed: bool = false,
     waited_ns: u64 = 0,
     lack_ns: u64 = 0,
@@ -389,7 +390,8 @@ pub const Interact = struct {
                 const lead_ns = i.layout.lead_ns;
                 const fast = !i.first_run and i.gap_ns <= lead_ns + lead_ns / 2;
                 const size = rows.end - rows.first;
-                i.hopped = i.hopped or (fast and 2 * moved >= size);
+                i.leapt = i.leapt or (fast and 2 * moved >= size);
+                i.hopped = i.hopped or i.leapt;
                 const held = got[0] <= rows.first and rows.end <= got[0] + got[1];
                 const hops = moved >= size and i.layout.eyed(sc.id, node.id) != null;
                 const past = !held and (hops or i.drag.axis != null);
@@ -405,8 +407,9 @@ pub const Interact = struct {
                 i.wanting = i.wanting or !covered;
                 i.passing = i.wanting and i.drag.axis != null;
                 const resting = slot.found_existing and moved == 0 and old.rows.top != rows.top;
-                const ample = got[0] <= rows.first -| 8 and
-                    @min(wl.total, rows.end +| 8) <= got[0] + got[1];
+                const next: u64 = if (i.drag.axis != null) 8 else @max(8, @min(moved, size / 2));
+                const ample = got[0] <= rows.first -| next and
+                    @min(wl.total, rows.end +| next) <= got[0] + got[1];
                 const parked = i.layout.isParked(sc.id, node.id);
                 const near = parked or (!resting and (if (moved == 0) covered else ample));
                 if (slot.found_existing) {
@@ -505,6 +508,7 @@ pub const Interact = struct {
 
     pub const arrived = dmg.arrive;
     pub const askLeft = dmg.askLeft;
+    pub const readAhead = dmg.readAhead;
     pub const heldDown = dmg.heldDown;
     pub const wanted = dmg.missing;
     pub const shortcut = kbd.shortcut;

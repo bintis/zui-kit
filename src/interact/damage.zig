@@ -119,8 +119,13 @@ fn asks(i: *root.Interact, sc: root.Scene, shut: bool) void {
     };
 }
 
+fn runs(i: *const root.Interact) bool {
+    const lead_ns = i.layout.lead_ns;
+    return i.glided_ns == i.input_ns or i.gap_ns <= lead_ns + lead_ns / 2;
+}
+
 fn putsOff(i: *const root.Interact) bool {
-    const moves = i.drag.axis != null or i.glided_ns == i.input_ns;
+    const moves = i.drag.axis != null or runs(i);
     const ran_ns = units.clock(.MONOTONIC) -| i.painter.begun_ns;
     return moves and i.painter.answers and ran_ns -% ptr.covers_ns / 10 < ptr.covers_ns;
 }
@@ -156,14 +161,44 @@ pub fn askLeft(i: *root.Interact) void {
     i.owed = false;
 }
 
+pub fn readAhead(i: *root.Interact) void {
+    defer i.leapt = false;
+    if (i.leapt or !i.owed or i.down or !runs(i)) return;
+    const p = i.painter;
+    const held = .{ p.begun_ns, p.answers };
+    p.begun_ns, p.answers = .{ units.clock(.MONOTONIC), false };
+    const room_ns = ptr.covers_ns / 4;
+    const next_ns = i.input_ns +| i.layout.lead_ns -| room_ns;
+    i.owed = !readUntil(i, @min(p.begun_ns + room_ns, next_ns));
+    p.begun_ns, p.answers = held;
+}
+
+fn readUntil(i: *root.Interact, until_ns: u64) bool {
+    for ([_]bool{ false, true }) |ahead| for (i.scenes) |sc| {
+        for (sc.list[0..sc.boxes.len], sc.boxes) |*node, *box| {
+            if (!box.shown or box.hidden or box.ahead != ahead) continue;
+            const named = ahead and controls.labelled(node);
+            if (!named and urlsOf(node).buffer.len == 0) continue;
+            if (units.clock(.MONOTONIC) >= until_ns) return false;
+            if (named) shapeOne(i, node, box);
+            missing(i, sc.id, node);
+        }
+    };
+    return true;
+}
+
+fn shapeOne(i: *root.Interact, node: *const Node, box: *const layout.Box) void {
+    const style = controls.textStyle(node);
+    if (style.wrap) return;
+    const fits = style.alignment == .start;
+    const room = if (fits) controls.textRect(node, box).w else std.math.inf(f32);
+    _ = i.texts.measureAs(box.text, node.label, room, &style);
+}
+
 fn shapeAll(i: *root.Interact, sc: root.Scene) void {
     for (sc.list[0..sc.boxes.len], sc.boxes) |*node, *box| {
         if (!box.shown or box.hidden or box.ahead or !controls.labelled(node)) continue;
-        const style = controls.textStyle(node);
-        if (style.wrap) continue;
-        const fits = style.alignment == .start;
-        const room = if (fits) controls.textRect(node, box).w else std.math.inf(f32);
-        _ = i.texts.measureAs(box.text, node.label, room, &style);
+        shapeOne(i, node, box);
     }
 }
 
@@ -813,7 +848,10 @@ test "a small picture shows until the large one arrives, and the change damages 
     i.hopped = true;
     asks(&i, scenes[0], false);
     try std.testing.expectEqual(0, host.count);
-    i.hopped = false;
+    i.hopped, i.owed, i.glided_ns = .{ false, true, i.input_ns };
+    l.lead_ns = std.math.maxInt(u64);
+    readAhead(&i);
+    try std.testing.expect(!i.owed and host.count == 2);
     for ([_][]const u8{ "", small, large }) |arrived| {
         if (arrived.len != 0) {
             if (pictures.getPtr(small)) |old| old.seen = @splat(0);
