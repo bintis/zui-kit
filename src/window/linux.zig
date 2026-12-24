@@ -155,6 +155,7 @@ pub const Window = struct {
     commits: [4]Commit = @splat(.{}),
     commit_at: usize = 0,
     first_ns: u64 = 0,
+    asked_ns: u64 = 0,
 
     pub fn open(
         gpa: std.mem.Allocator,
@@ -368,6 +369,7 @@ pub const Window = struct {
         }
         if (win.frame_pending) {
             win.frame_pending = false;
+            win.asked_ns = if (committed) units.clock(.MONOTONIC) else 0;
             if (!committed) {
                 if (win.frame_callback) |cb| c.wl_callback_destroy(cb);
                 win.frame_callback = null;
@@ -871,6 +873,11 @@ fn frameDone(data: ?*anyopaque, callback: ?*c.struct_wl_callback, _: u32) callco
         "first commit at {d} ns, frame callback {d} us later",
         .{ win.first_ns, (units.clock(.MONOTONIC) -| win.first_ns) / std.time.ns_per_us },
     );
+    const waited_ns = units.clock(.MONOTONIC) -| win.asked_ns;
+    if (win.first_ns == 0 and waited_ns > 2 * @max(win.periodNs(), std.time.ns_per_ms))
+        std.log.scoped(.window).info("frame callback {d} us after the image at {d} ns", .{
+            waited_ns / std.time.ns_per_us, win.asked_ns,
+        });
     win.first_ns = 0;
     win.mapped = true;
     if (win.focused) win.focus_settled = true;
