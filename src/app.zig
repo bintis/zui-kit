@@ -653,6 +653,13 @@ pub const Driver = struct {
             d.wide_ns = d.interact.input_ns;
             return d.interact.redraw();
         }
+        const owed = d.hidden and !d.detached and (d.stale or d.interact.stale);
+        const styled = if (owed) d.host.style(d.host.context) else null;
+        if (styled) |style| {
+            const due = !d.arrange(style, from_ns) or d.layout.due != std.math.inf(f64);
+            d.stale = d.stale or due or d.layout.busy;
+            d.interact.turn = .owed;
+        }
         if (d.rest_step != 0) d.events.arm(d.rest_timer, release_ms);
         d.text.fonts.release();
         _ = d.layout.scratch.reset(arena_keep);
@@ -885,6 +892,19 @@ pub const Driver = struct {
         if (d.decoder) |q| q.paint +%= 1;
         d.interact.texts.trimLayouts(384);
         if (!whole) return d.settle(d.interact.paint(), begun, ns);
+        if (!d.arrange(style, ns)) return;
+        if (d.sent[0] == 0) {
+            d.ends[0] = units.clock(.THREAD_CPUTIME_ID);
+            units.meter.submit_ns = 0;
+        }
+        d.settle(d.interact.paint(), begun, ns);
+        const end_ns = units.clock(.MONOTONIC);
+        if (!d.painter.shown.drawn) d.idle = .{ ns, end_ns };
+        if (d.painter.shown.drawn) d.cost_ns = @min(end_ns -| ns, look_ns / 2);
+        if (d.due_ns == never) d.events.armAt(d.change_timer, ns);
+    }
+
+    fn arrange(d: *Driver, style: Style, ns: u64) bool {
         var arena = d.frame_arena.allocator();
         const area = d.painter.area;
         const look = lookOf(&d.painter.stage, style.look);
@@ -917,10 +937,17 @@ pub const Driver = struct {
             d.layout.table = look.motion;
             d.host.compose(d.host.context, arena, area, ns, &scenes) catch |err| {
                 log.err("compose failed: {s}", .{@errorName(err)});
-                return d.window.presented(false);
+                d.window.presented(false);
+                return false;
             };
-            if (d.interact.close_asked) return d.host.close(d.host.context, .requested);
-            scenes.ensureUnusedCapacity(arena, 1) catch return d.window.presented(false);
+            if (d.interact.close_asked) {
+                d.host.close(d.host.context, .requested);
+                return false;
+            }
+            scenes.ensureUnusedCapacity(arena, 1) catch {
+                d.window.presented(false);
+                return false;
+            };
         }
         if (d.overlay == null) _ = d.overlay_arena.reset(arena_keep);
         var fixed: std.heap.FixedBufferAllocator = .init(std.mem.asBytes(&d.tips.boxes));
@@ -946,15 +973,7 @@ pub const Driver = struct {
         }
         d.painter.theme = style.theme;
         d.painter.look = look;
-        if (d.sent[0] == 0) {
-            d.ends[0] = units.clock(.THREAD_CPUTIME_ID);
-            units.meter.submit_ns = 0;
-        }
-        d.settle(d.interact.paint(), begun, ns);
-        const end_ns = units.clock(.MONOTONIC);
-        if (!d.painter.shown.drawn) d.idle = .{ ns, end_ns };
-        if (d.painter.shown.drawn) d.cost_ns = @min(end_ns -| ns, look_ns / 2);
-        if (d.due_ns == never) d.events.armAt(d.change_timer, ns);
+        return true;
     }
 
     fn hostTheme(d: *Driver) ?tokens.Theme {
@@ -985,12 +1004,14 @@ pub const Driver = struct {
         }
         defer if (d.painter.shown.drawn and !d.reported) {
             d.drawn, d.reported = .{ true, true };
-            const line = "window shown at {d} ns: frame {d} us, configure {d} us, " ++
-                "cpu {d} us, pages in {d}";
+            const line = "window shown at {d} ns: {t}, frame {d} us, configure {d} us, " ++
+                "paint after {d} us, cpu {d} us, pages in {d}";
             if (d.show[0] != 0) log.info(line, .{
                 d.show[0],
+                d.images.next,
                 (units.clock(.MONOTONIC) - d.show[0]) / std.time.ns_per_us,
                 (ns -| d.show[0]) / std.time.ns_per_us,
+                (d.painter.begun_ns -| d.show[0]) / std.time.ns_per_us,
                 (units.clock(.THREAD_CPUTIME_ID) - d.show[1]) / std.time.ns_per_us,
                 units.faults(.thread) - d.show[2],
             });
