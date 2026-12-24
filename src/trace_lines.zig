@@ -36,7 +36,7 @@ pub const Use = struct {
 pub fn tellTap(tap_ns: u64, marks: [3]u64, from: Use, idle: [2]u64, glyphs_ns: u64) void {
     const us = std.time.ns_per_us;
     const now_ns = units.clock(.MONOTONIC);
-    if (now_ns -| tap_ns <= 3 * std.time.ns_per_ms) return;
+    if (now_ns -| tap_ns <= 2 * std.time.ns_per_ms) return;
     const line = "tap at {d} ns: frame {d}, paint {d}, sent {d}, present {d} us after it, " ++
         "idle work {d} us, ended {d} us before it, cpu {d}, glyphs {d} us, " ++
         "{d} pages read, {d} sleeps, {d} times put off the CPU";
