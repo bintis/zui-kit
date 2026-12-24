@@ -324,6 +324,17 @@ pub const Window = struct {
         win.kick();
     }
 
+    pub fn rehearseKeys(win: *Window) void {
+        const state = win.kb.state orelse return;
+        win.focused = true;
+        win.emit(.{ .focus = true });
+        _ = c.xkb_state_update_mask(state, 0, 0, 0, 0, 0, 0);
+        for ([_]Name{ "Shift", "Control", "Mod1", "Mod4" }) |name| {
+            _ = c.xkb_state_mod_name_is_active(state, name, 8);
+        }
+        keyboard.lost(win);
+    }
+
     pub fn size(win: *const Window) w.Size {
         return .{ .width = win.width, .height = win.height, .scale = win.scale() };
     }
