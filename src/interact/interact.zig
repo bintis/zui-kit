@@ -136,7 +136,7 @@ pub const Moves = struct {
         if (m.frames == 0) m.first = took;
         if (took[0] > m.worst[0]) {
             m.worst = took;
-            for (&m.parts, units.parts.took.values) |*us, ns| us.* = ns / std.time.ns_per_us;
+            for (&m.parts, units.parts.took.values) |*us, part| us.* = part / std.time.ns_per_us;
         }
         m.late += @intFromBool(took[0] > slow_us);
         m.frames += 1;
