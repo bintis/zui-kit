@@ -15,7 +15,6 @@ const lines = @import("lines.zig");
 const shape = @import("shape.zig");
 
 const Allocator = std.mem.Allocator;
-const log = std.log.scoped(.text);
 const Style = text.Style;
 const Rect = text.Rect;
 const Held = std.HashMapUnmanaged(u64, *Layout, units.Hashed, 80);
@@ -104,8 +103,7 @@ pub const Text = struct {
         for (t.atlas.pages.items) |*page| page.used = false;
         t.atlas.torn = false;
         const cap = if (soon) 2 * most else most;
-        const total = t.layouts.count();
-        if (total <= cap) return;
+        if (t.layouts.count() <= cap) return;
         const age = if (most == 0) 0 else t.lasting(cap * 3 / 4);
         for ([_]*Held{ &t.layouts, &t.shapes }) |map| {
             const before = map.count();
@@ -120,9 +118,6 @@ pub const Text = struct {
             };
             if (map.count() != before) map.rehash(units.Hashed{});
         }
-        const left = t.layouts.count();
-        if (most == 0 or left == total) return;
-        log.info("{d} of {d} texts kept, {d} turns back", .{ left, total, age });
     }
 
     fn lasting(t: *const Text, room: usize) u16 {

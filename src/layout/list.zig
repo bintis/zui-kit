@@ -348,7 +348,8 @@ fn alike(all: []const types.Node, m: *const types.Node, n: *const types.Node) bo
     }
     const level = !s.text_wrap and s.writing_mode == .horizontal;
     const sized = n.widget == .text and s.clip and s.full_width and level;
-    if (!controls.labelled(n) or (sized and !all[n.parent].style.clip)) return true;
+    const measured = controls.labelled(n) or (n.widget == .text and !sized);
+    if (!measured or (sized and !all[n.parent].style.clip)) return true;
     return std.mem.eql(u8, m.label, n.label) and std.mem.eql(u8, m.language, n.language);
 }
 
@@ -621,6 +622,93 @@ test "a change of the column count gives the rows that the next layout shows" {
             try std.testing.expectEqual([2]u64{ shown.first, shown.end }, told);
         };
     };
+}
+
+test "a tile takes the flow of an equal tile and a tile that differs keeps its own frames" {
+    const fixtures = @import("../fixtures.zig");
+    const gpa = std.testing.allocator;
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const texts = try @import("../text/text.zig").Text.open(gpa, undefined);
+    defer texts.close();
+    const l = try layout.Layout.open(gpa, texts);
+    defer l.close();
+    const lines: types.Style = .{ .row = true, .wrap = true, .full_width = true };
+    const wide: types.Style = .{ .full_width = true };
+    const near: types.Style = .{ .row = true, .gap = 4 };
+    const far: types.Style = .{ .row = true, .gap = 40 };
+    const Part = struct {
+        label: []const u8 = "Blue",
+        language: []const u8 = "",
+        scale: f32 = 1,
+        row: *const types.Style = &near,
+    };
+    const pairs = [_][2]Part{
+        .{ .{}, .{} },
+        .{ .{}, .{ .label = "A longer title" } },
+        .{ .{}, .{ .scale = 2 } },
+        .{ .{}, .{ .row = &far } },
+        .{ .{ .label = "" }, .{ .label = "", .language = "ja" } },
+    };
+    var wl = flat(2, 0);
+    wl.per_row = 2;
+    for (pairs, 0..) |pair, at| {
+        var all: [9]types.Node = undefined;
+        all[0] = fixtures.node("list", .{ .window_list = wl }, &lines);
+        all[0].end = all.len;
+        for (pair, 0..) |part, nth| {
+            const base: u32 = @intCast(1 + 4 * nth);
+            const tile = all[base..][0..4];
+            tile.* = .{
+                fixtures.node("tile", .container, &wide),
+                fixtures.node("row", .container, part.row),
+                fixtures.node("title", .{ .text = "" }, &fixtures.plain),
+                fixtures.node("mark", .{ .text = "" }, &fixtures.plain),
+            };
+            const ups = [_]u32{ 0, base, base + 1, base + 1 };
+            for (tile, ups, [_]u32{ 4, 4, 3, 4 }) |*n, up, end| {
+                n.parent, n.end = .{ up, base + end };
+            }
+            tile[0].row = nth;
+            tile[2].label, tile[2].language = .{ part.label, part.language };
+            tile[2].text_scale = part.scale;
+            tile[3].label = "x";
+        }
+        var lone = [_]types.Node{all[0]} ++ all[5..9].*;
+        lone[0].end = lone.len;
+        lone[1].row = 0;
+        for (lone[1..]) |*n| n.parent, n.end = .{ n.parent -| 4, n.end - 4 };
+        var task: layout.Arrange = .{
+            .scene = 1,
+            .list = &all,
+            .area = .{ .x = 0, .y = 0, .w = 400, .h = 300 },
+            .now_ns = 0,
+        };
+        const boxes = l.arrange(arena.allocator(), task);
+        task.scene, task.list = .{ 2, &lone };
+        const apart = l.arrange(arena.allocator(), task);
+        for (boxes[6..], apart[2..]) |*got, *own| {
+            var want = own.rect;
+            want.x += boxes[5].rect.x - apart[1].rect.x;
+            try fixtures.expectRect(want, got.rect);
+        }
+        var spans = [_]u32{ 0, 2, 3, 5, 5, 5, 6, 8, 8, 8 };
+        var memos: [9]@typeInfo(@FieldType(layout.Ctx, "dmemo")).pointer.child = @splat(.{});
+        var ways: [5]@typeInfo(@FieldType(layout.Ctx, "fmemo")).pointer.child = @splat(.{});
+        for ([_]usize{ 1, 2, 5, 6 }, 1..) |n, slot| memos[n].slot = @intCast(slot);
+        for (ways[1..3], [_]f32{ 10, 20 }) |*way, extent| {
+            way.n, way.keys[0] = .{ 1, .{ 200, 0 } };
+            way.flows[0] = .{ .extent = extent };
+        }
+        var c: layout.Ctx = undefined;
+        c.all, c.sc = .{ &all, l.scenes.getPtr(1).? };
+        c.start, c.dmemo, c.fmemo = .{ &spans, &memos, &ways };
+        lend(&c, 1, 5);
+        for (ways[1..3], ways[3..]) |*held, *got| {
+            try std.testing.expectEqual(@intFromBool(at == 0), got.n);
+            if (at == 0) try std.testing.expectEqual(held.flows[0].extent, got.flows[0].extent);
+        }
+    }
 }
 
 test "HeightCache tracks variable heights, prefix sums, and visible windows in O(log n)" {

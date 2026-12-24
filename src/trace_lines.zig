@@ -6,7 +6,6 @@ const units = @import("units.zig");
 const us = std.time.ns_per_us;
 const tap_late_ns = 2 * std.time.ns_per_ms;
 const hover_late_ns = 3 * std.time.ns_per_ms;
-threadlocal var queue: [2]u64 = @splat(0);
 
 pub fn writeFrame(
     w: *std.Io.Writer,
@@ -37,23 +36,15 @@ pub const Use = struct {
     }
 };
 
-pub fn queued(now_ns: u64) [2]u64 {
-    const waited_ns = units.words("/proc/thread-self/schedstat")[1];
-    defer queue = .{ waited_ns, now_ns };
-    return .{ (waited_ns -| queue[0]) / us, (now_ns -| queue[1]) / us };
-}
-
 pub const Turn = struct {
     began_us: u64 = 0,
     image: [2]u64 = @splat(0),
-    queue: [2]u64 = @splat(0),
     took: units.Meter.Spent = .initFill(0),
     read: units.Meter.Spent = .initFill(0),
 
     pub fn format(t: Turn, w: *std.Io.Writer) std.Io.Writer.Error!void {
-        const line = "; turn began {d} us before it, {d} us of CPU in {d} us since " ++
-            "the last image, {d} us in the run queue in {d} us (0: not read)";
-        try w.print(line, .{ t.began_us, t.image[0], t.image[1], t.queue[0], t.queue[1] });
+        const line = "; turn began {d} us before it, {d} us of CPU in {d} us since the last image";
+        try w.print(line, .{ t.began_us, t.image[0], t.image[1] });
         for (std.enums.values(units.Phase)) |phase| {
             const part = .{ phase, t.took.get(phase) / us, t.read.get(phase) };
             if (part[1] + part[2] != 0) try w.print(", {t} {d} us {d} read", part);
@@ -81,7 +72,6 @@ pub const Trail = struct {
         const same = hovered.marks[0] <= hovered.at_ns;
         t.hovered = hovered;
         t.hovered.turn = t.turnOf(hovered.at_ns, if (same) hovered.marks[0] else t.turns[1], now);
-        if (hovered.late()) t.hovered.turn.queue = queued(hovered.marks[2]);
     }
 
     fn turnOf(t: *const Trail, from_ns: u64, turn_ns: u64, now: [2]u64) Turn {
@@ -91,16 +81,13 @@ pub const Trail = struct {
         return turn;
     }
 
-    pub fn tellTap(t: *const Trail, tap_ns: u64, marks: [3]u64, idle: [2]u64, cpu: [3]u64) void {
+    pub fn tellTap(t: *const Trail, tap_ns: u64, marks: [3]u64, idle: [2]u64, glyphs: u64) void {
         const now_ns = units.clock(.MONOTONIC);
         if (now_ns -| tap_ns <= tap_late_ns) return;
         const line = "tap at {d} ns: frame {d}, paint {d}, sent {d}, present {d} us after it, " ++
             "idle work {d} us, ended {d} us before it, cpu {d}, glyphs {d} us, " ++
-            "{d} pages read, {d} sleeps, {d} times put off the CPU, " ++
-            "{d} us of CPU in the paint, {d} to send it{f}";
+            "{d} pages read, {d} sleeps, {d} times put off the CPU{f}";
         const use: Use = .now();
-        var turn = t.turnOf(tap_ns, t.turns[0], .{ t.use.cpu_ns, tap_ns });
-        turn.queue = queued(now_ns);
         std.log.scoped(.app).info(line, .{
             tap_ns,
             (marks[0] -| tap_ns) / us,
@@ -110,13 +97,11 @@ pub const Trail = struct {
             (idle[1] -| idle[0]) / us,
             (tap_ns -| idle[1]) / us,
             (use.cpu_ns -| t.use.cpu_ns) / us,
-            cpu[0] / us,
+            glyphs / us,
             use.read -| t.use.read,
             use.turns[0] -| t.use.turns[0],
             use.turns[1] -| t.use.turns[1],
-            cpu[1] / us,
-            cpu[2] / us,
-            turn,
+            t.turnOf(tap_ns, t.turns[0], .{ t.use.cpu_ns, tap_ns }),
         });
     }
 };
@@ -236,7 +221,7 @@ test "a late input line names the part that waited while the pages were read" {
     const turn: Turn = .{ .began_us = 40, .read = parts.read };
     const told = try std.mem.print(&buffer, "{f}", .{turn});
     try std.testing.expect(std.mem.startsWith(u8, told, "; turn began 40 us before it"));
-    try std.testing.expect(std.mem.endsWith(u8, told, "(0: not read), layout 0 us 2 read"));
+    try std.testing.expect(std.mem.endsWith(u8, told, "since the last image, layout 0 us 2 read"));
 }
 
 test "a memory trace line ends with the heap values, the kit owners and the notes of the host" {

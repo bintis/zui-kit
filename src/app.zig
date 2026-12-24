@@ -1045,9 +1045,7 @@ pub const Driver = struct {
         if (d.painter.shown.drawn) {
             if (d.sent[0] == 0) d.noteSent();
             const tap = d.tap_ns == d.interact.input_ns and d.fed_ns != d.tap_ns;
-            const costs = d.painter.costs;
-            const cpu = [_]u64{ d.text.atlas.spent, costs[0], costs[1] };
-            if (tap) d.trail.tellTap(d.tap_ns, marks, d.idle, cpu);
+            if (tap) d.trail.tellTap(d.tap_ns, marks, d.idle, d.text.atlas.spent);
             d.images.sent(if (tap) d.tap_ns else 0, d.layout.lead_ns);
             d.fed_ns = d.interact.input_ns;
             d.moves.drew(ns, d.interact.passing);
