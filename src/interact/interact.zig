@@ -80,9 +80,13 @@ pub const Moves = struct {
     frames: u32 = 0,
     late: u32 = 0,
     missed: u32 = 0,
+    bare: u32 = 0,
+    more: u32 = 0,
     starved: bool = false,
     first: [5]u64 = @splat(0),
     worst: [5]u64 = @splat(0),
+    shown: [2]u64 = @splat(0),
+    load: [2]u64 = @splat(0),
 
     pub fn start(m: *Moves, sent_ms: ?u32) void {
         const now_ns = units.clock(.MONOTONIC);
@@ -94,8 +98,16 @@ pub const Moves = struct {
         m.cpu_ns, m.faults = .{ units.clock(.THREAD_CPUTIME_ID), units.faults(.thread) };
     }
 
-    pub fn drew(m: *Moves, ns: u64) void {
-        if (m.from_ns == 0) return;
+    pub fn drew(m: *Moves, ns: u64, bare: bool) void {
+        const now = [2]u64{ units.clock(.THREAD_CPUTIME_ID), units.clock(.MONOTONIC) };
+        var load: [2]u64 = undefined;
+        for (&load, now, m.shown) |*spent, at, was| spent.* = (at -| was) / std.time.ns_per_us;
+        if (m.shown[0] != 0 and load[0] > m.load[0]) m.load = load;
+        m.shown = now;
+        if (m.from_ns == 0) {
+            m.more += @intFromBool(m.frames != 0 and load[0] > 1000);
+            return;
+        }
         const took = [5]u64{
             (units.clock(.MONOTONIC) -| m.from_ns) / std.time.ns_per_us,
             (ns -| m.from_ns) / std.time.ns_per_us,
@@ -107,6 +119,7 @@ pub const Moves = struct {
         if (took[0] > m.worst[0]) m.worst = took;
         m.late += @intFromBool(took[0] > 3000);
         m.frames += 1;
+        m.bare += @intFromBool(bare);
         m.from_ns, m.starved = .{ 0, false };
     }
 
@@ -114,10 +127,59 @@ pub const Moves = struct {
         const log = std.log.scoped(.app);
         if (m.frames != 0) log.info("moves at {d} ns: {d} inputs, {d} frames, {d} over 3000 us, " ++
             "{d} tries with no image; commit us, frame start us, cpu us, pages in, sent ms ago: " ++
-            "first {any}, slowest {any}", .{
-            m.at_ns, m.inputs, m.frames, m.late, m.missed, m.first, m.worst,
+            "first {any}, slowest {any}; most cpu us between two images, over us {any}; " ++
+            "{d} without their rows, {d} more over 1000 us with no new input", .{
+            m.at_ns, m.inputs, m.frames, m.late, m.missed,
+            m.first, m.worst,  m.load,   m.bare, m.more,
         });
         m.* = .{};
+    }
+};
+
+pub const Images = struct {
+    pub const Why = enum { none, motion, paint, layout, look, hover, tip, view };
+    next: Why = .none,
+    last: Why = .none,
+    last_ns: u64 = 0,
+    before: Why = .none,
+    before_ns: u64 = 0,
+    fade_ns: u64 = 0,
+    steps: u32 = 0,
+
+    pub fn faded(m: *Images, waits: bool, moving: bool, ns: u64, win: *const window.Window) void {
+        if (waits) {
+            if (m.steps == 0) m.fade_ns = ns;
+            m.steps += 1;
+        } else if (m.steps != 0 and !moving) {
+            const at_ms = if (@hasField(window.Window, "moved_ms")) win.moved_ms else 0;
+            const line = "fade from {d} ns: {d} steps, ended at {d} ns, " ++
+                "newest pointer motion at {d} ms";
+            std.log.scoped(.app).info(line, .{ m.fade_ns, m.steps, ns, at_ms });
+            m.steps = 0;
+        }
+    }
+
+    pub fn begin(m: *Images, i: *const Interact, composed: bool, tipped: bool) void {
+        const drawn: Why = if (i.stale) .layout else if (i.arrival) .paint else .motion;
+        const asked: Why = if (composed) .view else if (tipped) .tip else drawn;
+        const held = i.holds() and i.hold_ns != 0;
+        m.next = if (held) .look else if (i.hover_ns != 0) .hover else asked;
+    }
+
+    pub fn sent(m: *Images, tap_ns: u64, period_ns: u64) void {
+        const now_ns = units.clock(.MONOTONIC);
+        const gap_ns = now_ns -| m.last_ns;
+        const line = "image for the tap at {d} ns: {t}, sent {d} us after it, " ++
+            "{d} us after the image before it: {t}";
+        const slow = m.next == .tip or now_ns -| tap_ns > std.time.ns_per_ms;
+        if (tap_ns != 0 and (slow or gap_ns < period_ns)) std.log.scoped(.app).info(line, .{
+            tap_ns,
+            m.next,
+            (now_ns -| tap_ns) / std.time.ns_per_us,
+            gap_ns / std.time.ns_per_us,
+            m.last,
+        });
+        m.last, m.last_ns = .{ m.next, now_ns };
     }
 };
 
@@ -168,6 +230,7 @@ pub const Interact = struct {
     arrival: bool = false,
     input_ns: u64 = 0,
     gap_ns: u64 = std.math.maxInt(u64),
+    first_run: bool = false,
     point: [2]f32 = .{ 0, 0 },
     wheel: ?struct { at: [2]f32, on: ?Hit } = null,
     hover: ?Ref = null,
@@ -237,15 +300,16 @@ pub const Interact = struct {
     }
 
     pub fn retry(i: *Interact) void {
-        dmg.again(i);
+        const known = i.asked.count();
         while (true) {
             var it = i.asked.iterator();
             const key = while (it.next()) |e| {
                 if (e.value_ptr.*) break e.key_ptr.*;
-            } else return;
+            } else break;
             _ = i.asked.remove(key);
             i.gpa.free(key);
         }
+        if (i.asked.count() != known) dmg.again(i);
     }
 
     pub fn setScenes(i: *Interact, scenes: []const Scene) void {
@@ -306,16 +370,20 @@ pub const Interact = struct {
                 const was = if (slot.found_existing) old.laid.first else rows.first;
                 const moved = @max(was, rows.first) - @min(was, rows.first);
                 const lead_ns = i.layout.lead_ns;
-                const fast = i.gap_ns <= lead_ns + lead_ns / 2;
-                i.hopped = i.hopped or (fast and 2 * moved >= rows.end - rows.first);
+                const fast = !i.first_run and i.gap_ns <= lead_ns + lead_ns / 2;
+                const size = rows.end - rows.first;
+                i.hopped = i.hopped or (fast and 2 * moved >= size);
                 const held = got[0] <= rows.first and rows.end <= got[0] + got[1];
-                const past = i.drag.axis != null and !held;
-                const lead = if (past) 8 else 16 + @min(moved, (rows.end - rows.first) / 2);
+                const hops = moved >= size and i.layout.eyed(sc.id, node.id) != null;
+                const past = !held and (hops or i.drag.axis != null);
+                const near_by: u64 = if (moved < size) 8 else 0;
+                const lead = if (past) near_by else 16 + @min(moved, size / 2);
                 const lo = rows.first -| lead;
-                const hi = @min(wl.total, rows.end +| lead);
+                const extra: u64 = if (past) 0 else 16 -| rows.first;
+                const hi = @min(wl.total, rows.end +| lead +| extra);
                 const built = if (node.end > n + 1) sc.list[node.end - 1].row + 1 else 0;
-                const head = if (built != 0) sc.list[n + 1].row else 0;
-                const covered = built != 0 and head <= rows.first and rows.end <= built;
+                const covered = built != 0 and sc.list[n + 1].row <= rows.first and
+                    rows.end <= built;
                 i.passing = i.passing or (i.drag.axis != null and !covered);
                 const resting = slot.found_existing and moved == 0 and old.rows.top != rows.top;
                 const ample = got[0] <= rows.first -| 8 and
@@ -323,7 +391,10 @@ pub const Interact = struct {
                 const near = !resting and (if (moved == 0) covered else ample);
                 if (slot.found_existing) {
                     const same = std.meta.eql(old.rows, rows);
-                    const laid = old.laid.first == rows.first and old.laid.end == rows.end;
+                    const laid = if (covered)
+                        old.laid.first <= rows.first and rows.end <= old.laid.end
+                    else
+                        old.laid.first == rows.first and old.laid.end == rows.end;
                     if ((covered or held) and !laid) {
                         handler.mark_dirty(handler.context);
                         i.redraw();
@@ -351,6 +422,7 @@ pub const Interact = struct {
             const at_ns = units.clock(.MONOTONIC);
             const run = e == .motion or e == .scroll;
             i.gap_ns = if (run) at_ns -| i.input_ns else std.math.maxInt(u64);
+            i.first_run = run and i.hold_ns != 0;
             i.input_ns = at_ns;
             i.win.draw_now = true;
         }
@@ -375,8 +447,9 @@ pub const Interact = struct {
             .scroll => |s| {
                 const calm = !i.stale;
                 lost = ptr.scroll(i, s);
-                const slid = !i.layout.stale and i.layout.motions.items.len == 0;
-                if (calm and slid and i.stale) i.stale, i.unhovered, i.gap_ns = .{ false, true, 0 };
+                const slid = calm and i.stale and !i.layout.stale;
+                if (slid and i.layout.motions.items.len == 0)
+                    i.stale, i.unhovered, i.gap_ns = .{ false, true, 0 };
             },
             .files => |paths| ptr.files(i, arena, paths),
             .key => |k| kbd.key(i, arena, k),
@@ -394,6 +467,7 @@ pub const Interact = struct {
         }
         const glides = lost and e == .scroll and e.scroll.wheel and !i.layout.reduced;
         if (glides) i.gap_ns, i.glided_ns = .{ std.math.maxInt(u64), i.input_ns };
+        if (glides and !i.down) i.used = false;
         if (!lost or i.layout.pointed.key == 0) return;
         const menu = ptr.openPopup(i) orelse return;
         const sc = i.scenes[menu.s];
@@ -631,8 +705,8 @@ pub const Interact = struct {
             out.event = ev;
             out.input = input;
         }
-        if (ev == .press) i.waiting = out.pending;
-        if (out.changed) i.hold_ns = 0;
+        if (ev == .press and out.pending) i.waiting = true;
+        if (out.changed and !i.waiting) i.hold_ns = 0;
         const opens = ev == .press and (node.widget == .choice or node.widget == .menu);
         const quiet = !out.handled and !out.changed and !out.pending;
         if (sc.handler != null and !opens and quiet) return;
@@ -862,9 +936,15 @@ test "a wheel step with no glide keeps its input gap and a gliding step drops it
     const step: window.Scroll =
         .{ .x = 5, .y = 5, .dx = 0, .dy = 1, .lines = .{ 0, 1 }, .wheel = true, .modifiers = .{} };
     for ([_]bool{ true, false }) |still| {
-        l.reduced = still;
+        l.reduced, i.used = .{ still, true };
         i.event(l.gpa, .{ .scroll = step });
         try std.testing.expectEqual(still, i.gap_ns != std.math.maxInt(u64));
+        try std.testing.expectEqual(still, i.used);
+    }
+    i.hold_ns = 1;
+    for ([_]bool{ true, false }) |first| {
+        i.event(l.gpa, .{ .scroll = step });
+        try std.testing.expectEqual(first, i.first_run);
     }
 }
 
@@ -949,6 +1029,8 @@ test "a point over a list that slid back on the GPU hits the row drawn there" {
     };
     _ = l.arrange(a, task);
     try std.testing.expect(l.scrollBy(1, "list", .{ 0, 100 }, null, 0));
+    _ = l.arrange(a, task);
+    try std.testing.expect(l.widen(true));
     var scenes = [_]Scene{.{ .id = 1, .list = &list, .boxes = l.arrange(a, task) }};
     scenes[0].frames = l.frames(1);
     l.stale = false;
@@ -998,6 +1080,8 @@ test "a press inside a clipped row of a list that slid on the GPU hits the contr
     };
     _ = l.arrange(a, task);
     try std.testing.expect(l.scrollBy(1, "list", .{ 0, 60 }, null, 0));
+    _ = l.arrange(a, task);
+    try std.testing.expect(l.widen(true));
     var scenes = [_]Scene{.{ .id = 1, .list = &list, .boxes = l.arrange(a, task) }};
     scenes[0].frames = l.frames(1);
     l.stale = false;
@@ -1118,6 +1202,10 @@ test "a covered list asks one more frame when its rows move and sends its top ro
     i.stale = false;
     i.setScenes(&scenes);
     try std.testing.expect(!i.stale);
+    mock.dirty = false;
+    map.getPtr(hash(0, "list")).?.rows = .{ .first = 2, .end = 17 };
+    i.setScenes(&scenes);
+    try std.testing.expect(!i.stale and !mock.dirty);
     map.getPtr(hash(0, "list")).?.rows = .{ .first = 20, .end = 33, .top = 25 };
     i.setScenes(&scenes);
     try std.testing.expectEqual(null, mock.rows);
@@ -1133,6 +1221,15 @@ test "a covered list asks one more frame when its rows move and sends its top ro
         i.setScenes(&scenes);
     }
     try std.testing.expect(i.hopped);
+    try map.put(l.gpa, 0, .{});
+    for ([_]?u1{ 1, 1, null }, [_]u64{ 120, 125, 140 }, [_][3]u64{
+        .{ 120, 133, 0 }, .{ 117, 146, 0 }, .{ 140, 153, 0 },
+    }) |axis, first, want| {
+        i.drag.axis = axis;
+        map.getPtr(hash(0, "list")).?.rows = .{ .first = first, .end = first + 13 };
+        i.setScenes(&scenes);
+        try std.testing.expectEqual(want, mock.rows.?);
+    }
 }
 
 test {
@@ -1150,9 +1247,12 @@ test "the time of a move with no image counts from the first try, a move with no
     m.from_ns = 1;
     m.start(null);
     try std.testing.expectEqual(@as(u64, 1), m.from_ns);
-    m.drew(1);
+    m.drew(1, true);
     try std.testing.expect(!m.starved and m.frames == 1 and m.inputs == 3 and m.late == 1);
+    try std.testing.expectEqual(1, m.bare);
     try std.testing.expectEqual(m.first, m.worst);
-    m.drew(1);
-    try std.testing.expectEqual(@as(u32, 1), m.frames);
+    try std.testing.expectEqual(0, m.load[0]);
+    m.shown[0] = 1;
+    m.drew(1, false);
+    try std.testing.expect(m.frames == 1 and m.more == 1 and m.load[0] > 0);
 }

@@ -4,6 +4,7 @@ const std = @import("std");
 const types = @import("../types.zig");
 const units = @import("../units.zig");
 const layout = @import("layout.zig");
+const paint = @import("../paint/paint.zig");
 const log = std.log.scoped(.layout);
 const list = @This();
 
@@ -13,6 +14,8 @@ pub const Geometry = struct {
     total: u64 = 0,
     extent: f32 = 0,
     cell: f32 = 0,
+    gap: f32 = 0,
+    head: f32 = 0,
 };
 
 pub const HeightCache = struct {
@@ -144,7 +147,15 @@ pub fn geometry(wl: *const types.WindowList, fit: Fit) Geometry {
     const pitch = (if (fit.main > 0) fit.main else wl.estimate) + fit.gap[1];
     const lines: f32 = @floatFromInt(if (total == 0) 0 else (total - 1) / cols + 1);
     const extent = if (lines == 0) 0 else lines * pitch - fit.gap[1];
-    return .{ .cols = cols, .pitch = pitch, .total = total, .extent = extent, .cell = cell };
+    return .{
+        .cols = cols,
+        .pitch = pitch,
+        .total = total,
+        .extent = extent,
+        .cell = cell,
+        .gap = fit.gap[0],
+        .head = if (wl.columns.len > 0) layout.head_band else 0,
+    };
 }
 
 pub fn start(g: Geometry, index: u64) f32 {
@@ -154,8 +165,8 @@ pub fn start(g: Geometry, index: u64) f32 {
 pub fn visible(g: Geometry, from: f32, to: f32) [2]u64 {
     if (!(g.pitch > 0) or g.total == 0 or g.cols == 0) return .{ 0, 0 };
     const max_r: f32 = @floatFromInt((g.total - 1) / g.cols + 1);
-    const first: u64 = @intFromFloat(@min(@floor(@max(0, from) / g.pitch), max_r));
-    const last: u64 = @intFromFloat(@min(@ceil(@max(0, to) / g.pitch), max_r));
+    const first: u64 = @intFromFloat(@min(@floor(@max(0, from - g.head) / g.pitch), max_r));
+    const last: u64 = @intFromFloat(@min(@ceil(@max(0, to - g.head) / g.pitch), max_r));
     return .{ @min(first *| g.cols, g.total), @min(last *| g.cols, g.total) };
 }
 
@@ -221,13 +232,30 @@ pub fn prepare(l: *layout.Layout, nodes: []const types.Node) void {
     l.spare.clearRetainingCapacity();
 }
 
+pub fn hold(l: *layout.Layout, scene: u32, from: usize) void {
+    const sc = l.scenes.getPtr(scene) orelse return;
+    defer l.motions.shrinkRetainingCapacity(from);
+    sc.ahead = l.gpa.dupe(paint.Motion, l.motions.items[from..]) catch return l.forget(scene);
+}
+
+pub fn reveal(l: *layout.Layout, scene: u32, kept: bool) void {
+    const sc = l.scenes.getPtr(scene) orelse return;
+    const sent = sc.ahead orelse return;
+    if (!kept) return l.forget(scene);
+    l.motions.appendSlice(l.gpa, sent) catch {
+        l.stale = true;
+    };
+    l.gpa.free(sent);
+    sc.ahead = null;
+}
+
 pub fn foresee(l: *layout.Layout, now_ns: u64) bool {
     l.paced[0] = now_ns;
     const lead = @as(f64, @floatFromInt(l.lead_ns)) / std.time.ns_per_ms;
     const now = @as(f64, @floatFromInt(now_ns)) / 1e6 + lead;
     var changed = false;
     var scenes = l.scenes.valueIterator();
-    while (scenes.next()) |sc| {
+    while (scenes.next()) |sc| if (sc.ahead == null) {
         var entries = sc.map.valueIterator();
         while (entries.next()) |e| {
             const old = e.rows orelse continue;
@@ -237,12 +265,11 @@ pub fn foresee(l: *layout.Layout, now_ns: u64) bool {
             to.scroll[1] = std.math.clamp(to.scroll[1], 0, to.limit[1]);
             layout.aim(&to, 1, now, e.dense);
             const r = visible(e.geo, to.reach[1][0] + e.spans[0], to.reach[1][1] + e.spans[1]);
-            const own = e == by and !to.glide[1].active;
-            const eye = e.spans[2] + if (own) to.scroll[1] else to.base[1];
+            const eye = e.spans[2] + if (to.glide[1].active) to.base[1] else to.scroll[1];
             e.rows = .{ .first = r[0], .end = r[1], .top = visible(e.geo, eye, eye)[0] };
             changed = changed or r[0] != old.first or r[1] != old.end;
         }
-    }
+    };
     return changed;
 }
 
@@ -254,11 +281,40 @@ pub fn eyed(l: *const layout.Layout, scene: u32, id: []const u8) ?[2]u64 {
     return visible(e.geo, by.scroll[1] + e.spans[0], by.scroll[1] + e.spans[1]);
 }
 
+pub fn regrid(
+    l: *const layout.Layout,
+    scene: u32,
+    id: []const u8,
+    per_row: u32,
+    estimate: f32,
+) ?[2]u64 {
+    const sc = l.scenes.getPtr(scene) orelse return null;
+    const e = sc.map.getPtr(layout.hash(0, id)) orelse return null;
+    const old = e.rows orelse return null;
+    if (old.end <= old.first) return null;
+    const held = [2]u64{ old.first, old.end };
+    const by = sc.map.getPtr(e.under) orelse return held;
+    if (by == e or per_row == 0 or per_row == e.geo.cols) return held;
+    by.jumped = true;
+    var g, var to = .{ e.geo, by.* };
+    g.cols = per_row;
+    const share = @as(f32, @floatFromInt(e.geo.cols)) / @as(f32, @floatFromInt(per_row));
+    g.cell = (g.cell + g.gap) * share - g.gap;
+    if (g.pitch != estimate) g.pitch += g.cell - e.geo.cell;
+    const last = g.total -| 1;
+    const grown = start(g, last) + g.pitch - start(e.geo, last) - e.geo.pitch;
+    to.limit[1] = @max(0, to.limit[1] + grown);
+    to.scroll[1] = @min(to.scroll[1], to.limit[1]);
+    layout.aim(&to, 1, 0, e.dense);
+    const r = visible(g, to.reach[1][0] + e.spans[0], to.reach[1][1] + e.spans[1]);
+    return if (r[1] > r[0]) r else held;
+}
+
 pub fn widen(l: *layout.Layout, again: bool) bool {
     var short = false;
     var scenes = l.scenes.valueIterator();
     while (scenes.next()) |sc| {
-        if (sc.wide == sc.tick) continue;
+        if (sc.wide == sc.tick or sc.ahead != null) continue;
         var entries = sc.map.valueIterator();
         while (entries.next()) |e| {
             const led = e.target != null and !e.paused;
@@ -277,6 +333,63 @@ pub fn widen(l: *layout.Layout, again: bool) bool {
     }
     l.stale = l.stale or short;
     return short;
+}
+
+pub fn indexOf(nodes: []const types.Node, id: []const u8) u32 {
+    if (id.len == 0) return types.none;
+    for (nodes, 0..) |*node, n| if (std.mem.eql(u8, node.id, id)) return @intCast(n);
+    return types.none;
+}
+
+pub fn hoverOf(l: *const layout.Layout, scene: u32, nodes: []const types.Node) u32 {
+    const host = if (l.host.scene == scene) l.host.id else "";
+    return indexOf(nodes, if (l.hover.scene == scene) l.hover.id else host);
+}
+
+pub fn settled(
+    l: *const layout.Layout,
+    scene: u32,
+    nodes: []const types.Node,
+    boxes: []const layout.Box,
+) u64 {
+    const sc = l.scenes.getPtr(scene) orelse return 0;
+    const pulled = l.touch.popups == .sheet or l.pointed.scene == scene;
+    if (pulled or nodes.len != boxes.len) return 0;
+    var entries = sc.map.valueIterator();
+    while (entries.next()) |e| {
+        const slides = e.glide[0].active or e.glide[1].active or e.drift or e.locate;
+        if (slides or !std.meta.eql(e.base, e.scroll)) return 0;
+    }
+    var moves = sc.moves.valueIterator();
+    while (moves.next()) |s| {
+        const tracks = s.layout.active ++ s.presence.active;
+        if (s.cpu or s.looped or s.opacity.active or s.hover.active) return 0;
+        if (std.mem.indexOfScalar(bool, &tracks, true) != null) return 0;
+    }
+    var fonts: u32 = 0;
+    var lit: u64 = 0;
+    var c: layout.Ctx = undefined;
+    c.all, c.hover = .{ nodes, hoverOf(l, scene, nodes) };
+    sc.hover = c.hover;
+    for (nodes, boxes, 0..) |*node, *box, n| {
+        if (node.widget == .custom and node.widget.custom.measure != null) return 0;
+        const opened = node.widget == .popup and node.widget.popup.open;
+        if (opened) lit = layout.hash(lit, std.mem.asBytes(&c.hover));
+        if (node.style.motion) |m| if (m.hover) |*h| if (c.hovered(@intCast(n), h.ancestor)) {
+            lit = layout.hash(lit, std.mem.asBytes(&n));
+        };
+        if (node.label.len == 0) continue;
+        fonts = l.texts.revision;
+        l.texts.touch(box.text);
+    }
+    const flags = [_]u32{ @intFromBool(l.reduced), @intFromBool(l.touch.hover) };
+    const marks = [_]u32{ sc.tick, sc.wide, fonts, @backingInt(l.table) } ++ flags;
+    const r = l.screen;
+    const sizes = l.safeInsets() ++ l.insets ++ l.grid ++
+        [_]f32{ r.x, r.y, r.w, r.h, l.zoom, l.scale, l.touch.min_press_pt };
+    var sum = layout.hash(layout.hash(0, std.mem.asBytes(&marks)), std.mem.asBytes(&sizes));
+    sum = layout.hash(sum, if (l.focus.scene == scene) l.focus.id else "");
+    return layout.hash(sum, std.mem.asBytes(&lit)) | 1;
 }
 
 test "the first layout of a grid gives per_row columns that fill the width" {
@@ -392,6 +505,10 @@ test "the visible range follows the offsets and stays inside the list" {
     try std.testing.expectEqual([2]u64{ 0, 1 }, visible(g, -50, 10));
     try std.testing.expectEqual([2]u64{ 0, 10 }, visible(g, 0, 100000));
     try std.testing.expectEqual([2]u64{ 0, 0 }, visible(.{}, 0, 100));
+    var table = flat(100, 10);
+    table.columns = &.{.{ .label = "Title", .sort = 1 }};
+    const headed = geometry(&table, .{ .gap = @splat(4), .main = 30, .room = 500 });
+    try std.testing.expectEqual([2]u64{ 0, 2 }, visible(headed, 35, 70));
 }
 
 test "the rows built for a window list follow the view and not the length of the list" {
@@ -425,6 +542,48 @@ test "the rows built for a window list follow the view and not the length of the
     }
     try std.testing.expectEqual(built[0], built[1]);
     try std.testing.expect(built[1] <= 3 * 400 / 20 + 4);
+}
+
+test "a change of the column count gives the rows that the next layout shows" {
+    const fixtures = @import("../fixtures.zig");
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const wrap: types.Style = .{ .width = 1000, .height = 400, .scroll_y = true };
+    const lines: types.Style = .{ .row = true, .wrap = true, .full_width = true, .gap = 10 };
+    const tiles = [_]types.Style{
+        .{ .full_width = true, .square = true },
+        .{ .full_width = true, .height = 100 },
+    };
+    const steps = [_][2]u32{ .{ 8, 16 }, .{ 8, 4 }, .{ 16, 8 } };
+    for (&tiles, [_]f32{ 240, 110 }) |*tile, estimate| for ([_]u64{ 30, 70, 1000 }) |total| {
+        for ([_]f32{ 0, 2000, 1e6 }) |at| for (steps) |step| {
+            const l = try layout.Layout.open(std.testing.allocator, undefined);
+            defer l.close();
+            var wl = flat(total, 0);
+            wl.per_row, wl.estimate = .{ step[0], estimate };
+            var all = [_]types.Node{
+                fixtures.node("wrap", .container, &wrap),
+                fixtures.node("list", .{ .window_list = wl }, &lines),
+                fixtures.node("tile", .container, tile),
+            };
+            for (&all) |*node| node.end = 3;
+            all[1].parent, all[2].parent = .{ 0, 1 };
+            const task: layout.Arrange = .{
+                .scene = 1,
+                .list = &all,
+                .area = .{ .x = 0, .y = 0, .w = 1000, .h = 500 },
+                .now_ns = 0,
+            };
+            _ = l.arrange(arena.allocator(), task);
+            l.scrollTo(1, "wrap", .{ 0, at }, 0);
+            _ = l.arrange(arena.allocator(), task);
+            const told = regrid(l, 1, "list", step[1], estimate).?;
+            all[1].widget.window_list.per_row = step[1];
+            _ = l.arrange(arena.allocator(), task);
+            const shown = l.rows(1, "list").?;
+            try std.testing.expectEqual([2]u64{ shown.first, shown.end }, told);
+        };
+    };
 }
 
 test "HeightCache tracks variable heights, prefix sums, and visible windows in O(log n)" {

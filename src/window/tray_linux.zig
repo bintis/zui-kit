@@ -4,7 +4,6 @@ const std = @import("std");
 const loop_zig = @import("loop");
 const dbus = @import("dbus");
 const environ = @import("environ");
-const units = @import("../units.zig");
 const tray_zig = @import("tray.zig");
 const sni = @import("tray_sni.zig");
 
@@ -278,8 +277,10 @@ const Host = struct {
     }
 
     fn counts(host: *Host) [3]u64 {
-        const cpu = units.clock(.THREAD_CPUTIME_ID);
         const usage = std.posix.getrusage(std.posix.rusage.THREAD);
+        const seconds: u64 = @intCast(usage.utime.sec + usage.stime.sec);
+        const rest: u64 = @intCast(usage.utime.usec + usage.stime.usec);
+        const cpu = seconds * std.time.ns_per_s + rest * std.time.ns_per_us;
         return .{ host.tray.loop.now(), cpu, @intCast(usage.majflt) };
     }
 
@@ -391,12 +392,11 @@ const Host = struct {
                 call.reply(result.reply);
                 const from, const to = .{ host.joined, host.counts() };
                 const line = "the caller joined the bus {d} us before the call: " ++
-                    "cpu {d} us, disk pages {d} since then, answered {d} us after the wake";
+                    "cpu {d} us, disk pages {d} since then";
                 std.log.scoped(.tray).info(line, .{
                     (to[0] -| from[0]) / std.time.ns_per_us,
                     (to[1] -| from[1]) / std.time.ns_per_us,
                     to[2] -| from[2],
-                    (units.clock(.MONOTONIC) -| to[0]) / std.time.ns_per_us,
                 });
                 const text = host.token;
                 host.token = null;

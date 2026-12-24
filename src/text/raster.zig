@@ -58,8 +58,7 @@ pub const Ring = struct {
     live: u32 = 0,
     library: c.FT_Library = null,
     outline: outlines.Outline = .{},
-    faces: [2]Open = @splat(.{}),
-    recent: u1 = 0,
+    faces: [8]Open = @splat(.{}),
     served: std.atomic.Value(u64) = .init(0),
     served_ns: std.atomic.Value(u64) = .init(0),
     since: u32 = 0,
@@ -125,11 +124,6 @@ pub const Ring = struct {
             done => return &r.jobs[hint - 1],
             else => return null,
         };
-    }
-
-    pub fn wait(r: *Ring, hint: u16) void {
-        if (hint == 0 or hint > capacity) return;
-        settle(&r.states[hint - 1]);
     }
 
     pub fn map(r: *Ring, path: []const u8) void {
@@ -211,6 +205,7 @@ pub const Ring = struct {
         while (r.spare.load(.seq_cst)) : (std.atomic.spinLoopHint()) r.tidy(gpa);
         while (r.bench.cmpxchgWeak(idle, closing, .acquire, .monotonic) != null)
             std.atomic.spinLoopHint();
+        r.shut();
         r.system.store(null, .release);
         r.bench.store(idle, .release);
         for (&r.states) |*state| while (state.load(.acquire) == dropped) std.atomic.spinLoopHint();
@@ -255,9 +250,19 @@ pub const Ring = struct {
         const state = &r.states[at];
         defer std.Io.Threaded.global_single_threaded.io().futexWake(u32, &state.raw, 1);
         const begun = units.clock(.MONOTONIC);
+        const cpu = units.clock(.THREAD_CPUTIME_ID);
+        const seen, const read = .{ units.faults(.thread), units.faults(.disk) };
         const made = r.make(gpa, job);
+        const took = units.clock(.MONOTONIC) -| begun;
+        const line = "a glyph job took {d} us, cpu {d}, {d} pages in, {d} read";
+        if (took > std.time.ns_per_ms) log.info(line, .{
+            took / 1000,
+            (units.clock(.THREAD_CPUTIME_ID) -| cpu) / 1000,
+            units.faults(.thread) -| seen,
+            units.faults(.disk) -| read,
+        });
         if (made and state.cmpxchgStrong(running, done, .release, .monotonic) == null) {
-            _ = r.served_ns.fetchAdd(units.clock(.MONOTONIC) -| begun, .monotonic);
+            _ = r.served_ns.fetchAdd(took, .monotonic);
             _ = r.served.fetchAdd(1, .monotonic);
             return;
         }
@@ -288,12 +293,12 @@ pub const Ring = struct {
     }
 
     fn faceOf(r: *Ring, job: *const Job) ?*Open {
-        for (&r.faces, 0..) |*held, at| if (held.font == job.font) {
-            r.recent = @intCast(at);
-            return held;
-        };
-        r.recent ^= 1;
-        const held = &r.faces[r.recent];
+        const at = for (r.faces, 0..) |held, at| {
+            if (held.font == job.font) break at;
+        } else r.faces.len - 1;
+        std.mem.rotate(Open, r.faces[0 .. at + 1], at);
+        const held = &r.faces[0];
+        if (held.font == job.font) return held;
         if (held.ft != null) _ = c.FT_Done_Face(held.ft);
         held.* = .{};
         const length: c.FT_Long = @intCast(job.data.len);
@@ -311,7 +316,8 @@ pub const Ring = struct {
         const glyph = held.ft.*.glyph;
         if (c.FT_Render_Glyph(glyph, 0) != 0) return null;
         const bitmap = glyph.*.bitmap;
-        if (bitmap.width == 0 or bitmap.rows == 0 or bitmap.pitch <= 0) return null;
+        if (bitmap.width == 0 or bitmap.rows == 0) return .{ .left = 0, .top = 0, .w = 0, .h = 0 };
+        if (bitmap.pitch <= 0) return null;
         if (bitmap.pixel_mode != 2) return null;
         const box: Box = .{
             .left = glyph.*.bitmap_left,
@@ -332,12 +338,16 @@ pub const Ring = struct {
         if (!r.spare.load(.seq_cst)) return;
         if (r.bench.cmpxchgStrong(idle, closing, .seq_cst, .seq_cst) != null) return;
         if (r.spare.swap(false, .seq_cst)) {
-            if (r.library != null) _ = c.FT_Done_FreeType(r.library);
-            r.library = null;
-            r.faces = @splat(.{});
+            if (r.faces[0].font == null) r.shut();
             r.outline.deinit(gpa);
         }
         r.bench.store(idle, .seq_cst);
+    }
+
+    fn shut(r: *Ring) void {
+        if (r.library != null) _ = c.FT_Done_FreeType(r.library);
+        r.library = null;
+        r.faces = @splat(.{});
     }
 };
 

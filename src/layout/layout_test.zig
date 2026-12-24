@@ -976,6 +976,35 @@ test "a reveal node placed but not drawn sends its rest look again when it is dr
     }
 }
 
+test "a scene placed ahead keeps its motions until it is shown and starts again elsewhere" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const hidden: types.Motion = .{ .hover = .{ .ancestor = true, .opacity = .{ 0, 1 } } };
+    const wrap: types.Style = .{ .width = 200, .height = 400, .scroll_y = true };
+    const shade: types.Style = .{ .full_width = true, .height = 40, .motion = &hidden };
+    const wide: types.Style = .{ .full_width = true };
+    var all = [_]Node{
+        fixtures.node("wrap", .container, &wrap),
+        fixtures.node("shade", .container, &shade),
+        fixtures.node("list", .{ .window_list = list.flat(1000, 0) }, &wide),
+    };
+    adopt(&all);
+    for ([_]bool{ true, false }) |kept| {
+        var l: Layout = .{ .gpa = std.testing.allocator, .texts = undefined };
+        defer dropScenes(&l);
+        const boxes = arranged(&l, arena.allocator(), &all);
+        const state = list.settled(&l, 1, &all, boxes);
+        const sent = l.motions.items.len;
+        try std.testing.expect(state != 0 and sent != 0);
+        l.hold(1, 0);
+        try std.testing.expect(l.motions.items.len == 0 and !l.widen(true) and !l.foresee(0));
+        try std.testing.expectEqual(state, list.settled(&l, 1, &all, boxes));
+        l.reveal(1, kept);
+        try std.testing.expectEqual(if (kept) sent else 0, l.motions.items.len);
+        try std.testing.expectEqual(kept, l.widen(true));
+    }
+}
+
 test {
     _ = @import("grid.zig");
 }
@@ -1280,8 +1309,15 @@ test "a list in a scroll box gives its top row and a jump puts its GPU shift bac
         l.scrollTo(1, "wrap", .{ 0, to }, 0);
         _ = l.arrange(arena.allocator(), task);
         try std.testing.expectEqual(sent, l.motions.items.len);
+        const seen: u64 = @intFromFloat((to + 10) / 20);
+        try std.testing.expectEqual(seen, l.rows(1, "list").?.top);
     }
     try std.testing.expectEqual([2]f32{ 0, 0 }, l.motions.items[0].to);
+    for ([_]f32{ 100, 120, 140 }) |to| {
+        l.scrollTo(1, "wrap", .{ 0, to }, 0);
+        _ = l.arrange(arena.allocator(), task);
+    }
+    try std.testing.expectEqual(120, l.find(1, "wrap").?.base[1]);
 }
 
 test "the held rows fill the view until the asked rows arrive" {
@@ -1428,4 +1464,81 @@ test "a node that shows only on hover is shown when the touch layout has no hove
         if (m.tag == tag and m.property == .opacity) break m.to[0];
     } else null;
     try std.testing.expectApproxEqAbs(@as(f32, 0.75), seen.?, 0.001);
+}
+
+test "a scene that lost its last scroll area before the rest is arranged again after it" {
+    var l: Layout = .{ .gpa = std.testing.allocator, .texts = undefined };
+    defer dropScenes(&l);
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var all = [_]Node{
+        fixtures.node("root", .container, &fixtures.plain),
+        fixtures.node("row", .container, &fixtures.plain),
+    };
+    adopt(&all);
+    _ = arranged(&l, arena.allocator(), &all);
+    try l.scenes.getPtr(1).?.map.put(l.gpa, hash(0, "list"), .{});
+    _ = arranged(&l, arena.allocator(), &all);
+    try std.testing.expectEqual(null, l.find(1, "list"));
+    l.rest();
+    try std.testing.expectEqual(2, arranged(&l, arena.allocator(), &all).len);
+}
+
+fn leaveRoom(l: *Layout, count: u32) !void {
+    try l.scenes.put(l.gpa, 1, .{});
+    const map = &l.scenes.getPtr(1).?.map;
+    try map.ensureTotalCapacity(l.gpa, count);
+    while (map.available > count) try map.put(l.gpa, map.available, .{});
+}
+
+test "a scroll area keeps its new place when a list in it makes the map grow" {
+    const follow: types.ScrollFollow = .{ .identity = "f", .enabled = true, .@"align" = 0 };
+    const wrap: types.Style = .{
+        .width = 200,
+        .height = 400,
+        .scroll_y = true,
+        .scroll_follow = follow,
+    };
+    const fixed: types.Style = .{ .width = 200, .height = 2000 };
+    for ([_]u64{ 0, 1 }) |request| {
+        var l: Layout = .{ .gpa = std.testing.allocator, .texts = undefined };
+        defer dropScenes(&l);
+        var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+        defer arena.deinit();
+        var wl = list.flat(100, 0);
+        wl.anchor = .{ .request = request, .index = 40 };
+        var all = [_]Node{
+            fixtures.node("wrap", .container, &wrap),
+            fixtures.node("list", .{ .window_list = wl }, &fixed),
+        };
+        adopt(&all);
+        try leaveRoom(&l, 1);
+        _ = arranged(&l, arena.allocator(), &all);
+        try std.testing.expectEqual(800, l.find(1, "wrap").?.scroll[1]);
+        try std.testing.expectEqual(request, l.find(1, "wrap").?.anchor);
+    }
+}
+
+test "a list keeps its row heights when a list in a row makes the map grow" {
+    var l: Layout = .{ .gpa = std.testing.allocator, .texts = undefined };
+    defer dropScenes(&l);
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const pane: types.Style = .{ .width = 200, .height = 400, .scroll_y = true };
+    var rows = list.flat(2, 0);
+    rows.variable_height = true;
+    var all = [_]Node{
+        fixtures.node("list", .{ .window_list = rows }, &pane),
+        fixtures.node("r0", .container, &fixtures.plain),
+        fixtures.node("a", .{ .window_list = list.flat(1, 0) }, &fixtures.plain),
+        fixtures.node("r1", .container, &fixtures.plain),
+        fixtures.node("b", .{ .window_list = list.flat(5, 0) }, &fixtures.plain),
+    };
+    for (&all, [_]u32{ types.none, 0, 1, 0, 3 }, [_]u32{ 5, 3, 3, 5, 5 }) |*n, parent, end| {
+        n.parent, n.end = .{ parent, end };
+    }
+    all[3].row = 1;
+    try leaveRoom(&l, 2);
+    _ = arranged(&l, arena.allocator(), &all);
+    try std.testing.expectEqual(120, l.find(1, "list").?.heights.prefix(2));
 }

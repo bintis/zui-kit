@@ -13,6 +13,11 @@ const page_advice = if (@import("builtin").abi.isAndroid())
 else
     .{std.posix.MADV.DONTNEED};
 const calm_ns = 100 * std.time.ns_per_ms;
+const recall_ns = 200 * std.time.ns_per_us;
+const recall_period_ns = 8 * std.time.ns_per_s;
+const recall_pages = 64;
+const note_pages = 16;
+const keeps = @import("builtin").os.tag == .linux and !@import("builtin").abi.isAndroid();
 const lookup = switch (@import("builtin").os.tag) {
     .windows => @import("directwrite.zig"),
     .macos, .ios => @import("coretext.zig"),
@@ -114,6 +119,36 @@ const Chain = struct {
 
 const Want = struct { weight: u16, italic: bool, lang: []const u8 };
 
+const Mapping = struct { data: []const u8, read: std.bit_set.Dynamic, given: [2]u64 = @splat(0) };
+
+const Scan = struct {
+    fd: i32,
+    spans: [64][3]u64 = undefined,
+
+    const present: u64 = 1 << 3;
+
+    fn begin() Scan {
+        const linux = std.os.linux;
+        const rc = linux.open("/proc/self/pagemap", .{ .ACCMODE = .RDONLY, .CLOEXEC = true }, 0);
+        return .{ .fd = if (linux.errno(rc) == .SUCCESS) @intCast(rc) else -1 };
+    }
+
+    fn end(s: *const Scan) void {
+        if (s.fd >= 0) _ = std.os.linux.close(s.fd);
+    }
+
+    fn next(s: *Scan, at: *usize, stop: usize) []const [3]u64 {
+        const linux = std.os.linux;
+        const room = s.spans.len;
+        const out = @intFromPtr(&s.spans);
+        var ask = [12]u64{ 96, 0, at.*, stop, 0, out, room, 0, 0, present, 0, present };
+        const rc = linux.ioctl(s.fd, linux.IOCTL.IOWR('f', 16, [12]u64), @intFromPtr(&ask));
+        const seen = linux.errno(rc) == .SUCCESS;
+        at.* = if (seen) ask[4] else stop;
+        return s.spans[0..if (seen) rc else 0];
+    }
+};
+
 const cjk_tags = [_][]const u8{
     "ja",    "ja-JP", "ko",    "ko-KR", "zh",      "zh-CN",
     "zh-SG", "zh-TW", "zh-HK", "zh-MO", "zh-Hans", "zh-Hant",
@@ -171,6 +206,9 @@ pub const Fonts = struct {
     harfbuzz: i64 = 0,
     swept: std.AutoHashMapUnmanaged(u21, void) = .empty,
     ring: ?*@import("raster.zig").Ring = null,
+    maps: std.ArrayList(Mapping) = .empty,
+    recalled: [2]usize = @splat(0),
+    recall_due_ns: u64 = 0,
 
     pub fn init(gpa: Allocator) error{Unavailable}!Fonts {
         var found: lookup.System = try .init();
@@ -194,6 +232,8 @@ pub const Fonts = struct {
         f.chains.deinit(f.gpa);
         for (f.faces.items) |face| f.closeFace(face);
         f.faces.deinit(f.gpa);
+        for (f.maps.items) |*map| map.read.deinit(f.gpa);
+        f.maps.deinit(f.gpa);
         for (f.bundled.items) |entry| {
             f.gpa.free(entry.family);
             if (entry.owned_bytes) |buf| f.gpa.free(buf);
@@ -207,8 +247,9 @@ pub const Fonts = struct {
 
     pub fn release(f: *Fonts) void {
         if (windows) return;
-        f.inked = true;
+        f.inked, f.owed_ns = .{ false, 1 };
         f.releaseInked(false);
+        if (comptime keeps) f.recall();
         if (@import("builtin").os.tag == .linux)
             if (lookup.config != .freed or !f.rested) releaseCaches();
         f.rested = true;
@@ -220,8 +261,10 @@ pub const Fonts = struct {
         const fresh = f.inked;
         f.inked = false;
         if (fresh) f.owed_ns = now_ns + calm_ns;
-        const whole = !going or now_ns >= f.owed_ns;
+        const whole = !fresh and (!going or now_ns >= f.owed_ns);
         if (whole) f.owed_ns = 0 else if (!fresh) return;
+        var scan: Scan = if (comptime keeps) .begin() else undefined;
+        defer if (comptime keeps) scan.end();
         for (f.faces.items) |face| {
             const start = @constCast(face.data.ptr);
             if (face.data.len == 0 or @intFromPtr(start) % std.heap.pageSize() != 0) continue;
@@ -238,15 +281,107 @@ pub const Fonts = struct {
                     const base = @intFromPtr(start);
                     if (first < base or end > base + face.data.len) continue;
                     const size = if (end > first) end - first else continue;
+                    if (!f.note(&scan, face.data, first, end, now_ns)) continue;
                     std.posix.madvise(@ptrFromInt(first), size, std.posix.MADV.DONTNEED) catch {};
                 }
                 continue;
             }
+            const from = @intFromPtr(start);
+            if (!f.note(&scan, face.data, from, from + face.data.len, now_ns)) continue;
             inline for (page_advice) |advice| {
                 std.posix.madvise(@alignCast(start), face.data.len, advice) catch |err|
                     std.log.scoped(.fonts).warn("font pages stay resident: {t}", .{err});
             }
         }
+    }
+
+    fn note(
+        f: *Fonts,
+        scan: *Scan,
+        data: []const u8,
+        first: usize,
+        end: usize,
+        now_ns: u64,
+    ) bool {
+        if (comptime !keeps) return true;
+        const page = std.heap.pageSize();
+        const map = for (f.maps.items) |*held| {
+            if (held.data.ptr == data.ptr) break held;
+        } else made: {
+            const count = std.math.divCeil(usize, data.len, page) catch unreachable;
+            var read = std.bit_set.Dynamic.initEmpty(f.gpa, count) catch return true;
+            f.maps.append(f.gpa, .{ .data = data, .read = read }) catch {
+                read.deinit(f.gpa);
+                return true;
+            };
+            break :made &f.maps.items[f.maps.items.len - 1];
+        };
+        if (map.given[0] == now_ns and map.given[1] == first) return false;
+        map.given = .{ now_ns, first };
+        const base = @intFromPtr(data.ptr) / page;
+        var at = first;
+        while (at < end) for (scan.next(&at, end)) |span| {
+            const past = std.mem.alignForward(usize, span[1] / page - base, note_pages);
+            const range: std.bit_set.Range = .{
+                .start = std.mem.alignBackward(usize, span[0] / page - base, note_pages),
+                .end = @min(past, map.read.bit_length),
+            };
+            map.read.setRangeValue(range, true);
+        };
+        return true;
+    }
+
+    fn recall(f: *Fonts) void {
+        const page = std.heap.pageSize();
+        const began_ns = units.clock(.MONOTONIC);
+        if (began_ns < f.recall_due_ns) return;
+        const until_ns = began_ns + recall_ns;
+        for (0..f.maps.items.len) |_| {
+            const map = &f.maps.items[f.recalled[0] % f.maps.items.len];
+            const count = map.read.bit_length;
+            var at = f.recalled[1];
+            while (at < count) {
+                const first = at;
+                while (at < count and at - first < recall_pages and map.read.isSet(at)) at += 1;
+                if (at == first) {
+                    at += 1;
+                    continue;
+                }
+                const from = @constCast(map.data.ptr) + first * page;
+                const advice = std.os.linux.MADV.WILLNEED;
+                _ = std.os.linux.madvise(from, (at - first) * page, advice);
+                if (units.clock(.MONOTONIC) < until_ns) continue;
+                f.recalled[1] = at;
+                return;
+            }
+            f.recalled = .{ (f.recalled[0] + 1) % f.maps.items.len, 0 };
+            if (f.recalled[0] != 0) continue;
+            f.recall_due_ns = began_ns + recall_period_ns;
+            return;
+        }
+    }
+
+    pub fn hold(f: *Fonts) usize {
+        if (comptime !keeps) return 0;
+        const linux = std.os.linux;
+        var scan: Scan = .begin();
+        defer scan.end();
+        var bytes: usize = 0;
+        for (f.faces.items, 0..) |face, index| {
+            var at = @intFromPtr(face.data.ptr);
+            const end = at + face.data.len;
+            if (face.data.len == 0 or at % std.heap.pageSize() != 0) continue;
+            const again = for (f.faces.items[0..index]) |held| {
+                if (held.data.ptr == face.data.ptr) break true;
+            } else false;
+            if (again) continue;
+            while (at < end) for (scan.next(&at, end)) |span| {
+                const size = span[1] - span[0];
+                const rc = linux.mlock2(@ptrFromInt(span[0]), size, .{ .ONFAULT = true });
+                if (linux.errno(rc) == .SUCCESS) bytes += size;
+            };
+        }
+        return bytes;
     }
 
     fn releaseCaches() void {
@@ -926,6 +1061,21 @@ test "a frame uses the base chain for a new chain and the rest makes it" {
     try std.testing.expectEqual(before + 1, f.chains.items.len);
     try std.testing.expectEqual(@as(?usize, before), f.chainStyled(&.{}, 700, true, "ko"));
     try std.testing.expect(!f.makeWanted());
+}
+
+test "a release notes the font pages in use before it gives them back" {
+    if (comptime !keeps) return error.SkipZigTest;
+    var f = try Fonts.init(std.testing.allocator);
+    defer f.deinit();
+    const chain = f.chain(&.{}, 400, "") orelse return error.SkipZigTest;
+    const face = f.faces.items[f.open(chain, 0) orelse return error.SkipZigTest];
+    f.release();
+    try std.testing.expectEqual(@as(usize, 1), f.maps.items.len);
+    try std.testing.expectEqual(face.data.ptr, f.maps.items[0].data.ptr);
+    const used = f.maps.items[0].read.count();
+    try std.testing.expect(used > 0);
+    f.release();
+    try std.testing.expectEqual(used, f.maps.items[0].read.count());
 }
 
 test "a traced start counts the FreeType heap and the HarfBuzz heap of a face open" {

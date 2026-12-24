@@ -47,6 +47,8 @@ pub const Drag = struct {
     tapped_ms: u64 = 0,
 };
 pub const rows_ns = 1700 * std.time.ns_per_us;
+pub const covers_ns = 2 * std.time.ns_per_ms;
+pub const answer_ns = 1500 * std.time.ns_per_us;
 const commit_ns = 3200 * std.time.ns_per_us;
 const edge_zone = [2]f32{ -1, 8 };
 const move_slop: f32 = 4;
@@ -406,6 +408,8 @@ pub fn press(i: *Interact, arena: Allocator, p: window.Pointer) void {
     if (source) |s| i.assign(&i.drag.source, sc.id, sc.list[s.n].id);
     i.drag.start = i.point;
     if (comptime glass) if (t) |v| grasp(i, v, source == null);
+    const told = i.touch.count == 0 and sc.handler != null;
+    if (t) |v| if (told and i.interactive(v, .down)) i.send(arena, v.s, v.n, .down, .{});
 }
 
 fn heading(i: *const Interact, h: Hit, p: [2]f32) ?struct { head: Head, cell: u32 } {
@@ -817,7 +821,7 @@ const fixtures = @import("../fixtures.zig");
 const tch = @import("touch.zig");
 
 pub const Stub = struct {
-    const Act = enum { toggle, set, call };
+    const Act = enum { toggle, set, call, both };
     const Rule = struct { id: []const u8, event: types.Event, act: Act };
     const Live = struct { key: u64, value: f64, held: bool = true };
     rules: []const Rule,
@@ -862,6 +866,7 @@ pub const Stub = struct {
             .toggle => stub.flag = !stub.flag,
             .set => stub.flag = true,
             .call => return .{ .handled = true, .pending = true },
+            .both => return .{ .handled = true, .changed = true, .pending = true },
         }
         return .{ .handled = true, .changed = true };
     }
@@ -1512,6 +1517,7 @@ test "a pointer runs hover actions on entry only; a press on an activate row mar
         .{ .id = "add", .event = .hover, .act = .set },
         .{ .id = "next", .event = .press, .act = .toggle },
         .{ .id = "row", .event = .activate, .act = .toggle },
+        .{ .id = "row", .event = .down, .act = .call },
     };
     var v: Stub = .{ .rules = &rules };
     var state = std.heap.ArenaAllocator.init(gpa);
@@ -1576,11 +1582,18 @@ test "a pointer runs hover actions on entry only; a press on an activate row mar
     try std.testing.expect(i.takeArrival() and !i.stale);
     release(i, arena, .{ .x = 50, .y = 65, .button = 1 });
     try std.testing.expect(i.press == null and v.flag);
+    for ([_]u8{ 0, 1 }, [_][]const u8{ "row", "" }) |touches, sent| {
+        probe.sent = "";
+        i.clicked_ms = 0;
+        i.touch.count = touches;
+        press(i, arena, .{ .x = 50, .y = 65, .button = 1 });
+        try std.testing.expectEqualStrings(sent, probe.sent);
+    }
 }
 
 test "a press and a release ask for a frame at once and keep the look while an answer is due" {
     const gpa = std.testing.allocator;
-    const rules = [_]Stub.Rule{.{ .id = "go", .event = .press, .act = .call }};
+    var rules = [_]Stub.Rule{.{ .id = "go", .event = .press, .act = .call }};
     var v: Stub = .{ .rules = &rules };
     var state = std.heap.ArenaAllocator.init(gpa);
     defer state.deinit();
@@ -1608,7 +1621,8 @@ test "a press and a release ask for a frame at once and keep the look while an a
     defer i.close();
     i.scenes = &scenes;
     const at: window.Pointer = .{ .x = 50, .y = 10, .button = 1 };
-    for (0..2) |_| {
+    for ([_]Stub.Act{ .call, .both, .call }) |act| {
+        rules[0].act = act;
         i.event(arena, .{ .press = at });
         try std.testing.expect(!i.waiting and win.frame_wanted and i.takeArrival());
         try std.testing.expect(i.heldUntil() != null);
@@ -1617,6 +1631,7 @@ test "a press and a release ask for a frame at once and keep the look while an a
         i.event(arena, .{ .release = at });
         try std.testing.expectEqualStrings("go", probe.sent);
         try std.testing.expect(i.waiting and Interact.is(i.released, 1, "go"));
+        try std.testing.expect(i.heldUntil() != null);
         try std.testing.expect(win.frame_wanted and i.takeArrival());
         try std.testing.expect(i.stateOf(1, "go").pressed);
         win.frame_wanted = false;

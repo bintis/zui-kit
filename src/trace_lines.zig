@@ -22,12 +22,25 @@ pub fn writeFrame(
     try w.print("\tcb_cpu_ns={d}\tgo_cpu_ns={d}\n", .{ gate.cb_cpu_ns, gate.go_cpu_ns });
 }
 
-pub fn tellTap(tap_ns: u64, marks: [3]u64, tap_cpu: u64, idle: [2]u64, glyphs_ns: u64) void {
+pub const Use = struct {
+    cpu_ns: u64 = 0,
+    read: u64 = 0,
+    turns: [2]u64 = @splat(0),
+
+    pub fn now() Use {
+        const cpu_ns = units.clock(.THREAD_CPUTIME_ID);
+        return .{ .cpu_ns = cpu_ns, .read = units.faults(.disk), .turns = units.switches() };
+    }
+};
+
+pub fn tellTap(tap_ns: u64, marks: [3]u64, from: Use, idle: [2]u64, glyphs_ns: u64) void {
     const us = std.time.ns_per_us;
     const now_ns = units.clock(.MONOTONIC);
-    if (now_ns -| tap_ns <= 3 * std.time.ns_per_ms) return;
+    if (now_ns -| tap_ns <= 2 * std.time.ns_per_ms) return;
     const line = "tap at {d} ns: frame {d}, paint {d}, sent {d}, present {d} us after it, " ++
-        "idle work {d} us, ended {d} us before it, cpu {d}, glyphs {d} us";
+        "idle work {d} us, ended {d} us before it, cpu {d}, glyphs {d} us, " ++
+        "{d} pages read, {d} sleeps, {d} times put off the CPU";
+    const use: Use = .now();
     std.log.scoped(.app).info(line, .{
         tap_ns,
         (marks[0] -| tap_ns) / us,
@@ -36,20 +49,47 @@ pub fn tellTap(tap_ns: u64, marks: [3]u64, tap_cpu: u64, idle: [2]u64, glyphs_ns
         (now_ns -| tap_ns) / us,
         (idle[1] -| idle[0]) / us,
         (tap_ns -| idle[1]) / us,
-        (units.clock(.THREAD_CPUTIME_ID) -| tap_cpu) / us,
+        (use.cpu_ns -| from.cpu_ns) / us,
         glyphs_ns / us,
+        use.read -| from.read,
+        use.turns[0] -| from.turns[0],
+        use.turns[1] -| from.turns[1],
     });
 }
 
-pub fn tellHover(from_ns: u64, start_ns: u64, now_ns: u64, sent_ms: u32) void {
-    const us = std.time.ns_per_us;
-    const took_us = (now_ns -| from_ns) / us;
-    const late = took_us > 3000 or (sent_ms > 3 and sent_ms <= 100);
-    if (!late or took_us > (@as(u64, sent_ms) + 1) * 1000) return;
-    const line = "hover at {d} ns: frame start {d}, present {d} us after the move, " ++
-        "sent {d} ms ago";
-    std.log.scoped(.app).info(line, .{ from_ns, (start_ns -| from_ns) / us, took_us, sent_ms });
-}
+pub const Hover = struct {
+    at_ns: u64 = 0,
+    marks: [3]u64 = @splat(0),
+    sent_ms: u32 = 0,
+    before_ns: u64 = 0,
+    idle: [2]u64 = @splat(0),
+
+    pub fn tell(h: *Hover, callback_ns: u64) void {
+        const from_ns = h.at_ns;
+        if (from_ns == 0) return;
+        defer h.at_ns = 0;
+        const us = std.time.ns_per_us;
+        const took_us = (h.marks[2] -| from_ns) / us;
+        const late = took_us > 3000 or (h.sent_ms > 3 and h.sent_ms <= 100);
+        const shown = callback_ns > h.marks[2];
+        const quick = callback_ns == 0 or (shown and callback_ns -| from_ns <= 4000 * us);
+        if ((!late and quick) or took_us > (@as(u64, h.sent_ms) + 1) * 1000) return;
+        const line = "hover at {d} ns: frame start {d}, present {d} us after the move, " ++
+            "sent {d} ms ago, paint {d}, frame callback {d} us after it (0: none yet), " ++
+            "callback before it {d} us earlier, idle work {d} us, ended {d} us before it";
+        std.log.scoped(.app).info(line, .{
+            from_ns,
+            (h.marks[0] -| from_ns) / us,
+            took_us,
+            h.sent_ms,
+            (h.marks[1] -| from_ns) / us,
+            if (shown) (callback_ns - from_ns) / us else 0,
+            (from_ns -| h.before_ns) / us,
+            (h.idle[1] -| h.idle[0]) / us,
+            (from_ns -| h.idle[1]) / us,
+        });
+    }
+};
 
 pub const Owners = struct {
     faces: u64 = 0,

@@ -10,6 +10,7 @@ const controls = @import("../layout/controls.zig");
 const layout = @import("../layout/layout.zig");
 const root = @import("interact.zig");
 const ptr = @import("pointer.zig");
+const decoder = @import("../paint/paint.zig").decoder;
 const stage = if (features.active.glass) @import("../glass/stage.zig") else struct {};
 
 const Rect = units.Rect;
@@ -55,10 +56,9 @@ fn urlsOf(node: *const Node) std.mem.SplitIterator(u8, .scalar) {
 }
 
 pub fn again(i: *root.Interact) void {
-    for (i.scenes) |sc| for (sc.list) |*node| {
-        var urls = urlsOf(node);
-        while (urls.next()) |url| i.arrival = i.arrival or (i.asked.get(url) orelse false);
-    };
+    const hidden = if (@hasField(@TypeOf(i.win.*), "hidden")) i.win.hidden else false;
+    i.arrival = i.arrival or hidden or !decoder.enabled;
+    if (!hidden) for (i.scenes) |sc| asks(i, sc, false);
 }
 
 pub fn arrive(i: *root.Interact, urls: []const []const u8) void {
@@ -94,10 +94,40 @@ pub fn missing(i: *root.Interact, scene: u32, node: *const Node) void {
     if (absent) missing(i, scene, node);
 }
 
-fn asks(i: *root.Interact, sc: root.Scene) void {
+fn asks(i: *root.Interact, sc: root.Scene, shut: bool) void {
     const past = i.passing and i.drag.axis != null and onScene(i.press, sc.id);
-    if (past or i.hopped or sc.boxes.len == 0) return;
-    for (sc.list, sc.boxes) |*node, *box| if (box.shown and !box.hidden) missing(i, sc.id, node);
+    if (past or sc.boxes.len == 0) return;
+    for ([_]bool{ false, true }) |ahead| for (sc.list, sc.boxes) |*node, *box| {
+        if (!box.shown or box.hidden or box.ahead != ahead) continue;
+        if (ahead and urlsOf(node).buffer.len != 0 and putsOff(i)) {
+            i.hopped = true;
+            return;
+        }
+        if (!i.hopped and !shut) missing(i, sc.id, node) else if (!reads(i, node)) {
+            if (shut) i.hopped, i.painter.left_ns = .{ true, i.painter.covers_until_ns };
+            return;
+        }
+    };
+}
+
+fn putsOff(i: *const root.Interact) bool {
+    const moves = i.drag.axis != null or i.glided_ns == i.input_ns;
+    const ran_ns = units.clock(.MONOTONIC) -| i.painter.begun_ns;
+    return moves and i.painter.answers and ran_ns -% ptr.covers_ns / 10 < ptr.covers_ns;
+}
+
+fn reads(i: *root.Interact, node: *const Node) bool {
+    const p = i.painter;
+    var urls = urlsOf(node);
+    while (urls.next()) |url| {
+        if (url.len == 0 or p.pictureSize(url) != null) return true;
+        const now_ns = units.clock(.MONOTONIC);
+        const late = now_ns -| i.input_ns >= ptr.covers_ns;
+        if (late or now_ns -| p.begun_ns >= ptr.covers_ns / 20) return false;
+        const from: usize = if (std.mem.startsWith(u8, url, "file://")) 7 else 0;
+        if (p.pictureRead(url, url[from..])) return true;
+    }
+    return true;
 }
 
 pub fn owe(i: *root.Interact) void {
@@ -313,6 +343,8 @@ fn walk(i: *root.Interact, sc: root.Scene, lo: i32, hi: i32) void {
             state.hovered = state.hovered or (grows and hover_at > n and hover_at < node.end);
             state.focused = state.focused or (grows and focus_at > n and focus_at < node.end);
             const grown = box.own != box.frame;
+            @TypeOf(i.painter.*).work[9] += 1;
+            @TypeOf(i.painter.*).work[10] += @intFromBool(box.ahead);
             i.painter.save();
             if (box.local.w < layout.unbounded.w) i.painter.clip(box.local, box.round);
             if (grown) {
@@ -489,15 +521,23 @@ pub fn paintAll(i: *root.Interact) bool {
     p.scene = p.canvas.scene(1);
     defer p.scene = p.canvas.scene(0);
     if (!p.begin(dirty[a..b])) return false;
+    const asked_ns = @max(i.input_ns, i.hover_ns);
+    p.covers_until_ns = @min(p.covers_until_ns, asked_ns +| ptr.answer_ns);
+    const late = p.begun_ns -| i.input_ns >= ptr.covers_ns;
+    i.hopped = i.hopped or (late and begun_ns != 0 and i.drag.axis != null);
     const pages = i.scenes[0..root.pagesOf(i.scenes)];
-    for (if (alone) i.scenes[pages.len..] else i.scenes) |sc| asks(i, sc);
+    const shut = p.isShut(p.begun_ns);
+    const work = &@TypeOf(p.*).work;
+    work[4] -%= units.clock(.THREAD_CPUTIME_ID);
+    for (if (alone) i.scenes[pages.len..] else i.scenes) |sc| asks(i, sc, shut);
+    work[4] +%= units.clock(.THREAD_CPUTIME_ID);
     for (i.scenes[pages.len..]) |sc| for (tiers) |tier| walk(i, sc, tier[0], tier[1]);
     if (alone) {
         if (p.present(i.layout.motions.items)) i.layout.motions.clearRetainingCapacity();
         i.arrival = true;
         return p.drawn();
     }
-    p.scene.end();
+    p.endScene();
     for (i.layout.motions.items) |m| p.animate(m) catch {};
     p.scene = p.canvas.scene(0);
     p.scene.begin();
@@ -517,7 +557,8 @@ pub fn paintAll(i: *root.Interact) bool {
         i.layout.motions.clearRetainingCapacity();
     } else i.arrival = true;
     const scrolled = begun_ns != 0 and begun_ns -| i.input_ns < 4 * ptr.rows_ns;
-    if (scrolled) i.layout.paced[1] = units.clock(.MONOTONIC) -| begun_ns;
+    const worst_ns = @max(units.clock(.MONOTONIC) -| begun_ns, i.layout.paced[1] / 8 * 7);
+    if (scrolled and i.drag.axis != null) i.layout.paced[1] = worst_ns;
     owe(i);
     turnStage(i);
     if (!i.waiting) i.touchRef(i.released);
@@ -527,7 +568,7 @@ pub fn paintAll(i: *root.Interact) bool {
 
 const fixtures = @import("../fixtures.zig");
 
-test "absent picture asked once until new content; failed decode not retried" {
+test "an absent picture is asked once until a retry asks with no paint, a failed one is not" {
     const Count = struct {
         asked: u32 = 0,
         found: bool = false,
@@ -552,9 +593,12 @@ test "absent picture asked once until new content; failed decode not retried" {
     var i: root.Interact = undefined;
     i.gpa = std.testing.allocator;
     i.asked = .empty;
-    i.scenes = &.{};
+    i.arrival, i.passing, i.hopped = .{ false, false, false };
+    var events: @import("loop").Loop = try .init(i.gpa, .{});
+    defer events.deinit();
+    var win = try fixtures.idleWindow(&events);
+    i.win = &win;
     defer {
-        i.retry();
         var it = i.asked.keyIterator();
         while (it.next()) |k| i.gpa.free(k.*);
         i.asked.deinit(i.gpa);
@@ -572,14 +616,25 @@ test "absent picture asked once until new content; failed decode not retried" {
         .flip_y = false,
         .opacity = 1,
     } };
-    const node = fixtures.node("art", widget, &fixtures.plain);
-    missing(&i, 1, &node);
-    missing(&i, 1, &node);
+    const list = [_]Node{fixtures.node("art", widget, &fixtures.plain)};
+    const boxes = [_]layout.Box{fixtures.box(0, 0, 10, 10, 0)};
+    i.scenes = &.{.{ .id = 1, .list = &list, .boxes = &boxes }};
+    missing(&i, 1, &list[0]);
+    missing(&i, 1, &list[0]);
     try std.testing.expectEqual(@as(u32, 1), count.asked);
     i.retry();
-    missing(&i, 1, &node);
     try std.testing.expectEqual(@as(u32, 2), count.asked);
+    try std.testing.expectEqual(!decoder.enabled, i.arrival);
     count.found = true;
+    i.retry();
+    try std.testing.expectEqual(false, i.asked.get("/images/absent.512").?);
+    if (@hasField(@TypeOf(win), "hidden")) {
+        win.hidden = true;
+        i.asked.getPtr("/images/absent.512").?.* = true;
+        i.retry();
+        try std.testing.expect(i.arrival and count.asked == 3);
+        win.hidden = false;
+    }
     const broken: types.Widget = .{ .image = .{
         .url = "/images/broken.512",
         .alt = "",
@@ -590,7 +645,7 @@ test "absent picture asked once until new content; failed decode not retried" {
     missing(&i, 1, &other);
     i.retry();
     missing(&i, 1, &other);
-    try std.testing.expectEqual(@as(u32, 3), count.asked);
+    try std.testing.expectEqual(@as(u32, 4), count.asked);
 }
 
 test "a small picture shows until the large one arrives, and the change damages only its box" {
@@ -654,7 +709,7 @@ test "a small picture shows until the large one arrives, and the change damages 
     const scenes = [_]root.Scene{.{ .id = 1, .list = &list, .boxes = &boxes }};
     i.scenes = &scenes;
     i.hopped = true;
-    asks(&i, scenes[0]);
+    asks(&i, scenes[0], false);
     try std.testing.expectEqual(0, host.count);
     i.hopped = false;
     for ([_][]const u8{ "", small, large }) |arrived| {
@@ -674,7 +729,7 @@ test "a small picture shows until the large one arrives, and the change damages 
         }
         target.damaged = 0;
         try std.testing.expect(painter.begin(&.{}));
-        asks(&i, scenes[0]);
+        asks(&i, scenes[0], false);
         for (tiers) |tier| for (i.scenes) |sc| walk(&i, sc, tier[0], tier[1]);
         painter.scene.end();
         try std.testing.expect(!painter.scene.failed);
@@ -733,44 +788,6 @@ test "an arrived picture asks for a new paint only when a node shows its url" {
             try std.testing.expectEqual(now, win.draw_now);
         }
     }
-}
-
-test "a retry asks for a new paint for the urls which were asked while their file was absent" {
-    const gone: types.Widget = .{ .image = .{
-        .url = "/images/gone.256",
-        .alt = "",
-        .flip_y = false,
-        .opacity = 1,
-    } };
-    const bad: types.Widget = .{ .image = .{
-        .url = "/images/bad.256",
-        .alt = "",
-        .flip_y = false,
-        .opacity = 1,
-    } };
-    const list = [_]Node{
-        fixtures.node("a", gone, &fixtures.plain),
-        fixtures.node("b", bad, &fixtures.plain),
-    };
-    var boxes = [_]layout.Box{ fixtures.box(0, 0, 10, 10, 0), fixtures.box(40, 0, 10, 10, 0) };
-    var i: root.Interact = undefined;
-    i.gpa = std.testing.allocator;
-    i.arrival = false;
-    i.asked = .empty;
-    defer {
-        var it = i.asked.keyIterator();
-        while (it.next()) |k| i.gpa.free(k.*);
-        i.asked.deinit(i.gpa);
-    }
-    i.scenes = &.{.{ .id = 1, .handler = null, .list = &list, .boxes = &boxes }};
-    try i.asked.put(i.gpa, try i.gpa.dupe(u8, "/images/bad.256"), false);
-    i.retry();
-    try std.testing.expect(!i.arrival);
-    try i.asked.put(i.gpa, try i.gpa.dupe(u8, "/images/gone.256"), true);
-    i.retry();
-    try std.testing.expect(i.arrival);
-    try std.testing.expect(i.asked.get("/images/gone.256") == null);
-    try std.testing.expect(i.asked.get("/images/bad.256") != null);
 }
 
 test "a flat look gets no added arrival, a liquid look gets one only while a lens moves" {

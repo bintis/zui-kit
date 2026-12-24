@@ -23,6 +23,7 @@ pub const Ask = struct {
     full_res: bool = false,
     paint: u32 = 0,
     asked_ns: u64 = 0,
+    pushed_ns: u64 = 0,
     hash: u64 = 0,
     left: bool = false,
 };
@@ -33,6 +34,7 @@ pub fn hashOf(url: []const u8) u64 {
 
 const near = 4;
 const wait_ns = 250 * std.time.ns_per_ms;
+const slow_ns = 3 * std.time.ns_per_ms;
 pub const ready_bytes = 2 << 20;
 const picture_bytes = pictures.edge * pictures.edge * 4;
 
@@ -53,6 +55,7 @@ pub const Queue = struct {
     turning: struct { u64, u32 } = .{ 0, 0 },
     served: [2]u64 = @splat(0),
     took_ns: u64 = 0,
+    waited_ns: u64 = 0,
     made: std.atomic.Value(u32) = .init(0),
 
     pub fn push(q: *Queue, to: loop.WakerRef, url: []const u8, skip: usize) !?Ask {
@@ -77,6 +80,7 @@ pub const Queue = struct {
             .path = own_url[skip..],
             .full_res = full_res,
             .paint = q.paint,
+            .pushed_ns = units.clock(.MONOTONIC),
             .hash = hashOf(url),
         });
         to.retain();
@@ -88,7 +92,33 @@ pub const Queue = struct {
         unreachable;
     }
 
+    fn tellAbsent(q: *Queue, to: loop.WakerRef, now: []const u64) void {
+        const now_ns = units.clock(.MONOTONIC);
+        var longest_ns: u64 = 0;
+        var counts: [3]usize = @splat(0);
+        {
+            while (!q.lock.tryLock()) std.atomic.spinLoopHint();
+            defer q.lock.unlock();
+            for (now) |hash| {
+                const at = q.indexOf(to, hash);
+                const pushed_ns = if (at) |index| q.items.items[index].pushed_ns else now_ns;
+                longest_ns = @max(longest_ns, now_ns -| pushed_ns);
+                const read = for (q.done.items) |ask| {
+                    if (ask.hash == hash and ask.to.same(to)) break true;
+                } else false;
+                const queued = at != null or q.turning[0] == hash;
+                counts[if (read) 1 else if (queued) 0 else 2] += 1;
+            }
+        }
+        const line = "paint at {d} ns with {d} covers not drawn: {d} wait for the read, longest " ++
+            "{d} us, {d} read, {d} without a request";
+        const us = std.time.ns_per_us;
+        const values = .{ now_ns, now.len, counts[0], longest_ns / us, counts[1], counts[2] };
+        std.log.scoped(.app).info(line, values);
+    }
+
     pub fn follow(q: *Queue, to: loop.WakerRef, was: []const u64, now: []const u64) void {
+        if (was.len == 0 and now.len != 0) q.tellAbsent(to, now);
         while (!q.lock.tryLock()) std.atomic.spinLoopHint();
         defer q.lock.unlock();
         var back = false;
@@ -96,7 +126,10 @@ pub const Queue = struct {
             if (!ask.to.same(to)) continue;
             const shown = std.mem.findScalar(u64, now, ask.hash) != null;
             if (!shown and std.mem.findScalar(u64, was, ask.hash) == null) continue;
-            back = back or (shown and ask.left);
+            if (shown and ask.left) {
+                ask.pushed_ns = units.clock(.MONOTONIC);
+                back = true;
+            }
             ask.left = !shown;
         }
         if (back) if (q.data) |waker| waker.wake();
@@ -113,12 +146,19 @@ pub const Queue = struct {
     }
 
     fn hasRoom(q: *const Queue, next: ?pictures.Image) bool {
-        return !q.isFull(q.done.items.len, q.waiting(next));
+        var raw: usize = 0;
+        for (q.done.items) |ask| raw += @intFromBool(!isCoded(ask.image));
+        return !q.isFull(raw, q.waiting(next));
+    }
+
+    fn isCoded(image: ?pictures.Image) bool {
+        return if (image) |held| held.block_levels != 0 else false;
     }
 
     pub fn tell(q: *Queue, held: *usize, bytes: usize) void {
         const was = held.*;
         held.* = bytes;
+        pictures.drawn_ns.store(units.clock(.MONOTONIC), .monotonic);
         _ = q.uploading.fetchAdd(bytes -% was, .monotonic);
         if (bytes < was) if (q.data) |waker| waker.wake();
     }
@@ -154,6 +194,12 @@ pub const Queue = struct {
         }
     }
 
+    fn indexOf(q: *const Queue, to: loop.WakerRef, hash: u64) ?usize {
+        return for (q.items.items, 0..) |ask, at| {
+            if (ask.hash == hash and ask.to.same(to)) break at;
+        } else null;
+    }
+
     fn isNear(q: *const Queue, hash: u64, left_ns: u64) bool {
         const start = q.nextAt(0) orelse q.items.items.len;
         const fresh = q.items.items[start..];
@@ -165,17 +211,23 @@ pub const Queue = struct {
         return false;
     }
 
-    fn note(q: *Queue, took_ns: u64) void {
+    fn note(q: *Queue, took_ns: u64, coded: bool) void {
         q.turning = .{ 0, 0 };
-        q.took_ns = took_ns;
-        q.served = .{ q.served[0] + 1, q.served[1] + took_ns };
+        if (!coded) {
+            q.served = .{ q.served[0] + 1, q.served[1] + took_ns };
+            q.took_ns = @min(took_ns, q.served[1] / q.served[0]);
+        }
         _ = q.made.fetchAdd(1, .release);
-        if (q.items.items.len != 0) return;
+        if (q.nextAt(0) != null) return;
         const count, const spent_ns = q.served;
-        q.served = @splat(0);
-        if (count <= 2 * near) return;
-        const log = std.log.scoped(.app);
-        log.info("{d} covers decoded in {d} us", .{ count, spent_ns / std.time.ns_per_us });
+        const longest_ns = q.waited_ns;
+        q.served, q.waited_ns = .{ @splat(0), 0 };
+        if (count <= 2 * near and longest_ns < slow_ns) return;
+        const us = std.time.ns_per_us;
+        const line = "{d} covers decoded in {d} us, longest wait {d} us, {d} out of view";
+        const left = q.items.items.len;
+        const values = .{ count, spent_ns / us, longest_ns / us, left };
+        std.log.scoped(.app).info(line, values);
     }
 
     pub fn storePipelines(q: *Queue, bytes: []u8) void {
@@ -204,7 +256,8 @@ pub const Queue = struct {
         defer std.Io.Threaded.global_single_threaded.io().futexWake(u32, &q.made.raw, 1);
         while (!q.lock.tryLock()) std.atomic.spinLoopHint();
         defer q.lock.unlock();
-        q.note(units.clock(.MONOTONIC) -| begun_ns);
+        q.waited_ns = @max(q.waited_ns, units.clock(.MONOTONIC) -| got.pushed_ns);
+        q.note(units.clock(.MONOTONIC) -| begun_ns, isCoded(got.image));
         if (q.items.items.len != 0 and q.hasRoom(got.image)) q.data.?.wake();
         if (got.to.alone()) return q.free(got);
         q.done.append(q.gpa, got) catch return q.free(got);
@@ -224,6 +277,8 @@ pub const Queue = struct {
             while (!q.lock.tryLock()) std.atomic.spinLoopHint();
             defer q.lock.unlock();
             q.turning = .{ 0, 0 };
+            _ = q.made.fetchAdd(1, .release);
+            std.Io.Threaded.global_single_threaded.io().futexWake(u32, &q.made.raw, 1);
             q.items.insert(q.gpa, @min(at.?, q.items.items.len), ask) catch return ask;
         }
         return null;
@@ -450,6 +505,7 @@ test "a cover whose file is not in memory lets the next cover go first and then 
     try std.testing.expectEqual(@as(usize, 1), q.done.items.len);
     try std.testing.expectEqualStrings("/warm", q.done.items[0].url);
     try std.testing.expectEqualStrings(cold, q.items.items[0].url);
+    try std.testing.expect(q.made.load(.monotonic) >= 2);
     for (0..2000) |_| if (q.items.items.len != 0) try data.turn(10);
     try std.testing.expectEqual(@as(usize, 2), q.done.items.len);
 }
@@ -533,6 +589,16 @@ test "two decoded pictures of 512 px leave no room for a third" {
     try std.testing.expect(!q.hasRoom(null));
     try std.testing.expect(q.claim(me, "/b", 0) == null);
     q.free(q.claim(me, "/a", 0).?);
+    try std.testing.expect(q.hasRoom(null));
+    q.free(q.take(&q.done, me).?);
+    image = .{ .width = 8, .height = 8, .data = pixels[0..64], .block_levels = 6 };
+    image.borrowed = true;
+    for (0..2 * q.ready) |_| {
+        const url = try gpa.dupe(u8, "/c");
+        errdefer gpa.free(url);
+        try q.done.append(gpa, .{ .to = me, .url = url, .path = url, .image = image });
+        me.retain();
+    }
     try std.testing.expect(q.hasRoom(null));
 }
 

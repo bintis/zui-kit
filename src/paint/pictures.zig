@@ -3,20 +3,26 @@
 const std = @import("std");
 const kit_options = @import("kit_options");
 const windows = @import("builtin").os.tag == .windows;
+const phone = @import("builtin").abi.isAndroid() or @import("builtin").os.tag == .ios;
+const direct = @import("builtin").os.tag == .linux and !phone;
 const map_flags: c_int = if (@import("builtin").os.tag == .linux) 0x8002 else 2;
 
 pub const formats = @import("formats.zig");
+pub const blocks = @import("blocks.zig");
 
 const Allocator = std.mem.Allocator;
 pub const pages = std.heap.page_allocator;
 
 pub const edge = 512;
+pub var compresses: std.atomic.Value(bool) = .init(!phone);
+pub var drawn_ns: std.atomic.Value(u64) = .init(0);
 
 pub const Image = struct {
     width: u32,
     height: u32,
     data: []const u8,
     borrowed: bool = false,
+    block_levels: u8 = 0,
 
     pub fn release(image: Image) void {
         if (!image.borrowed) pages.free(@constCast(image.data));
@@ -121,6 +127,7 @@ const k32 = struct {
 };
 
 const Mapped = union(enum) { read: Image, whole: []const u8 };
+threadlocal var turbo: ?*anyopaque = null;
 
 fn premultiply(dst: []u8, src: []const u8) void {
     var at: usize = 0;
@@ -196,8 +203,8 @@ fn pngForIco(gpa: Allocator, bytes: []const u8) !formats.Image {
 }
 
 fn jpegDecoded(bytes: []const u8, limit: u32) ?Image {
-    const decoder = tjInitDecompress() orelse return null;
-    defer _ = tjDestroy(decoder);
+    const decoder = turbo orelse tjInitDecompress() orelse return null;
+    turbo = decoder;
     const len: c_ulong = @intCast(bytes.len);
     var size: [2]c_int = undefined;
     var kind: [2]c_int = undefined;
@@ -260,6 +267,37 @@ fn extraFormat(bytes: []const u8, limit: u32) ?Image {
     return if (limit > 0) reduce(img, limit) else img;
 }
 
+pub fn coding(image: Image) ?blocks.Coder {
+    if (!compresses.load(.monotonic) or image.borrowed or image.block_levels != 0) return null;
+    const shape = blocks.Shape.of(image.width, image.height) orelse return null;
+    const out = pages.alloc(u8, blocks.head_bytes + shape.bytes) catch return null;
+    return blocks.Coder.init(out, shape, @constCast(image.data));
+}
+
+pub const BlockFile = struct {
+    descriptor: c_int,
+    shape: blocks.Shape,
+
+    pub fn find(gpa: Allocator, path: []const u8) ?BlockFile {
+        if (comptime !direct) return null;
+        const found = opened(gpa, path) orelse return null;
+        var head: [blocks.head_bytes]u8 = undefined;
+        const fine = compresses.load(.monotonic) and readHeld(found.descriptor, &head, 0);
+        const shape = if (fine) blocks.Shape.read(&head, found.size) else null;
+        if (shape) |held| return .{ .descriptor = found.descriptor, .shape = held };
+        _ = close(found.descriptor);
+        return null;
+    }
+
+    pub fn fill(file: BlockFile, out: []u8) bool {
+        return if (comptime direct) readHeld(file.descriptor, out, blocks.head_bytes) else false;
+    }
+
+    pub fn end(file: BlockFile) void {
+        _ = close(file.descriptor);
+    }
+};
+
 pub fn texture(head: []const u8, size: u64) ?[2]u32 {
     if (head.len < 20 or !std.mem.startsWith(u8, head, "DDS ")) return null;
     const height = std.mem.readInt(u32, head[12..16], .little);
@@ -287,8 +325,8 @@ pub fn fromBytesFullRes(bytes: []const u8) ?Image {
 }
 
 fn jpegFits(bytes: []const u8, limit: u32) bool {
-    const decoder = tjInitDecompress() orelse return false;
-    defer _ = tjDestroy(decoder);
+    const decoder = turbo orelse tjInitDecompress() orelse return false;
+    turbo = decoder;
     var size: [2]c_int = undefined;
     var kind: [2]c_int = undefined;
     const len: c_ulong = @intCast(bytes.len);
@@ -383,11 +421,31 @@ pub fn isResident(gpa: Allocator, path: []const u8) bool {
 fn readTexture(file: anytype, size: usize) ?Image {
     var head: [128]u8 = undefined;
     if (size < head.len or !readAt(file, &head, 0)) return null;
-    const box = texture(&head, size) orelse return null;
-    const data = pages.alloc(u8, size - head.len) catch return null;
-    if (readAt(file, data, head.len)) return .{ .width = box[0], .height = box[1], .data = data };
-    pages.free(data);
-    return null;
+    const coded = blocks.Shape.read(&head, size);
+    if (coded != null and !compresses.load(.monotonic)) return null;
+    const box: [2]u32 = if (coded) |shape|
+        .{ shape.width, shape.height }
+    else
+        texture(&head, size) orelse return null;
+    const from: usize = if (coded != null) blocks.head_bytes else head.len;
+    const data = pages.alloc(u8, size - from) catch return null;
+    if (!readAt(file, data, from)) {
+        pages.free(data);
+        return null;
+    }
+    const levels: u8 = if (coded) |shape| shape.levels else 0;
+    return .{ .width = box[0], .height = box[1], .data = data, .block_levels = levels };
+}
+
+fn readHeld(descriptor: c_int, out: []u8, offset: i64) bool {
+    const linux = std.os.linux;
+    const part = [1]linux.iovec{.{ .base = out.ptr, .len = out.len }};
+    const got = linux.preadv2(descriptor, &part, part.len, offset, linux.RWF.NOWAIT);
+    return switch (linux.errno(got)) {
+        .SUCCESS => got == out.len,
+        .OPNOTSUPP => readAt(descriptor, out, @intCast(offset)),
+        else => false,
+    };
 }
 
 fn readAt(file: anytype, out: []u8, offset: usize) bool {
@@ -484,7 +542,7 @@ test "thumbnail downscales oversized JPEGs and keeps small JPEGs" {
     try std.testing.expectEqualSlices(u8, small, kept);
 }
 
-test "a texture file is read into owned pages, and a short or damaged one gives no picture" {
+test "a texture or block file is read into owned pages, a short or damaged one gives none" {
     const gpa = std.testing.allocator;
     const io = std.testing.io;
     var tmp = std.testing.tmpDir(.{});
@@ -509,6 +567,26 @@ test "a texture file is read into owned pages, and a short or damaged one gives 
     @memset(bytes[12..20], 0xff);
     try tmp.dir.writeFile(io, .{ .sub_path = "a.2", .data = &bytes });
     try std.testing.expect(fromFile(gpa, path) == null);
+    const data = try pages.alloc(u8, 100 * 60 * 4);
+    @memset(data, 200);
+    const plain: Image = .{ .width = 100, .height = 60, .data = data };
+    defer plain.release();
+    var coder = coding(plain) orelse return error.SkipZigTest;
+    const coded = coder.out;
+    defer pages.free(coded);
+    while (coder.next()) {}
+    try tmp.dir.writeFile(io, .{ .sub_path = "a.2", .data = coded });
+    const read = fromFile(gpa, path) orelse return error.TestUnexpectedResult;
+    defer read.release();
+    try std.testing.expect(read.width == 100 and read.height == 60 and read.block_levels == 6);
+    try std.testing.expectEqualSlices(u8, coded[blocks.head_bytes..], read.data);
+    if (BlockFile.find(gpa, path)) |file| {
+        defer file.end();
+        try std.testing.expect(file.fill(data[0..read.data.len]));
+        try std.testing.expectEqualSlices(u8, read.data, data[0..read.data.len]);
+    } else try std.testing.expect(@import("builtin").os.tag != .linux);
+    try tmp.dir.writeFile(io, .{ .sub_path = "a.2", .data = coded[0 .. coded.len - 1] });
+    try std.testing.expect(BlockFile.find(gpa, path) == null and fromFile(gpa, path) == null);
 }
 
 test "fromBytes decodes SVG and GIF seamlessly when image_formats is enabled" {
@@ -543,4 +621,5 @@ test "fromBytes decodes SVG and GIF seamlessly when image_formats is enabled" {
 
 test {
     _ = formats;
+    _ = blocks;
 }
