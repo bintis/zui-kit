@@ -32,6 +32,7 @@ const keep_bytes = 64 << 10;
 const cover_wait_ns = 1500 * std.time.ns_per_us;
 const cover_late_ns = std.time.ns_per_ms;
 const slow_us = 3500;
+const run_gap_ns = 100 * std.time.ns_per_ms;
 
 const Push = struct { tag: zui.Tag = 0, group: zui.Group };
 const Op = union(enum) { item: struct { tag: zui.Tag, value: zui.Item }, push: Push, pop };
@@ -45,6 +46,14 @@ const Level = struct {
 };
 const Waiting = struct { key: []u8, sent: bool = false };
 const Absent = struct { keys: [256]u64 = undefined, count: usize = 0 };
+const Run = struct {
+    from_ns: u64 = 0,
+    images: u32 = 0,
+    most: u64 = 0,
+    cpu: @Vector(7, u64) = @splat(0),
+    counts: @Vector(2, u64) = @splat(0),
+    unseen: @Vector(2, u64) = @splat(0),
+};
 
 pub const Painter = struct {
     gpa: Allocator,
@@ -88,6 +97,7 @@ pub const Painter = struct {
     begun_ns: u64 = 0,
     paint_cpu: u64 = 0,
     image: [3]u64 = @splat(0),
+    run: Run = .{},
     held: zui.Memory = .{},
     parked: u64 = 0,
     adopted: usize = 0,
@@ -230,7 +240,10 @@ pub const Painter = struct {
         defer _ = units.meter.enter(was);
         const sent_cpu = units.clock(.THREAD_CPUTIME_ID);
         p.shown = p.canvas.frame(units.clock(.MONOTONIC), color);
-        if (p.shown.drawn) p.tellImage(sent_cpu);
+        if (p.shown.drawn) p.tellImage(sent_cpu) else {
+            const spent_ns = units.clock(.THREAD_CPUTIME_ID) -| p.paint_cpu;
+            p.run.unseen += @as(@Vector(2, u64), .{ 1, spent_ns });
+        }
         if (p.trace and p.shown.drawn) p.tracePresent();
     }
 
@@ -246,6 +259,19 @@ pub const Painter = struct {
         work = @splat(0);
         const all_us = (p.image[0] - cpu) / us;
         const paint_us = (sent_cpu - p.paint_cpu) / us;
+        if (p.image[1] - ns > run_gap_ns) {
+            p.tellRun(ns);
+            p.run = .{ .from_ns = p.image[1] };
+        } else {
+            const before = p.paint_cpu -| cpu;
+            const painted, const sent = .{ sent_cpu - p.paint_cpu, p.image[0] - sent_cpu };
+            const whole = p.image[0] - cpu;
+            const parts = [_]u64{ whole, before, painted, sent, use[0], use[2], use[3] };
+            p.run.cpu += @as(@Vector(7, u64), parts);
+            p.run.counts += @as(@Vector(2, u64), .{ use[9], p.image[2] - faults });
+            p.run.most = @max(p.run.most, whole);
+            p.run.images += 1;
+        }
         if (cpu == 0 or (all_us <= slow_us and paint_us <= slow_us / 3)) return;
         const held = &p.canvas.scene(0).now;
         const line = "image at {d} ns: {d} us of CPU in {d} us, {d} before the paint, " ++
@@ -275,6 +301,25 @@ pub const Painter = struct {
             held.nodes.items.len,
             held.items.items.len,
             held.eased.items.len,
+        });
+    }
+
+    fn tellRun(p: *const Painter, end_ns: u64) void {
+        const each: @Vector(7, u64) = @splat(std.time.ns_per_us);
+        const got = &p.run;
+        if (got.images < 16) return;
+        const line = "images from {d} to {d} ns: {d} images, most {d} us of CPU; us of all, " ++
+            "before the paint, in the paint, to send it, layout, glyphs, cover reads {any}; " ++
+            "nodes drawn, pages in {any}; {d} paints with no image took {d} us";
+        std.log.scoped(.app).info(line, .{
+            got.from_ns,
+            end_ns,
+            got.images,
+            got.most / std.time.ns_per_us,
+            @as([7]u64, got.cpu / each),
+            @as([2]u64, got.counts),
+            got.unseen[0],
+            got.unseen[1] / std.time.ns_per_us,
         });
     }
 
