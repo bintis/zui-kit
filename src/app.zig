@@ -26,6 +26,7 @@ const log = std.log.scoped(.app);
 pub const arena_keep: std.heap.ArenaAllocator.ResetMode = .{ .retain_with_limit = 16 * 1024 };
 const release_ms = 30;
 const ahead_ms = 2;
+const aside_ns = 250 * std.time.ns_per_ms;
 const blank_frame_ms = 4;
 const retry_ns = 500 * std.time.ns_per_us;
 const quiet_ns = 2 * std.time.ns_per_s;
@@ -681,6 +682,9 @@ pub const Driver = struct {
         if (d.interact.heldDown(d.zoom, never)) return d.armRelease(release_ms);
         const i = d.interact;
         const owed = d.widened;
+        const left_ns = i.input_ns +| aside_ns -| from_ns;
+        const waits = left_ns > 0 and !owed and !d.hidden and !d.detached;
+        if (waits and !i.keyed and !pointer.overView(i)) return d.armRelease(loop.ceilMs(left_ns));
         const calm = !owed and !d.stale and !i.stale and !d.layout.stale;
         const again = d.wide_ns != i.input_ns;
         d.widened = !d.hidden and !d.detached and (owed or d.layout.widen(again));
@@ -1787,7 +1791,13 @@ test "a wider area at rest waits for rows not held yet, no answer and a new inpu
         const handler = page.handler();
         var touch = fixtures.interact(a, .{ .win = &win, .layout = &lay });
         const scenes = [_]interact_module.Scene{
-            .{ .id = 1, .handler = handler, .list = &list, .boxes = boxes },
+            .{
+                .id = 1,
+                .handler = handler,
+                .list = &list,
+                .boxes = boxes,
+                .frames = lay.frames(1),
+            },
         };
         touch.setScenes(&scenes);
         const handle = loop.EventLoop.from(&events);
@@ -1806,6 +1816,14 @@ test "a wider area at rest waits for rows not held yet, no answer and a new inpu
             .ready = true,
             .stale = false,
         };
+        for ([_]f32{ 100, 450 }) |x| {
+            touch.point = .{ x, 10 };
+            try std.testing.expectEqual(x == 100, pointer.overView(&touch));
+        }
+        touch.input_ns = units.clock(.MONOTONIC);
+        d.releasePages();
+        try std.testing.expect(!d.widened and !lay.stale and !touch.stale);
+        touch.input_ns = 0;
         d.releasePages();
         try std.testing.expect(d.widened and lay.rows(1, "list").?.end > 20);
         for ([_]bool{ touch.stale, lay.stale, win.frame_wanted }) |asked|
