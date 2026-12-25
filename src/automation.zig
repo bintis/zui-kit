@@ -76,7 +76,7 @@ pub fn execute(
         const now = units.clock(.MONOTONIC);
         for (ix.scenes) |sc| for (sc.list, sc.boxes, 0..) |*n, b, at| {
             const kind = kindOf(n, hints);
-            if (kind.len == 0 or !b.shown) continue;
+            if (kind.len == 0 or !b.shown or b.ahead) continue;
             const shift = ix.rest(sc, b.frame, .{ 0, 0 }, now);
             const range = if (n.widget == .range) n.widget.range else null;
             const actions: []const []const u8 = switch (kind[0]) {
@@ -261,13 +261,15 @@ test "the control catalog lists the shown and enabled controls of the scenes" {
         fixtures.button("go"),
         fixtures.button("off"),
         fixtures.button("away"),
+        fixtures.button("below"),
     };
-    list[0].end = 4;
+    list[0].end = 5;
     list[1].label = "Go";
     list[2].enabled = false;
-    var boxes: [4]interact.Box = undefined;
+    var boxes: [5]interact.Box = undefined;
     for (&boxes) |*one| one.* = fixtures.box(0, 0, 9, 9, 0);
     boxes[3].shown = false;
+    boxes[4].ahead = true;
     const scenes = controlList(&list, &boxes);
     var ix: interact.Interact = undefined;
     ix.scenes = &scenes;
