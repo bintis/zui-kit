@@ -513,6 +513,18 @@ pub fn regrid(
     return if (r[1] > r[0]) r else held;
 }
 
+pub fn leads(l: *const layout.Layout, e: *const layout.Entry, at_ns: u64) bool {
+    if (l.lead_ns == 0 or e.tags[0] == 0 or e.target != null) return false;
+    const seen_ms = @as(f64, @floatFromInt(at_ns +| 2 *| l.lead_ns)) / std.time.ns_per_ms;
+    for (e.glide, e.scroll, e.reach) |held, still, span| {
+        if (held.active and held.velocity != 0) return false;
+        var track = held;
+        const place = if (held.active) track.get(seen_ms).value else still;
+        if (place < span[0] or place > span[1]) return false;
+    }
+    return true;
+}
+
 pub fn widen(l: *layout.Layout, again: bool) bool {
     var short = false;
     var scenes = l.scenes.valueIterator();
@@ -525,7 +537,7 @@ pub fn widen(l: *layout.Layout, again: bool) bool {
             if (fixed or (e.rested and !again)) continue;
             const glide = e.glide[1];
             const at: f32 = if (glide.active) @floatCast(glide.to) else e.scroll[1];
-            const step = e.view[1] / 8;
+            const step = 3 * e.view[1] / 16;
             const lo, const hi = e.reach[1];
             if (lo <= @max(0, at - step) and hi >= @min(e.limit[1], at + step)) continue;
             e.rested, e.jumped = .{ true, false };

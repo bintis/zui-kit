@@ -907,7 +907,8 @@ pub const Driver = struct {
             return d.events.armAt(d.change_timer, d.due_ns);
         }
         const asked_ns = @max(i.input_ns, i.hover_ns);
-        const most = if (d.layout.stale) pointer.rows_ns / 4 else @max(d.layout.lead_ns, look_ns);
+        const slow = d.layout.stale and !d.layout.owing;
+        const most = if (slow) pointer.rows_ns / 4 else @max(d.layout.lead_ns, look_ns);
         d.painter.answers = ns -| asked_ns <= most;
         const blank = d.fed_ns != i.input_ns and ns -| i.input_ns < d.pacer.gap_ns;
         const paced_ns = if (blank) @max(asked_ns, ns) else asked_ns;
@@ -966,7 +967,7 @@ pub const Driver = struct {
             d.stale = false;
             d.interact.stale = false;
             d.interact.unhovered = false;
-            d.layout.stale = false;
+            d.layout.stale, d.layout.owing = .{ false, false };
             d.layout.due = std.math.inf(f64);
             d.layout.busy = false;
             const held = ns -| d.interact.input_ns < quiet_ns;
@@ -1113,8 +1114,9 @@ pub const Driver = struct {
         const calm = (ns -| d.interact.input_ns) / std.time.ns_per_ms >= features.active.rest_ms;
         const pending = calm and d.interact.texts.shaped > text_module.Text.shaped_most;
         const due = d.layout.due * 1e6 <= @as(f64, @floatFromInt(ns)) and !d.painter.moving();
-        const left = d.interact.unhovered and d.painter.shown.drawn;
+        const left = d.painter.shown.drawn and (d.interact.unhovered or d.layout.owing);
         if (left) d.interact.unhovered = false;
+        d.layout.stale = d.layout.stale or (left and d.layout.owing);
         const still = !d.stale and !d.painter.shown.drawn and !d.painter.canvas.target.changed();
         if (d.layout.busy or due or left) d.stale = true;
         if (pending) d.interact.arrival = true;
@@ -1592,6 +1594,10 @@ test "a press draws at once in the frame gap, frames wait, a press closes an ove
         d.settle(true, begun, begun);
         try std.testing.expect(win.frame_wanted and d.due_ns == never);
     }
+    lay.owing = true;
+    d.settle(true, touch.input_ns, touch.input_ns);
+    try std.testing.expect(d.stale and lay.stale);
+    lay.owing, lay.stale, d.stale = .{ false, false, false };
     painter.shown.more = false;
     touch.input_ns += 1;
     const paced_ns = d.pacer.at_ns;

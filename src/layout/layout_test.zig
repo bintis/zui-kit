@@ -325,6 +325,30 @@ test "a scroll inside the built reach slides the content on the GPU without a re
     try std.testing.expect(l.stale);
 }
 
+test "a wheel jump from rest moves at once in its reach and asks for its layout after the image" {
+    var l: Layout = .{ .gpa = std.testing.allocator, .texts = undefined };
+    defer dropScenes(&l);
+    l.lead_ns = std.time.ns_per_s / 240;
+    try l.scenes.put(l.gpa, 1, .{});
+    const built: Entry = .{
+        .view = .{ 0, 800 },
+        .limit = .{ 0, 10000 },
+        .base = .{ 0, 1000 },
+        .scroll = .{ 0, 1000 },
+        .reach = .{ .{ 0, 0 }, .{ 800, 1200 } },
+        .tags = .{ 7, 8 },
+    };
+    for ([_]f32{ 16, 8 }, [_]bool{ false, true }) |notches, leads| {
+        l.stale = false;
+        try l.scenes.getPtr(1).?.map.put(l.gpa, hash(0, "list"), built);
+        try std.testing.expect(l.scrollBy(1, "list", .{ 0, 0 }, .{ 0, notches }, 0));
+        try std.testing.expect(l.owing == leads and l.stale != leads);
+        try std.testing.expectEqual(@as(usize, if (leads) 2 else 0), l.motions.items.len);
+    }
+    try std.testing.expect(l.scrollBy(1, "list", .{ 0, 0 }, .{ 0, 8 }, 4 * std.time.ns_per_ms));
+    try std.testing.expect(!l.owing and l.stale);
+}
+
 test "a glide at 160 Hz has each visible row one frame before and a far jump asks for its target" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();

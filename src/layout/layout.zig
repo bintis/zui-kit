@@ -1686,6 +1686,7 @@ pub const Layout = struct {
     scenes: std.AutoHashMapUnmanaged(u32, Scene) = .empty,
     reduced: bool = false,
     stale: bool = false,
+    owing: bool = false,
     due: f64 = std.math.inf(f64),
     busy: bool = false,
     lead_ns: u64 = 0,
@@ -1817,8 +1818,9 @@ pub const Layout = struct {
         if (!inside) {
             e.jumped = far and !glide;
             for (&e.way, target, before) |*way, to, was| way.* = std.math.clamp(to - was, -1, 1);
-            l.stale = true;
-            return;
+            l.owing = glide and whole and list.leads(l, e, at_ns);
+            l.stale = l.stale or !l.owing;
+            if (!l.owing) return;
         }
         l.slide(e, before, target, glide, at_ns -| l.lead_ns);
         e.drift = true;
