@@ -770,6 +770,12 @@ pub const Interact = struct {
         i.sink.outcome(i.sink.context, sc.id, node, out);
     }
 
+    pub fn hoverTo(i: *Interact, h: ?Hit) void {
+        const left = i.hover != null;
+        i.setHover(h);
+        if (left and i.hover == null) i.hover_ns = units.clock(.MONOTONIC);
+    }
+
     pub fn setHover(i: *Interact, h: ?Hit) void {
         const old = i.hover;
         const scene: u32 = if (h) |v| i.scenes[v.s].id else 0;
@@ -1093,6 +1099,15 @@ test "a release finds the hover again for the place of the pointer" {
         i.event(arena, .{ .release = end });
         try std.testing.expectEqualStrings(case.want, l.hover.id);
         try std.testing.expectEqual(case.want.len != 0, i.hover != null);
+    }
+    i.event(arena, .{ .motion = .{ .x = 50, .y = 10 } });
+    for ([_]bool{ true, false }) |leaves| {
+        i.hover_ns, i.stale = .{ 0, !leaves };
+        win.draw_now, win.frame_wanted = .{ false, false };
+        i.event(arena, .{ .motion = .{ .x = 50, .y = 80 } });
+        try std.testing.expect(i.hover == null);
+        try std.testing.expectEqual(leaves, i.hover_ns != 0);
+        try std.testing.expectEqual(leaves, win.draw_now and win.frame_wanted);
     }
 }
 

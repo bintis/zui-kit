@@ -730,13 +730,13 @@ pub fn motion(i: *Interact, arena: Allocator, p: window.Pointer) void {
         i.tip = .{};
         const h = i.hit(i.point) orelse {
             i.drag.head = null;
-            return i.setHover(null);
+            return i.hoverTo(null);
         };
         const sc = i.scenes[h.s];
         const knob = isRange(&sc.list[h.n]) and i.interactive(h, .edit);
         const t = if (knob) h else i.target(h, &pressable);
         const enters = if (t) |v| !Interact.is(i.hover, sc.id, sc.list[v.n].id) else false;
-        i.setHover(t orelse i.target(h, &.{.drag}) orelse ancestor(i, h, focusable));
+        i.hoverTo(t orelse i.target(h, &.{.drag}) orelse ancestor(i, h, focusable));
         const found = heading(i, h, i.point);
         const head = if (found) |f| f.head else null;
         if (i.hover != null and !std.meta.eql(head, i.drag.head)) i.repaint();
