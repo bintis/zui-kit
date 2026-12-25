@@ -362,6 +362,7 @@ pub const Ring = struct {
         }
         var cleared = false;
         r.waits, r.unread = .{ .empty, null };
+        if (events) |e| r.look(e, own);
         while (true) {
             const at = r.next() orelse {
                 const system = r.system.load(.acquire);
@@ -380,8 +381,27 @@ pub const Ring = struct {
                 continue;
             }
             r.waits.set(at);
-            if (r.states[at].cmpxchgStrong(running, posted, .release, .monotonic) != null)
-                r.states[at].store(free, .release);
+            giveBack(&r.states[at]);
+        }
+    }
+
+    fn giveBack(state: *std.atomic.Value(u32)) void {
+        if (state.cmpxchgStrong(running, posted, .release, .monotonic) != null)
+            state.store(free, .release);
+    }
+
+    fn look(r: *Ring, events: *loop.Loop, own: *const anyopaque) void {
+        if (comptime !keeps) return;
+        for (&r.states, &r.jobs) |*state, *job| {
+            if (state.load(.monotonic) != posted) continue;
+            if (state.cmpxchgStrong(posted, running, .acquire, .monotonic) != null) continue;
+            const fresh = job.asked_ns == 0 and job.place.file >= 0;
+            if (fresh) {
+                job.asked_ns = units.clock(.MONOTONIC);
+                if (job.place.span(job.id)) |part| _ = job.place.holds(part[0], part[1]);
+            }
+            giveBack(state);
+            if (fresh and events.pending(own)) return;
         }
     }
 
@@ -628,6 +648,30 @@ test "a glyph job knows its parts of the font file and starts when they are read
         _ = r.post(gpa, job).?;
         try testing.expect(!r.serve(gpa, null, r));
         try testing.expect(r.isRead(&job));
+    }
+}
+
+test "the data thread asks for the file parts of all new glyph jobs before it draws one" {
+    if (!keeps) return error.SkipZigTest;
+    const gpa = testing.allocator;
+    var f = try Fonts.init(gpa);
+    defer f.deinit();
+    var events = try loop.Loop.init(gpa, .{});
+    defer events.deinit();
+    const r = try gpa.create(Ring);
+    defer gpa.destroy(r);
+    r.* = .{};
+    defer r.close(gpa);
+    const chain = f.chain(&.{}, 400, "") orelse return error.SkipZigTest;
+    const index = f.covering(chain, 'A', false) orelse return error.SkipZigTest;
+    for (1..4) |id| {
+        const job = f.faces.items[index].job(@intCast(id), size26) orelse return error.SkipZigTest;
+        _ = r.post(gpa, job).?;
+    }
+    r.look(&events, r);
+    for (r.jobs[0..3], r.states[0..3]) |*job, *state| {
+        try testing.expect(job.asked_ns != 0);
+        try testing.expectEqual(posted, state.load(.acquire));
     }
 }
 
