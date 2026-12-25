@@ -667,7 +667,7 @@ pub fn paintAll(i: *root.Interact) bool {
     const p = i.painter;
     const alone = i.turn == .tip;
     i.turn = if (alone) .owed else .whole;
-    p.scene = p.canvas.scene(1);
+    p.sparse, p.scene = .{ i.layout.due == std.math.inf(f64), p.canvas.scene(1) };
     defer p.scene = p.canvas.scene(0);
     if (!p.begin(dirty[a..b])) return false;
     const asked_ns = @max(i.input_ns, i.hover_ns);

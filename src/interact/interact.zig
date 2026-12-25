@@ -567,6 +567,7 @@ pub const Interact = struct {
     pub const paint = dmg.paintAll;
 
     pub fn show(i: *Interact) bool {
+        i.painter.sparse = i.layout.due == std.math.inf(f64);
         i.painter.show();
         dmg.owe(i);
         return i.painter.drawn();

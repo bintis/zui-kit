@@ -14,6 +14,7 @@ const layout = @import("../layout/layout.zig");
 const paint = @import("paint.zig");
 const fixtures = @import("../fixtures.zig");
 const pictures = @import("pictures");
+const fades = @import("fades.zig");
 const Stage = if (features.active.glass) @import("../glass/stage.zig").Stage else struct {};
 
 const Allocator = std.mem.Allocator;
@@ -98,6 +99,8 @@ pub const Painter = struct {
     left_ns: u64 = 0,
     answers: bool = false,
     ahead: bool = false,
+    sparse: bool = false,
+    fade: ?fades.Wait = null,
     icon_scale: f32 = 0,
     beyond: bool = false,
     begun_ns: u64 = 0,
@@ -207,16 +210,25 @@ pub const Painter = struct {
     }
 
     fn unchanged(p: *const Painter) bool {
+        if (p.shown.more or p.shown.step_ns != std.math.maxInt(u64)) return false;
+        if (p.canvas.atlas.textures.running) return false;
+        for (&p.canvas.scenes) |*s| if (s.moved or s.fresh) return false;
+        return p.settled();
+    }
+
+    fn settled(p: *const Painter) bool {
         const c = p.canvas;
         const t = c.target;
-        if (p.shown.more or p.shown.step_ns != std.math.maxInt(u64)) return false;
         if (t.recording or t.changed() or t.unread > 0) return false;
-        const x = &c.atlas.textures;
-        if (x.running or x.uploads.items.len > 0) return false;
-        for (&c.scenes) |*s| {
-            if (s.moved or s.fresh or s.whole or s.damage.items.len > 0) return false;
-        }
+        if (c.atlas.textures.uploads.items.len > 0) return false;
+        for (&c.scenes) |*s| if (s.whole or s.damage.items.len > 0) return false;
         return std.meta.eql(p.cleared, p.ground());
+    }
+
+    fn holds(p: *const Painter, now_ns: u64) bool {
+        const held = p.fade orelse return false;
+        if (now_ns >= held.until_ns or !p.settled()) return false;
+        return held.mark == fades.markOf(p.canvas);
     }
 
     pub fn spent(p: *const Painter, next: usize) bool {
@@ -239,7 +251,17 @@ pub const Painter = struct {
         const was = units.meter.enter(.submit);
         defer _ = units.meter.enter(was);
         const sent_cpu = units.clock(.THREAD_CPUTIME_ID);
-        p.shown = p.canvas.frame(units.clock(.MONOTONIC), color);
+        const now_ns = units.clock(.MONOTONIC);
+        if (p.holds(now_ns)) {
+            p.canvas.atlas.textures.running = false;
+            p.shown = .{ .drawn = false, .more = false, .instances = 0, .draws = 0 };
+        } else {
+            p.shown = p.canvas.frame(now_ns, color);
+            const steps = p.sparse and p.shown.more and p.settled();
+            p.fade = if (steps) fades.wait(p.canvas, now_ns, color) else null;
+            if (p.fade) |*held| held.until_ns = @min(held.until_ns, now_ns +| p.shown.step_ns);
+        }
+        if (p.fade) |held| p.shown.more, p.shown.step_ns = .{ false, held.until_ns -| now_ns };
         if (p.shown.drawn) p.tellImage(sent_cpu) else {
             const spent_ns = units.clock(.THREAD_CPUTIME_ID) -| p.paint_cpu;
             p.run.unseen += @as(@Vector(2, u64), .{ 1, spent_ns });
@@ -1292,6 +1314,14 @@ test "a frame with no change does not reach the canvas" {
     try std.testing.expect(painter.drawn() and !painter.shown.drawn);
     const x = &canvas.atlas.textures;
     try std.testing.expectEqual(0, x.frame);
+    const never = std.math.maxInt(u64);
+    painter.shown.more = true;
+    painter.fade = .{ .until_ns = never, .mark = fades.markOf(canvas) };
+    painter.show();
+    try std.testing.expect(painter.drawn() and !painter.moving() and !painter.shown.drawn);
+    try std.testing.expect(painter.shown.step_ns != never and !painter.holds(never));
+    try std.testing.expectEqual(0, x.frame);
+    painter.fade, painter.shown.step_ns = .{ null, never };
     x.running = true;
     x.uploaded = 1 << 20;
     try std.testing.expect(!painter.spent(1 << 20) and !painter.unchanged());
