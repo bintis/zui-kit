@@ -108,7 +108,8 @@ fn asks(i: *root.Interact, scenes: []const root.Scene, shut: bool) void {
         if (i.passing and i.drag.axis != null and onScene(i.press, sc.id)) continue;
         for (sc.list[0..sc.boxes.len], sc.boxes) |*node, *box| {
             if (!box.shown or box.hidden or box.ahead != ahead) continue;
-            if (urlsOf(node).buffer.len != 0 and (ahead and i.hopped or putsOff(i, ahead))) {
+            const named = urlsOf(node).buffer.len != 0;
+            if (named and ((ahead and i.hopped) or putsOff(i, ahead))) {
                 i.hopped = true;
                 if (ahead) return;
             }
