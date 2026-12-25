@@ -15,7 +15,6 @@ pub const pages = std.heap.page_allocator;
 
 pub const edge = 512;
 pub var compresses: std.atomic.Value(bool) = .init(!phone);
-pub var drawn_ns: std.atomic.Value(u64) = .init(0);
 
 pub const Image = struct {
     width: u32,
