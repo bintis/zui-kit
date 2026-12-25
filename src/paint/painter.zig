@@ -105,6 +105,7 @@ pub const Painter = struct {
     begun_ns: u64 = 0,
     paint_cpu: u64 = 0,
     image: [3]u64 = @splat(0),
+    changed: struct { usize, Rect } = .{ 0, .{} },
     run: Run = .{},
     held: zui.Memory = .{},
     parked: u64 = 0,
@@ -253,6 +254,9 @@ pub const Painter = struct {
             p.canvas.atlas.textures.running = false;
             p.shown = .{ .drawn = false, .more = false, .instances = 0, .draws = 0 };
         } else {
+            const parts = p.canvas.scene(0).damage.items;
+            p.changed = .{ parts.len, if (parts.len > 0) parts[0] else .{} };
+            for (parts) |r| p.changed[1] = p.changed[1].join(r);
             p.shown = p.canvas.frame(now_ns, color);
             const steps = p.sparse and p.shown.more and p.settled();
             p.fade = if (steps) fades.wait(p.canvas, now_ns, color) else null;
@@ -302,7 +306,7 @@ pub const Painter = struct {
             "{d} for {d} pictures, {d} to end the scenes, pages in {d}, " ++
             "{d} nodes drawn, {d} out of view, {d} groups, {d} items, {d} eased, " ++
             "{d} us for {d} icon parts; of the text layouts {d} us to shape, {d} pages in the " ++
-            "slow ones";
+            "slow ones; {d} changed parts in {any}";
         std.log.scoped(.app).info(line, .{
             p.image[1],
             all_us,
@@ -330,6 +334,8 @@ pub const Painter = struct {
             use[13],
             use[14] / us,
             use[15],
+            p.changed[0],
+            [4]f32{ p.changed[1].x, p.changed[1].y, p.changed[1].w, p.changed[1].h },
         });
     }
 
