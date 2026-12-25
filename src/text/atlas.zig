@@ -38,6 +38,16 @@ const Page = struct {
     drawn: u64 = 0,
 };
 
+const Own = struct {
+    count: u32 = 0,
+    waiting: u32 = 0,
+    unseen: u32 = 0,
+    running: u32 = 0,
+    gone: u32 = 0,
+    first_ns: u64 = std.math.maxInt(u64),
+    last_ns: u64 = 0,
+};
+
 pub const Atlas = struct {
     gpa: Allocator,
     painter: *paint.Painter,
@@ -52,6 +62,7 @@ pub const Atlas = struct {
     stamp: u64 = 1,
     torn: bool = false,
     spent: u64 = 0,
+    own: Own = .{},
     build: u64 = 1,
 
     pub fn deinit(a: *Atlas) void {
@@ -139,7 +150,9 @@ pub const Atlas = struct {
         const q = a.jobs orelse return;
         const size26 = a.sized(size);
         if (l.stamp == a.stamp ^ (@as(u64, size26) << 40)) return;
-        for (l.glyphs) |g| {
+        const dots: lines.PGlyph = .{ .face = l.dots.face, .id = l.dots.id, .x = 0, .y = 0 };
+        for (0..l.glyphs.len + 1) |at| {
+            const g = if (at < l.glyphs.len) &l.glyphs[at] else &dots;
             const key = keyOf(g.face, g.id, size26);
             const spot = &a.near[@intCast(key >> 54)];
             if (spot[0] == key and spot[1].page != -1) continue;
@@ -159,8 +172,9 @@ pub const Atlas = struct {
         q.glyphs.kick(q.data.?, soon);
     }
 
-    pub fn rest(a: *Atlas) void {
+    pub fn rest(a: *Atlas, keep: bool) void {
         a.quads.clearAndFree(a.gpa);
+        if (keep) return;
         const q = a.jobs orelse return;
         q.glyphs.rest(q.gpa);
         var it = a.slots.iterator();
@@ -174,13 +188,23 @@ pub const Atlas = struct {
         const face = &a.fonts.faces.items[at];
         face.used = true;
         if (face.job(id, size)) |w| if (a.jobs) |q| {
-            const held = q.glyphs.take(hint, w.font.?, id, size, own) catch return .{};
+            const asked = own and q.glyphs.holds(hint, w.font.?, id, size);
+            const held = q.glyphs.take(hint, w.font.?, id, size, own) catch {
+                a.own.running += @intFromBool(own);
+                return .{};
+            };
             if (held) |done| {
                 units.note("new_glyphs");
                 defer q.glyphs.finish(q.gpa, hint);
                 if (done.box.w == 0) return .{ .page = -2 };
                 return a.store(done.box, false, done.pixels.?, done.box.w);
             }
+            if (asked) {
+                const left = &q.glyphs.jobs[hint - 1];
+                a.own.waiting += 1;
+                a.own.unseen += @intFromBool(left.asked_ns == 0);
+                a.own.first_ns = @min(a.own.first_ns, left.posted_ns);
+            } else a.own.gone += @intFromBool(own and hint != 0);
         };
         if (!own) return .{};
         units.note("new_glyphs");
@@ -189,9 +213,27 @@ pub const Atlas = struct {
         const slot = a.render(at, id, size);
         const own_ns = units.clock(.MONOTONIC) -| from_ns;
         a.spent += own_ns;
+        a.own.count += 1;
+        a.own.last_ns = from_ns + own_ns;
         paint.Painter.work[2] += own_ns;
+        const line = "an own glyph took {d} us: glyph {d}, size {d}, letters read to {d}, {s}";
+        if (own_ns > std.time.ns_per_ms)
+            log.info(line, .{ own_ns / std.time.ns_per_us, id, size, face.letter, face.path });
         if (units.meter.on) units.work.own_ns += own_ns;
         return slot;
+    }
+
+    fn tell(a: *Atlas) void {
+        const o = a.own;
+        a.own = .{};
+        if (o.count == 0) return;
+        const us = std.time.ns_per_us;
+        const line = "{d} own glyphs of a paint took {d} us, last at {d} ns: " ++
+            "{d} of waiting jobs, {d} of them not looked at, {d} of running jobs, " ++
+            "{d} of jobs taken back before, oldest waiting job {d} us";
+        const age_us = (o.last_ns -| o.first_ns) / us;
+        const jobs = .{ o.waiting, o.unseen, o.running, o.gone, age_us };
+        log.info(line, .{ o.count, a.spent / us, o.last_ns } ++ jobs);
     }
 
     fn render(a: *Atlas, at: usize, id: u32, size: u32) Slot {
@@ -317,7 +359,10 @@ pub const Atlas = struct {
     ) void {
         const scale = a.painter.scale;
         const build = a.painter.scene.textures.builds[a.painter.scene.index];
-        if (build != a.build) a.spent = 0;
+        if (build != a.build) {
+            a.tell();
+            a.spent = 0;
+        }
         a.build = build;
         const size26 = a.sized(size);
         const end = if (cut) |part| part.glyphs else l.glyphs.len;
@@ -466,7 +511,7 @@ test "the render thread leaves a glyph to its waiting or running job and rasters
     q.glyphs.close(gpa);
 }
 
-test "a draw takes each glyph from the job of its text, also after a rest, and keeps the look" {
+test "a draw takes each glyph and the dots of a cut text from its job, also after a rest" {
     const testing = std.testing;
     const gpa = testing.allocator;
     const loop = @import("loop");
@@ -488,23 +533,24 @@ test "a draw takes each glyph from the job of its text, also after a rest, and k
     const was = units.meter.on;
     defer units.meter.on = was;
     units.meter.on = true;
-    var looks: [4][]const u8 = undefined;
+    var looks: [5][]const u8 = undefined;
     for ([_]bool{ false, true }) |helped| {
         const t = try @import("layout.zig").Text.open(gpa, &painter);
         defer t.close();
         var q: paint.decoder.Queue = .{ .gpa = gpa, .data = loop.WakerRef.from(waker) };
         if (helped) t.atlas.jobs = &q;
-        for ([_][]const u8{ "B", "l", "u", "e" }, &looks, 0..) |letter, *look, at| {
+        for ([_][]const u8{ "B", "l", "u", "e", "Blue" }, &looks, 0..) |letter, *look, at| {
             const style: @import("text.zig").Style = .{ .wrap = at % 2 == 1 };
             const room: units.Rect = .{ .w = 500, .h = 40 };
-            if (t.measure(letter, 500, &style)[0] == 0) return error.SkipZigTest;
+            const wide = t.measure(letter, 500, &style)[0];
+            if (wide == 0) return error.SkipZigTest;
             t.trim(false);
             t.foreseen = t.turn;
             t.postAs(0, letter, room, &style);
             const held = t.layouts.count();
             _ = q.glyphs.serve(gpa, null, &q);
             _ = units.takeWork();
-            t.draw(letter, room, &style);
+            t.draw(letter, .{ .w = if (at == 4) wide - 1 else 500, .h = 40 }, &style);
             try testing.expectEqual(held, t.layouts.count());
             const work = units.takeWork();
             const own: u64 = @intFromBool(!helped);

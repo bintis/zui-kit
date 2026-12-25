@@ -142,6 +142,8 @@ pub const Moves = struct {
     waits: [3]u64 = @splat(0),
     sent_ms: u32 = 0,
     inputs: u32 = 0,
+    held: u32 = 0,
+    most: [2]u32 = @splat(0),
     frames: u32 = 0,
     late: u32 = 0,
     missed: u32 = 0,
@@ -158,9 +160,12 @@ pub const Moves = struct {
         const now_ns = units.clock(.MONOTONIC);
         if (m.inputs == 0) m.at_ns = now_ns;
         m.inputs += 1;
-        if (m.starved) return;
+        m.held += 1;
         const now_ms: u32 = @truncate(now_ns / std.time.ns_per_ms);
-        m.from_ns, m.sent_ms = .{ now_ns, now_ms -% (sent_ms orelse now_ms) };
+        const age_ms = now_ms -% (sent_ms orelse now_ms);
+        m.most = .{ @max(m.most[0], m.held), @max(m.most[1], age_ms) };
+        if (m.starved) return;
+        m.from_ns, m.sent_ms = .{ now_ns, age_ms };
         m.cpu_ns, m.faults = .{ units.clock(.THREAD_CPUTIME_ID), units.faults(.thread) };
         m.use = .now();
         units.parts.start(now_ns, now_ns + slow_us * std.time.ns_per_us);
@@ -172,6 +177,7 @@ pub const Moves = struct {
         for (&load, now, m.shown) |*spent, at, was| spent.* = (at -| was) / std.time.ns_per_us;
         if (m.shown[0] != 0 and load[0] > m.load[0]) m.load = load;
         m.shown = now;
+        m.held = 0;
         if (m.from_ns == 0) {
             m.more += @intFromBool(m.frames != 0 and load[0] > 1000);
             return;
@@ -205,9 +211,11 @@ pub const Moves = struct {
             "first {any}, slowest {any}; most cpu us between two images, over us {any}; " ++
             "{d} without their rows, {d} more over 1000 us with no new input; the " ++
             "slowest: event, compose, layout, shape, glyph, paint, picture, submit, trace us " ++
-            "{any}, pages read, sleeps, times put off the CPU {any}", .{
+            "{any}, pages read, sleeps, times put off the CPU {any}, most inputs with no " ++
+            "image between them, ms from send to read {any}", .{
             m.at_ns, m.inputs, m.frames, m.late, m.missed, m.first,
             m.worst, m.load,   m.bare,   m.more, m.parts,  m.waits,
+            m.most,
         });
         m.* = .{};
     }
@@ -220,6 +228,8 @@ pub const Images = struct {
     last_ns: u64 = 0,
     before: Why = .none,
     before_ns: u64 = 0,
+    unseen_ns: u64 = 0,
+    hovered: bool = false,
 
     pub fn begin(m: *Images, i: *const Interact, composed: bool, tipped: bool) void {
         const drawn: Why = if (i.stale) .layout else if (i.arrival) .paint else .motion;
@@ -241,7 +251,13 @@ pub const Images = struct {
             gap_ns / std.time.ns_per_us,
             m.last,
         });
-        m.last, m.last_ns = .{ m.next, now_ns };
+        const moved_us = (now_ns -| m.unseen_ns) / std.time.ns_per_us;
+        if (moved_us > 3000 and moved_us < 20_000) std.log.scoped(.app).info(
+            "move at {d} ns had no image of its own, the hover changed {}, the next one is {t}, " ++
+                "sent {d} us after it",
+            .{ m.unseen_ns, m.hovered, m.next, moved_us },
+        );
+        m.last, m.last_ns, m.unseen_ns = .{ m.next, now_ns, 0 };
     }
 };
 
@@ -380,7 +396,7 @@ pub const Interact = struct {
             _ = i.asked.remove(key);
             i.gpa.free(key);
         }
-        if (i.asked.count() != known) dmg.again(i);
+        if (i.asked.count() != known and !i.stale) dmg.again(i);
     }
 
     pub fn setScenes(i: *Interact, scenes: []const Scene) void {
@@ -717,6 +733,11 @@ pub const Interact = struct {
         if (ref != null) i.repaint();
     }
 
+    pub fn touchPress(i: *Interact, ref: ?Ref) void {
+        if (pressShows(i, ref)) return i.repaint();
+        if (ref != null) i.win.requestFrame(0);
+    }
+
     pub fn repaint(i: *Interact) void {
         i.arrival = true;
         i.win.requestFrame(0);
@@ -849,7 +870,7 @@ pub const Interact = struct {
         const opens = ev == .press and (node.widget == .choice or node.widget == .menu);
         const quiet = !out.handled and !out.changed and !out.pending;
         if (sc.handler != null and !opens and quiet) return;
-        i.touchRef(i.released);
+        i.touchPress(i.released);
         if (sc.handler == null or out.changed) i.redraw();
         i.sink.outcome(i.sink.context, sc.id, node, out);
     }
@@ -876,6 +897,42 @@ pub const Interact = struct {
         if (id != null) i.layout.mark(&i.layout.hover, scene, id);
     }
 };
+
+pub fn isPlate(node: *const Node) bool {
+    const lit = if (node.style.motion) |m| m.hover != null else false;
+    return lit and node.widget == .container and node.style.background[3] > 0;
+}
+
+pub fn besides(sc: Scene, n: usize, press: u32) bool {
+    const up = sc.list[n].parent;
+    if (up == types.none) return false;
+    const owner = &sc.list[up];
+    if (owner.widget == .window_list or owner.widget == .popup) return false;
+    return press >= up and press < owner.end;
+}
+
+fn showsPress(node: *const Node) bool {
+    const paint = node.style.paint;
+    const spec = if (paint) |p| p.range else null;
+    return switch (node.widget) {
+        .range => |w| w.rate > 0 or if (spec) |g| g.thumb_size != g.active_thumb_size else false,
+        .custom => true,
+        else => if (paint) |p| !p.hide_lift else true,
+    };
+}
+
+pub fn pressShows(i: *const Interact, ref: ?Ref) bool {
+    const at = i.findRef(ref) orelse return false;
+    const sc = i.scenes[at.s];
+    const gone = at.n < sc.boxes.len and (!sc.boxes[at.n].shown or sc.boxes[at.n].hidden);
+    if (!gone and showsPress(&sc.list[at.n])) return true;
+    for (sc.list, 0..) |*node, n| {
+        if (!isPlate(node) or !showsPress(node)) continue;
+        if ((n > at.n and n < sc.list[at.n].end) or besides(sc, n, at.n)) return true;
+    }
+    return i.layout.table == .liquid;
+}
+
 const fixtures = @import("../fixtures.zig");
 
 test "a point on the top left edge is inside and a point on the bottom right edge is outside" {
@@ -1044,6 +1101,62 @@ test "a picture arrival or a changed control state asks for one paint without a 
     win.frame_wanted = false;
     i.repaint();
     try std.testing.expect(!i.stale and win.frame_wanted and i.takeArrival());
+}
+
+test "a press asks for a paint only where a pressed look is drawn, and always for a frame" {
+    const gpa = std.testing.allocator;
+    const quiet: types.Paint = .{ .hide_lift = true };
+    const quiet_style: types.Style = .{ .paint = &quiet };
+    const swells: types.Paint = .{
+        .range = .{ .track_height = 4, .thumb_size = 0, .active_thumb_size = 8 },
+    };
+    const swell_style: types.Style = .{ .paint = &swells };
+    const lit: types.Motion = .{ .hover = .{ .ancestor = true, .opacity = .{ 0, 1 } } };
+    const plated: types.Style = .{ .motion = &lit, .background = .{ 0.3, 0.3, 0.3, 1 } };
+    var ticking = fixtures.slider();
+    ticking.range.rate = 1;
+    var list = [_]Node{
+        fixtures.button("go"),
+        fixtures.node("link", .{ .button = "" }, &quiet_style),
+        fixtures.node("level", fixtures.slider(), &fixtures.plain),
+        fixtures.node("seek", fixtures.slider(), &swell_style),
+        fixtures.node("tick", ticking, &fixtures.plain),
+        fixtures.node("card", .{ .button = "" }, &quiet_style),
+        fixtures.node("plate", .container, &plated),
+        fixtures.button("closed"),
+    };
+    for (&list, 1..) |*node, end| node.end = @intCast(end);
+    list[5].end = 7;
+    list[6].parent = 5;
+    var boxes: [list.len]Box = @splat(fixtures.box(0, 0, 40, 40, 0));
+    boxes[7].shown = false;
+    const scenes = [_]Scene{.{ .id = 1, .list = &list, .boxes = &boxes }};
+    var events: @import("loop").Loop = try .init(gpa, .{});
+    defer events.deinit();
+    var win = try fixtures.idleWindow(&events);
+    var l: layout.Layout = .{ .gpa = gpa, .texts = undefined };
+    var i = fixtures.interact(gpa, .{ .win = &win, .layout = &l, .scenes = &scenes });
+    defer i.assign(&i.press, 0, null);
+    for ([_]struct { id: []const u8, paints: bool }{
+        .{ .id = "go", .paints = true },
+        .{ .id = "link", .paints = false },
+        .{ .id = "level", .paints = false },
+        .{ .id = "seek", .paints = true },
+        .{ .id = "tick", .paints = true },
+        .{ .id = "card", .paints = true },
+        .{ .id = "closed", .paints = false },
+        .{ .id = "gone", .paints = false },
+    }) |case| {
+        win.frame_wanted = false;
+        i.assign(&i.press, 1, case.id);
+        i.touchPress(i.press);
+        try std.testing.expectEqual(case.paints, i.takeArrival());
+        try std.testing.expect(win.frame_wanted);
+    }
+    l.table = .liquid;
+    i.assign(&i.press, 1, "link");
+    i.touchPress(i.press);
+    try std.testing.expect(i.takeArrival());
 }
 
 test "a popup that takes the focus inside a focus width box asks for a layout pass" {
@@ -1620,6 +1733,7 @@ test "the time of a move with no image counts from the first try, a move with no
     try std.testing.expectEqual(@as(u64, 1), m.from_ns);
     m.drew(1, true);
     try std.testing.expect(!m.starved and m.frames == 1 and m.inputs == 3 and m.late == 1);
+    try std.testing.expect(m.held == 0 and m.most[0] == 3);
     try std.testing.expectEqual(1, m.bare);
     try std.testing.expectEqual(m.first, m.worst);
     try std.testing.expectEqual(0, m.load[0]);

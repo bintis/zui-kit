@@ -152,6 +152,7 @@ const Memo = struct {
     sizes: [4][2]f32 = undefined,
     label: ?[2]f32 = null,
     hugs: ?bool = null,
+    kept: bool = false,
     text: u64 = 0,
     slot: u32 = 0,
 };
@@ -197,7 +198,7 @@ const Pass = struct {
     unstuck: bool = false,
 };
 
-fn bounded(r: Rect) ?Rect {
+pub fn bounded(r: Rect) ?Rect {
     return if (r.w >= unbounded.w) null else r;
 }
 
@@ -336,6 +337,7 @@ pub const Ctx = struct {
     still: motion.State = .{},
     sheet: ?f32 = null,
     sheet_bottom: f32 = 0,
+    measured: bool = false,
 
     fn padOf(c: *const Ctx, i: u32) [4]f32 {
         if (i == 0) if (c.sheet) |g| return .{ g, g, g + c.sheet_bottom, g };
@@ -496,6 +498,7 @@ pub const Ctx = struct {
 
     fn textSize(c: *Ctx, i: u32, room: f32) [2]f32 {
         const n = &c.all[i];
+        c.measured = true;
         return c.l.texts.measureAs(c.textOf(i), n.label, room, &controls.textStyle(n));
     }
 
@@ -513,7 +516,7 @@ pub const Ctx = struct {
                 next += 1;
             };
             const m = &c.dmemo[kid];
-            m.n = 1;
+            m.n, m.kept = .{ 1, true };
             m.keys[0] = held.asked;
             m.sizes[0] = held.size;
             var at: usize = 0;
@@ -532,13 +535,15 @@ pub const Ctx = struct {
     }
 
     fn remember(c: *Ctx, kid: u32) void {
-        const key = c.keyOf(kid) orelse return;
         const n = &c.all[kid];
         const m = &c.dmemo[kid];
         const past = if (n.end < c.all.len) c.dmemo[n.end].slot else c.fmemo.len;
         const ways = c.fmemo[m.slot..past];
+        const same = m.n == 1 and (ways.len == 0 or ways[0].n == 1);
+        if (m.kept and same) return;
+        const key = c.keyOf(kid) orelse return;
         const live = if (c.sc.kept.getPtr(key)) |held| held.seen == c.sc.tick else false;
-        if (live and m.n == 1 and (ways.len == 0 or ways[0].n == 1)) return;
+        if (live and same) return;
         const lead = ways.len * @divExact(@sizeOf(Shape), @sizeOf(u64));
         const body = lead + (n.end - kid - 1) * @divExact(@sizeOf(Rect), @sizeOf(u64));
         var words = body;
@@ -1947,6 +1952,7 @@ pub const Layout = struct {
             c.recall(@intCast(i));
         }
         const root = c.dims(0, task.area.w, task.area.h);
+        if (c.measured) if (l.texts.atlas.jobs) |q| q.glyphs.kick(q.data.?, true);
         const cap = sheet_share * (task.area.h - c.sheet_bottom) + c.sheet_bottom;
         const tall = if (c.sheet == null) root[1] else @min(root[1], cap);
         const y = task.area.y + if (c.sheet == null) 0 else task.area.h - tall;

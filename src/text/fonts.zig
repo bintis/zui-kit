@@ -18,6 +18,7 @@ const recall_ns = 200 * std.time.ns_per_us;
 const recall_period_ns = 8 * std.time.ns_per_s;
 const recall_pages = 64;
 const note_pages = 16;
+const last_letter = '~';
 pub const keeps = @import("builtin").os.tag == .linux and !@import("builtin").abi.isAndroid();
 const lookup = switch (@import("builtin").os.tag) {
     .windows => @import("directwrite.zig"),
@@ -67,6 +68,7 @@ pub const Face = struct {
     fallback: bool = false,
     used: bool = false,
     place: Place = .{},
+    letter: u8 = '!',
 
     pub fn job(f: *const Face, id: u32, size: u32) ?Job {
         if (f.outline) |font|
@@ -123,7 +125,20 @@ const Chain = struct {
 
 const Want = struct { weight: u16, italic: bool, lang: []const u8 };
 
-const Mapping = struct { data: []const u8, read: std.bit_set.Dynamic, given: [2]u64 = @splat(0) };
+const Mapping = struct {
+    data: []const u8,
+    read: std.bit_set.Dynamic,
+    given: [2]u64 = @splat(0),
+
+    fn mark(map: *Mapping, first: usize, past: usize) void {
+        const count = map.read.bit_length;
+        const range: std.bit_set.Range = .{
+            .start = @min(std.mem.alignBackward(usize, first, note_pages), count),
+            .end = @min(std.mem.alignForward(usize, past, note_pages), count),
+        };
+        map.read.setRangeValue(range, true);
+    }
+};
 
 const Scan = struct {
     fd: i32,
@@ -323,15 +338,34 @@ pub const Fonts = struct {
         map.given = .{ now_ns, first };
         const base = @intFromPtr(data.ptr) / page;
         var at = first;
-        while (at < end) for (scan.next(&at, end)) |span| {
-            const past = std.mem.alignForward(usize, span[1] / page - base, note_pages);
-            const range: std.bit_set.Range = .{
-                .start = std.mem.alignBackward(usize, span[0] / page - base, note_pages),
-                .end = @min(past, map.read.bit_length),
-            };
-            map.read.setRangeValue(range, true);
-        };
+        while (at < end) for (scan.next(&at, end)) |span|
+            map.mark(span[0] / page - base, span[1] / page - base);
         return true;
+    }
+
+    pub fn readLetters(f: *Fonts) void {
+        if (comptime !keeps) return;
+        const page = std.heap.pageSize();
+        const until_ns = units.clock(.MONOTONIC) + recall_ns;
+        for (f.faces.items) |*face| {
+            const place = face.place;
+            if (place.step == 0 or face.letter > last_letter) continue;
+            const at = for (f.maps.items, 0..) |map, at| {
+                if (map.data.ptr == face.data.ptr) break at;
+            } else continue;
+            const map = &f.maps.items[at];
+            if (at <= f.recalled[0]) f.recalled = .{ at, 0 };
+            f.recall_due_ns = 0;
+            while (face.letter <= last_letter) : (face.letter += 1) {
+                if (units.clock(.MONOTONIC) >= until_ns) return;
+                var id: c.hb_codepoint_t = 0;
+                if (c.hb_font_get_nominal_glyph(face.hb, face.letter, &id) == 0) continue;
+                const entry = (place.offsets + @as(usize, id) * place.step) / page;
+                map.mark(entry, entry + 1);
+                const from, const size = place.span(id) orelse break;
+                map.mark(from / page, (from + size) / page + 1);
+            }
+        }
     }
 
     fn recall(f: *Fonts) void {
@@ -1085,6 +1119,28 @@ test "a release notes the font pages in use before it gives them back" {
     try std.testing.expect(used > 0);
     f.release();
     try std.testing.expectEqual(used, f.maps.items[0].read.count());
+}
+
+test "a rest asks for the letters of an open font before a text needs them" {
+    if (comptime !keeps) return error.SkipZigTest;
+    var f = try Fonts.init(std.testing.allocator);
+    defer f.deinit();
+    const chain = f.chain(&.{}, 400, "") orelse return error.SkipZigTest;
+    const face = &f.faces.items[f.open(chain, 0) orelse return error.SkipZigTest];
+    if (face.place.step == 0) return error.SkipZigTest;
+    f.release();
+    for (0..1000) |_| {
+        if (face.letter > last_letter) break;
+        f.readLetters();
+        f.release();
+    }
+    try std.testing.expect(face.letter > last_letter);
+    var id: c.hb_codepoint_t = 0;
+    for ("Qg~") |letter| {
+        try std.testing.expect(c.hb_font_get_nominal_glyph(face.hb, letter, &id) != 0);
+        const from, _ = face.place.span(id) orelse return error.SkipZigTest;
+        try std.testing.expect(f.maps.items[0].read.isSet(from / std.heap.pageSize()));
+    }
 }
 
 test "a traced start counts the FreeType heap and the HarfBuzz heap of a face open" {

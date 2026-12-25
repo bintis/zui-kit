@@ -880,6 +880,7 @@ fn frameDone(data: ?*anyopaque, callback: ?*c.struct_wl_callback, _: u32) callco
         if (own) at.done_ns = units.clock(.MONOTONIC);
     };
     win.frame_callback = null;
+    const before_ns = win.frames.vsync_ns orelse 0;
     win.frames.vsync_ns = win.events.now();
     if (win.own_callback == null and win.frames.seen_ns == 0) win.frames.seen_ns = win.events.now();
     win.frames.timed = !win.frame_wanted;
@@ -895,12 +896,17 @@ fn frameDone(data: ?*anyopaque, callback: ?*c.struct_wl_callback, _: u32) callco
     const input_us = (now_ns -| win.input_ns) / std.time.ns_per_us;
     const sent_us = (win.asked_ns -| win.input_ns) / std.time.ns_per_us;
     const period_us = period_ns / std.time.ns_per_us;
-    const late = win.asked_ns > win.input_ns and sent_us < period_us and input_us > period_us;
+    const since_ns = win.input_ns -| before_ns;
+    const missed = since_ns > 0 and since_ns < period_ns and
+        now_ns -| before_ns > period_ns + period_ns / 8;
+    const slow = missed or input_us > period_us;
+    const late = win.asked_ns > win.input_ns and sent_us < period_us and slow;
     if (late) std.log.scoped(.window).info(
-        "image for the input at {d} ns: sent {d} us after it, frame callback {d} us after it",
-        .{ win.input_ns, sent_us, input_us },
+        "image for the input at {d} ns: sent {d} us after it, frame callback {d} us after it, " ++
+            "the callback before it {d} us before the input",
+        .{ win.input_ns, sent_us, input_us, since_ns / std.time.ns_per_us },
     );
-    if (win.first_ns == 0 and waited_ns > 2 * period_ns)
+    if (win.first_ns == 0 and waited_ns > period_ns + period_ns / 8)
         std.log.scoped(.window).info("frame callback {d} us after the image at {d} ns", .{
             waited_ns / std.time.ns_per_us, win.asked_ns,
         });

@@ -95,12 +95,14 @@ pub fn missing(i: *root.Interact, scene: u32, node: *const Node) void {
         if (i.painter.pictureSize(each) != null) return i.forget(each);
         if (!(i.asked.get(each) orelse break each)) return;
     } else return;
-    const copy = i.gpa.dupe(u8, url) catch return;
     const absent = !i.sink.picture(i.sink.context, scene, url);
+    if (absent and i.painter.pictureSize(url) != null) {
+        i.arrival = i.arrival or i.owed;
+        return;
+    }
+    const copy = i.gpa.dupe(u8, url) catch return;
     i.asked.put(i.gpa, copy, absent) catch return i.gpa.free(copy);
-    if (!absent) return;
-    i.arrival = i.arrival or (i.owed and i.painter.pictureSize(url) != null);
-    missing(i, scene, node);
+    if (absent) missing(i, scene, node);
 }
 
 fn asks(i: *root.Interact, scenes: []const root.Scene, shut: bool) void {
@@ -248,12 +250,20 @@ fn askAll(i: *root.Interact, scenes: []const root.Scene) void {
     const work = &@TypeOf(i.painter.*).work;
     work[4] -%= units.clock(.THREAD_CPUTIME_ID);
     const held = &i.painter.canvas.atlas.textures;
+    var due = shut or i.hopped;
     for (scenes) |sc| for (sc.list[0..sc.boxes.len], sc.boxes) |*node, *box| {
+        if (!box.shown or box.hidden) continue;
         var urls = urlsOf(node);
-        if (!box.shown or box.hidden or urls.buffer.len == 0) continue;
-        while (urls.next()) |url| if (held.picture(url, held.building) != null) break;
+        if (urls.buffer.len == 0) continue;
+        while (urls.next()) |url| {
+            if (held.picture(url, held.building) != null) {
+                i.forget(url);
+                break;
+            }
+            due = due or !i.asked.contains(url);
+        }
     };
-    asks(i, scenes, shut);
+    if (due) asks(i, scenes, shut);
     work[4] +%= units.clock(.THREAD_CPUTIME_ID);
 }
 
@@ -326,12 +336,9 @@ fn nodeState(
     const node = &sc.list[n];
     var state = i.stateOf(sc.id, node.id);
     const inked = has_hover and if (node.style.paint) |pt| pt.hover_ink != null else false;
-    const rev = press != null and if (node.style.motion) |m| m.hover != null else false;
-    const plate = rev and node.widget == .container and node.style.background[3] > 0;
+    const plate = press != null and root.isPlate(node);
     var up = node.parent;
-    const kin = up != none and sc.list[up].widget != .window_list and sc.list[up].widget != .popup;
-    const near: root.Hit = .{ .s = if (press) |h| h.s else 0, .n = up };
-    state.pressed = state.pressed or (plate and kin and ptr.within(near, sc.list[up].end, press));
+    state.pressed = state.pressed or (plate and root.besides(sc, n, press.?.n));
     while ((inked or plate) and up != none) : (up = sc.list[up].parent) {
         const owner = &sc.list[up];
         const owner_state = i.stateOf(sc.id, owner.id);
@@ -706,7 +713,7 @@ pub fn paintAll(i: *root.Interact) bool {
     } else i.arrival = true;
     owe(i);
     turnStage(i);
-    if (!i.waiting) i.touchRef(i.released);
+    if (!i.waiting and root.pressShows(i, i.released)) i.repaint();
     if (i.painter.drawn() and !i.waiting) i.assign(&i.released, 0, null);
     return i.painter.drawn();
 }
@@ -749,7 +756,7 @@ test "an absent picture is asked once until a retry asks with no paint, a failed
     var i: root.Interact = undefined;
     i.gpa = std.testing.allocator;
     i.asked = .empty;
-    i.arrival, i.passing, i.hopped, i.owed = .{ false, false, false, false };
+    i.arrival, i.passing, i.hopped, i.owed, i.stale = .{ false, false, false, false, false };
     var events: @import("loop").Loop = try .init(i.gpa, .{});
     defer events.deinit();
     var win = try fixtures.idleWindow(&events);
@@ -809,6 +816,12 @@ test "an absent picture is asked once until a retry asks with no paint, a failed
     askLeft(&i);
     try std.testing.expect(!i.arrival and !i.owed);
     i.forget("/images/absent.512");
+    try i.asked.put(i.gpa, try i.gpa.dupe(u8, "/images/absent.512"), true);
+    i.stale = true;
+    const told = count.asked;
+    i.retry();
+    try std.testing.expect(count.asked == told and !i.asked.contains("/images/absent.512"));
+    i.stale = false;
     try i.asked.put(i.gpa, try i.gpa.dupe(u8, "/images/absent.512"), true);
     count.into, win.frame_wanted = .{ &painter, false };
     i.retry();

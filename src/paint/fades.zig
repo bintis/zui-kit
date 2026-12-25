@@ -12,10 +12,55 @@ const Shape = Listed(Build, "instances");
 const Going = Listed(zui.Scene, "going");
 const never = std.math.maxInt(u64);
 const grain_ns = std.time.ns_per_ms / 4;
+const first_ns = 4 * std.time.ns_per_ms;
 const identity = [6]f32{ 1, 0, 0, 1, 0, 0 };
 const plain_tone = [2]u8{ 128, 128 };
 
-pub const Wait = struct { until_ns: u64, mark: u64 };
+pub const Wait = struct {
+    until_ns: u64 = never,
+    mark: u64,
+    last_ns: u64 = 0,
+    end_ns: u64 = never,
+
+    fn add(held: *Wait, track: anytype, look: anytype, now_ns: u64) bool {
+        if (!steady(track)) return false;
+        const shown = look.at(track.at(now_ns).value[0]);
+        const rest = look.at(track.to[0]);
+        if (@reduce(.And, shown == rest)) {
+            held.end_ns = @min(held.end_ns, endNs(track, now_ns));
+            return true;
+        }
+        const high = turnNs(track, look, now_ns);
+        held.until_ns = @min(held.until_ns, high);
+        const last = @reduce(.And, rest == look.at(track.at(high).value[0]));
+        held.last_ns = @max(held.last_ns, if (last) high else never);
+        return true;
+    }
+};
+
+fn steady(track: anytype) bool {
+    return track.repeat == 1 and switch (track.curve) {
+        .cubic => |c| @reduce(.Min, @as(Tint, c)) >= 0 and @reduce(.Max, @as(Tint, c)) <= 1,
+        else => false,
+    };
+}
+
+fn endNs(track: anytype, now_ns: u64) u64 {
+    const from_ns = @max(now_ns, track.start_ns);
+    return from_ns +| track.dueNs(from_ns);
+}
+
+fn turnNs(track: anytype, look: anytype, now_ns: u64) u64 {
+    const shown = look.at(track.at(now_ns).value[0]);
+    var low = now_ns;
+    var high = endNs(track, now_ns);
+    while (high - low > grain_ns) {
+        const middle = low + (high - low) / 2;
+        const same = @reduce(.And, shown == look.at(track.at(middle).value[0]));
+        if (same) low = middle else high = middle;
+    }
+    return high;
+}
 
 fn Listed(comptime Owner: type, comptime name: []const u8) type {
     return @typeInfo(@FieldType(@FieldType(Owner, name), "items")).pointer.child;
@@ -69,23 +114,6 @@ const Change = struct {
         return std.simd.join(out[0], out[1]);
     }
 };
-
-fn nextNs(track: anytype, look: anytype, now_ns: u64) ?u64 {
-    const steady = switch (track.curve) {
-        .cubic => |c| @reduce(.Min, @as(Tint, c)) >= 0 and @reduce(.Max, @as(Tint, c)) <= 1,
-        else => false,
-    };
-    if (!steady or track.repeat != 1) return null;
-    const shown = look.at(track.at(now_ns).value[0]);
-    var low = now_ns;
-    var high = now_ns +| track.dueNs(now_ns);
-    while (high - low > grain_ns) {
-        const middle = low + (high - low) / 2;
-        const same = @reduce(.And, shown == look.at(track.at(middle).value[0]));
-        if (same) low = middle else high = middle;
-    }
-    return high;
-}
 
 fn lined(shape: *const Shape) bool {
     return shape.edge_width > 0 and shape.edge_color >> 24 != 0;
@@ -161,25 +189,58 @@ pub fn markOf(c: *const zui.Canvas) u64 {
     return mark;
 }
 
+pub fn finish(c: *zui.Canvas, held: Wait, now_ns: u64) void {
+    if (now_ns < held.last_ns or held.mark != markOf(c)) return;
+    for (&c.scenes) |*s| if (!s.fresh) {
+        for (s.going.items) |*g| {
+            g.track.start_ns, g.track.duration_ms = .{ now_ns, 0 };
+        }
+        for (s.owned.items) |*o| if (!o.track.rested() and o.track.repeat != 0) {
+            o.track.start_ns, o.track.duration_ms = .{ now_ns, 0 };
+        };
+    };
+}
+
+pub fn lead(c: *zui.Canvas, now_ns: u64) void {
+    for (&c.scenes) |*s| for (s.going.items) |*g| {
+        const track = &g.track;
+        if (track.start_ns != s.now_ns) continue;
+        if (!g.runs) track.start_ns = @max(s.now_ns, now_ns -| first_ns);
+        const change = Change.of(g) orelse continue;
+        if (!steady(track)) continue;
+        const from = change.at(track.from[0]);
+        const moved = @reduce(.Or, from != change.at(track.at(now_ns).value[0]));
+        if (moved or @reduce(.And, from == change.at(track.to[0]))) continue;
+        track.start_ns -|= turnNs(track, change, now_ns) - now_ns;
+    };
+}
+
 pub fn wait(c: *const zui.Canvas, now_ns: u64, ground: zui.Color) ?Wait {
-    var until_ns: u64 = never;
+    var held: Wait = .{ .mark = markOf(c) };
+    var step_ns: u64 = never;
     for (&c.scenes, 0..) |*s, index| {
         const full: Tint = @round(@as(Tint, ground) * @as(Tint, @splat(255)));
         const under: ?Tint = if (index == 0 and ground[3] == 1) full else null;
         for (s.going.items) |*g| {
             const change = Change.of(g) orelse return null;
-            until_ns = @min(until_ns, nextNs(&g.track, change, now_ns) orelse return null);
+            if (!held.add(&g.track, change, now_ns)) return null;
         }
         for (s.owned.items) |*o| {
-            if (o.track.rested() or o.track.repeat == 0) continue;
-            if (o.property != .opacity) return null;
-            for (s.now.nodes.items) |*n| if (n.tag == o.tag and n.bounds != null) {
+            if (o.track.rested()) continue;
+            const loops = o.track.repeat == 0;
+            if (!loops and o.property != .opacity) return null;
+            for (s.now.nodes.items) |*n| if (n.tag == o.tag) {
+                step_ns = @min(step_ns, o.track.stepNs(o.property, n.mask, n.box(), s.scale));
+                if (loops or n.bounds == null) continue;
                 const plate = plateOf(s, n, under) orelse return null;
-                until_ns = @min(until_ns, nextNs(&o.track, plate, now_ns) orelse return null);
+                if (!held.add(&o.track, plate, now_ns)) return null;
             };
         }
     }
-    return if (until_ns == never) null else .{ .until_ns = until_ns, .mark = markOf(c) };
+    if (held.until_ns == never) held.until_ns = held.end_ns;
+    if (held.until_ns == never) return null;
+    held.until_ns = @min(held.until_ns, now_ns +| step_ns);
+    return held;
 }
 
 const css: zui.Curve = .{ .cubic = .{ 0.25, 0.1, 0.25, 1 } };
@@ -190,7 +251,7 @@ fn filled(rect: Rect, value: f32, alpha: f32) zui.Item {
     return .{ .box = .{ .rect = rect, .fill = .{ .color = color } } };
 }
 
-test "a fade of a plate waits for its next color level and shows each level" {
+test "a fade of a plate shows each color level once and ends with the last one" {
     var heap: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer heap.deinit();
     const c = try fixtures.canvas(heap.allocator(), .{ .width = 100, .height = 50, .scale = 1 });
@@ -212,20 +273,68 @@ test "a fade of a plate waits for its next color level and shows each level" {
     try s.animate(7, fade, begun);
     const track = &s.owned.items[0].track;
     var at = begun;
-    var images: usize = 0;
-    while (at < begun + 200 * std.time.ns_per_ms) : (images += 1) {
+    var images: usize = 1;
+    var before: Wait = .{ .mark = 0 };
+    while (true) : (images += 1) {
+        finish(c, before, at);
         _ = s.advance(at);
-        const held = wait(c, at, @splat(1)) orelse return error.TestUnexpectedResult;
+        s.fresh = false;
+        const held = wait(c, at, @splat(1)) orelse break;
+        before = held;
         try std.testing.expect(held.until_ns > at);
         const level = @round(11 + 12 * track.at(at).value[0]);
         const last = @round(11 + 12 * track.at(held.until_ns -| grain_ns).value[0]);
         try std.testing.expect(held.until_ns - at <= grain_ns or level == last);
         at = held.until_ns;
     }
-    try std.testing.expect(images >= 6 and images <= 9);
-    const mark = markOf(c);
+    try std.testing.expectEqual(7, images);
+    try std.testing.expect(at < begun + 199 * std.time.ns_per_ms);
+    try std.testing.expectEqual(1, s.now.nodes.items[0].shade);
+    try std.testing.expectEqual(0, s.owned.items.len);
     try s.animate(7, fade, begun + 1);
-    try std.testing.expect(mark != markOf(c));
+    try std.testing.expect(before.mark != markOf(c));
+    finish(c, before, at);
+    try std.testing.expectEqual(fade.duration_ms, s.owned.items[0].track.duration_ms);
+}
+
+test "two fades that start apart send no image with the colors of the image before it" {
+    var heap: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer heap.deinit();
+    const c = try fixtures.canvas(heap.allocator(), .{ .width = 100, .height = 50, .scale = 1 });
+    const s = c.scene(0);
+    s.begin();
+    s.item(0, filled(.{ .w = 100, .h = 50 }, 11, 1));
+    for ([_]Rect{ row, .{ .x = 10, .y = 32, .w = 60, .h = 10 } }, 1..) |rect, tag| {
+        s.push(@intCast(tag), .{});
+        s.item(0, filled(rect, 23, 1));
+        s.pop();
+    }
+    s.end();
+    const begun: u64 = std.time.ns_per_s;
+    for ([_]f32{ 0, 100 }, 1..) |delay_ms, tag| try s.animate(@intCast(tag), .{
+        .property = .opacity,
+        .from = .{ 0.5, 0.5 },
+        .to = .{ 1, 1 },
+        .delay_ms = delay_ms,
+        .duration_ms = 200,
+        .curve = css,
+    }, begun);
+    var at = begun;
+    var before: Wait = .{ .mark = 0 };
+    var seen: [2]f32 = .{ 0, 0 };
+    while (true) {
+        finish(c, before, at);
+        _ = s.advance(at);
+        s.fresh = false;
+        var levels: [2]f32 = undefined;
+        for (&levels, s.now.nodes.items) |*level, n| level.* = @round(11 + 12 * n.shade);
+        try std.testing.expect(!std.meta.eql(seen, levels));
+        seen = levels;
+        before = wait(c, at, @splat(1)) orelse break;
+        at = before.until_ns;
+    }
+    try std.testing.expect(at < begun + 299 * std.time.ns_per_ms);
+    for (s.now.nodes.items) |n| try std.testing.expectEqual(1, n.shade);
 }
 
 test "a fade over an unknown ground, of two plates or with a shift takes each refresh" {
@@ -288,4 +397,61 @@ test "a color change waits until one of its channels changes" {
     const held = wait(c, 0, @splat(1)) orelse return error.TestUnexpectedResult;
     const until_ns: f64 = @floatFromInt(held.until_ns);
     try std.testing.expectApproxEqAbs(@as(f64, 5e6), until_ns, 0.5e6);
+}
+
+test "the first image of a slow color change shows the next level, also after a rest" {
+    var heap: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer heap.deinit();
+    const begun: u64 = std.time.ns_per_s;
+    const size: zui.Size = .{ .width = 100, .height = 50, .scale = 1 };
+    for ([_]u64{ 1, 400 }) |rest_ms| {
+        const c = try fixtures.canvas(heap.allocator(), size);
+        const s = c.scene(0);
+        for ([_]f32{ 0, 0.06 }) |alpha| {
+            var lift = filled(row, 255, alpha);
+            lift.box.ease = .{ .duration_ms = 200, .curve = .{ .cubic = .{ 0, 0, 1, 1 } } };
+            s.begin();
+            s.item(5, lift);
+            s.end();
+            if (alpha == 0) _ = s.advance(begun);
+        }
+        const slot = s.going.items[0].slot;
+        const goal = s.going.items[0].to.fill;
+        var seen = s.now.instances.items[slot].fill;
+        var before: Wait = .{ .mark = 0 };
+        var at = begun + rest_ms * std.time.ns_per_ms;
+        var images: usize = 1;
+        while (true) : (images += 1) {
+            finish(c, before, at);
+            lead(c, at);
+            _ = s.advance(at);
+            s.fresh = false;
+            const shown = s.now.instances.items[slot].fill;
+            try std.testing.expect(shown != seen);
+            seen = shown;
+            before = wait(c, at, @splat(1)) orelse break;
+            at = before.until_ns;
+        }
+        try std.testing.expectEqual(goal, seen);
+        try std.testing.expectEqual(15, images);
+    }
+}
+
+test "a new shape change starts at its first image and a running one keeps its time" {
+    var heap: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer heap.deinit();
+    const c = try fixtures.canvas(heap.allocator(), .{ .width = 100, .height = 50, .scale = 1 });
+    const s = c.scene(0);
+    const lefts = [_]f32{ 0, 20, 40 };
+    for (lefts, [_]u64{ 0, 400, 450 }, [_]f32{ 0, 0.8, 20.4 }) |left, ms, shown| {
+        var moved = filled(.{ .x = left, .w = 60, .h = 20 }, 255, 1);
+        moved.box.ease = .{ .duration_ms = 100, .curve = .{ .cubic = .{ 0, 0, 1, 1 } } };
+        s.begin();
+        s.item(5, moved);
+        s.end();
+        const at = std.time.ns_per_s + ms * std.time.ns_per_ms;
+        lead(c, at);
+        _ = s.advance(at);
+        try std.testing.expectApproxEqAbs(shown, s.now.instances.items[0].rect[0], 0.01);
+    }
 }

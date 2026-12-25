@@ -20,6 +20,7 @@ const Rect = text.Rect;
 const Held = std.HashMapUnmanaged(u64, *Layout, units.Hashed, 80);
 const Fitted = struct { *Layout, ?lines.Cut };
 const kept_turns = 4;
+const foreseen_most_ns = std.time.ns_per_s;
 const ahead_most = 32;
 const cold_ns = 20 * std.time.ns_per_us;
 const slow_ns = std.time.ns_per_ms;
@@ -36,6 +37,7 @@ pub const Text = struct {
     turn: u16 = 1,
     shaped: u16 = 0,
     foreseen: ?u16 = null,
+    foreseen_ns: u64 = 0,
     ahead: bool = false,
     revision: u32 = 0,
     pub const shaped_most = 96;
@@ -113,7 +115,9 @@ pub const Text = struct {
             var it = map.iterator();
             while (it.next()) |entry| if (t.turn -% entry.value_ptr.*.seen > age) {
                 if (entry.value_ptr.*.seen == t.foreseen) {
-                    if (entry.value_ptr.*.source) |s| t.see(s);
+                    if (entry.value_ptr.*.source) |s| if (t.turn -% s.seen > age) {
+                        s.seen = entry.value_ptr.*.seen;
+                    };
                     continue;
                 }
                 entry.value_ptr.*.destroy(t.gpa);
@@ -139,7 +143,10 @@ pub const Text = struct {
     pub fn trim(t: *Text, hidden: bool) void {
         const loaded = t.fonts.makeWanted();
         t.revision +%= @intFromBool(loaded);
-        t.foreseen = null;
+        const age_ns = units.clock(.MONOTONIC) -| t.foreseen_ns;
+        const fresh = t.foreseen != null and age_ns < foreseen_most_ns;
+        const keep = fresh and !hidden and !loaded;
+        if (!keep) t.foreseen = null;
         for ([_]*Held{ &t.layouts, &t.shapes }) |map| {
             var held = map.valueIterator();
             while (held.next()) |l| {
@@ -149,10 +156,11 @@ pub const Text = struct {
             }
         }
         t.trimLayouts(0);
-        t.atlas.rest();
+        t.atlas.rest(keep);
         _ = t.fonts.closeIdle();
         t.atlas.pixels.clearAndFree(t.gpa);
         t.atlas.outline.deinit(t.gpa);
+        t.fonts.readLetters();
         t.fonts.release();
         _ = t.scratch.reset(.free_all);
     }
@@ -540,6 +548,34 @@ test "the glyph jobs of a foreseen text wait through the frames of the last turn
         t.foreseen = t.turn -% age;
         t.trimLayouts(0);
         try std.testing.expectEqual(age == kept_turns, q.glyphs.holds(hint, font, 1, 64));
+    }
+}
+
+test "a rest trim keeps the texts and glyph jobs of a hover for one second" {
+    const gpa = std.testing.allocator;
+    var q: paint.decoder.Queue = .{ .gpa = gpa };
+    const t = try Text.open(gpa, undefined);
+    defer t.close();
+    t.atlas.jobs = &q;
+    const font: *c.hb_font_t = @ptrFromInt(64);
+    const hint = q.glyphs.post(gpa, .{ .font = font, .id = 1, .size = 64 }).?;
+    const early = t.turn -% 1;
+    var source: ?*Layout = null;
+    for ([_]*Held{ &t.shapes, &t.layouts }) |map| {
+        const held = try gpa.create(Layout);
+        held.* = .{ .seen = early, .source = source };
+        try map.put(gpa, 1, held);
+        source = held;
+    }
+    const second = std.time.ns_per_s;
+    for ([_]u64{ 0, second }, [_]u32{ 1, 0 }) |age_ns, count| {
+        t.foreseen = early;
+        t.foreseen_ns = units.clock(.MONOTONIC) - age_ns;
+        t.trim(false);
+        try std.testing.expectEqual(count, t.layouts.count());
+        try std.testing.expectEqual(count, t.shapes.count());
+        try std.testing.expectEqual(count == 1, q.glyphs.holds(hint, font, 1, 64));
+        try std.testing.expectEqual(count == 1, t.foreseen != null);
     }
 }
 

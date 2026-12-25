@@ -1141,18 +1141,31 @@ test "a scene placed ahead keeps its motions until it is shown and starts again 
     }
 }
 
-test "a hover step gives the boxes and the motions of a whole layout, a lift asks for a layout" {
+test "a hover step moves the boxes as a whole layout does, a new layer asks for a layout" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const fade: types.Hover = .{ .ancestor = true, .opacity = .{ 0, 1 }, .duration_ms = 100 };
     var reveal: types.Motion = .{ .hover = fade };
+    const rise: types.Motion = .{ .hover = .{
+        .ancestor = true,
+        .translation = .{ 0, 4 },
+        .duration_ms = 100,
+    } };
     const shade: types.Style = .{ .full_width = true, .height = 40, .motion = &reveal };
+    const card: types.Style = .{ .full_width = true, .height = 40, .motion = &rise };
+    const art: types.Style = .{ .width = 20, .height = 20, .clip = true, .rotation = 8 };
+    const mark: types.Style = .{ .width = 30, .height = 10, .motion = &rise };
     var all = [_]Node{
         fixtures.node("root", .container, &fixtures.plain),
         fixtures.node("a", .container, &shade),
-        fixtures.node("b", .container, &shade),
+        fixtures.node("b", .container, &card),
+        fixtures.node("art", .container, &art),
+        fixtures.node("mark", .container, &mark),
+        fixtures.node("dot", .container, &fixtures.plain),
     };
     adopt(&all);
+    for (all[3..], 2..) |*kid, up| kid.parent = @intCast(up);
+    for (all[2..]) |*kid| kid.end = all.len;
     var both: [2]Layout = @splat(.{ .gpa = std.testing.allocator, .texts = undefined });
     defer for (&both) |*l| {
         l.gpa.free(l.hover.id);
@@ -1176,6 +1189,7 @@ test "a hover step gives the boxes and the motions of a whole layout, a lift ask
             .now_ns = at_ns,
         }));
         try std.testing.expectEqualDeep(held[1], held[0]);
+        try std.testing.expectEqualDeep(both[1].frames(1), both[0].frames(1));
         try std.testing.expectEqualDeep(both[1].motions.items, both[0].motions.items);
     }
     reveal.hover.?.z_index = 1;

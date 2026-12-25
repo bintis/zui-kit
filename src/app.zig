@@ -537,7 +537,7 @@ pub const Driver = struct {
             else => {
                 d.rested = true;
                 if (d.host.rest) |f| f(d.host.context);
-                if (d.release_timer) |t| if (!d.hidden) d.events.disarm(t);
+                if (d.release_timer) |t| if (!d.hidden and !d.widened) d.events.disarm(t);
                 d.storePipelines();
             },
         }
@@ -668,10 +668,18 @@ pub const Driver = struct {
             units.faults(.thread) -| release_flt,
         });
         if (d.interact.heldDown(d.zoom, never)) return d.armRelease(release_ms);
-        const again = d.wide_ns != d.interact.input_ns;
-        if (!d.hidden and !d.detached and d.layout.widen(again)) {
-            d.wide_ns, d.widened = .{ d.interact.input_ns, true };
-            return d.interact.redraw();
+        const i = d.interact;
+        const owed = d.widened;
+        const calm = !owed and !d.stale and !i.stale and !d.layout.stale;
+        const again = d.wide_ns != i.input_ns;
+        d.widened = !d.hidden and !d.detached and (owed or d.layout.widen(again));
+        if (d.widened) {
+            if (!owed) d.wide_ns = i.input_ns;
+            d.layout.stale = true;
+            if (calm) _ = pointer.rowsDue(i, from_ns);
+            if (!calm or i.stale or !i.wanting) return i.redraw();
+            d.layout.stale = false;
+            return d.armRelease(blank_frame_ms);
         }
         if (d.hidden and !d.detached and d.paintAhead(from_ns))
             return d.armRelease(if (d.interact.stale) ahead_ms else release_ms);
@@ -858,11 +866,16 @@ pub const Driver = struct {
             if (d.stale and d.interact.passing) d.stale, d.interact.stale = .{ false, true };
         }
         d.interact.event(arena, scaled);
+        const hovered = d.interact.hover_ns != 0;
         const steps = d.painter.moving() or d.painter.shown.step_ns != never;
         if (event == .motion and !d.interact.down and steps and d.images.last != .hover) {
             d.interact.hover_ns = units.clock(.MONOTONIC);
             d.window.draw_now = true;
             d.window.requestFrame(0);
+        }
+        if (event == .motion and !d.interact.down) {
+            d.images.unseen_ns = if (d.interact.hover_ns == 0) units.clock(.MONOTONIC) else 0;
+            d.images.hovered = hovered;
         }
         const taps = event == .press or event == .release or event == .key;
         if (taps) d.tap_ns = d.interact.input_ns;
@@ -903,7 +916,9 @@ pub const Driver = struct {
         if (d.interact.hover_ns != 0) return null;
         const period_ns = d.layout.lead_ns;
         if (d.interact.drag.axis == null and d.interact.gap_ns > period_ns / 2 * 3) return null;
-        const left_ns = d.fed_ns +| period_ns -| units.clock(.MONOTONIC);
+        const drags = d.interact.drag.axis != null and d.interact.lack_ns == 0;
+        const hold_ns = if (drags) period_ns / 2 * 3 else period_ns;
+        const left_ns = d.fed_ns +| hold_ns -| units.clock(.MONOTONIC);
         return if (left_ns > 0) left_ns else null;
     }
 
@@ -919,15 +934,19 @@ pub const Driver = struct {
         const rows_due = if (d.stale) null else pointer.rowsDue(i, ns);
         if (i.heldUntil() orelse rows_due) |held_ns| {
             d.window.presented(false);
-            if (i.waiting and !i.known) i.rouse();
+            if (rows_due != null or (i.waiting and !i.known)) i.rouse();
             d.window.draw_now = true;
             d.due_ns = @min(d.due_ns, held_ns);
             return d.events.armAt(d.change_timer, d.due_ns);
         }
         const asked_ns = @max(i.input_ns, i.hover_ns);
         const slow = d.layout.stale and !d.layout.owing;
-        const most = if (slow) pointer.rows_ns / 4 else @max(d.layout.lead_ns, look_ns);
-        d.painter.answers = ns -| asked_ns <= most;
+        const period_ns = @max(d.layout.lead_ns, look_ns);
+        const most = if (slow) pointer.rows_ns / 4 else period_ns;
+        const since_ns = ns -| asked_ns;
+        const looked = d.stale and d.tap_ns == i.input_ns and d.fed_ns == d.tap_ns;
+        const follows = looked and since_ns > period_ns and since_ns <= 4 * period_ns;
+        d.painter.answers = since_ns <= most or follows;
         const blank = d.fed_ns != i.input_ns and ns -| i.input_ns < d.pacer.gap_ns;
         const paced_ns = if (blank) @max(asked_ns, ns) else asked_ns;
         if (d.foldNs() orelse d.pacer.due(ns, paced_ns)) |wait_ns| {
@@ -940,7 +959,8 @@ pub const Driver = struct {
         _ = units.meter.enter(.compose);
         defer _ = units.meter.enter(.event);
         const begun = units.meter.at_ns;
-        const whole = d.stale or d.interact.stale or d.tipped;
+        const composes = d.stale or i.stale;
+        const whole = composes or d.tipped;
         d.images.begin(d.interact, d.stale, d.tipped);
         d.tipped = false;
         d.painter.shown.drawn = false;
@@ -951,7 +971,7 @@ pub const Driver = struct {
         if (!whole) return d.settle(d.interact.paint(), begun, ns);
         if (!d.arrange(style, ns)) return;
         if (pointer.parks(i) and !d.arrange(style, ns)) return;
-        const rested = d.wide_ns == i.input_ns and i.hover_ns == 0;
+        const rested = composes and d.wide_ns == i.input_ns and i.hover_ns == 0;
         if (d.widened and rested and (i.stale or i.wanting)) {
             d.widened, i.arrival = .{ false, true };
             d.window.presented(false);
@@ -962,6 +982,7 @@ pub const Driver = struct {
             units.meter.submit_ns = 0;
         }
         d.settle(d.interact.paint(), begun, ns);
+        d.widened = d.widened and !composes;
         const end_ns = units.clock(.MONOTONIC);
         if (d.painter.shown.drawn) i.readAhead() else d.idle = .{ ns, end_ns };
         if (d.due_ns == never) d.events.armAt(d.change_timer, ns);
@@ -980,7 +1001,8 @@ pub const Driver = struct {
             arena = d.overlay_arena.allocator();
         } else {
             if (d.stale) d.layout.unparkViews();
-            if (d.layout.stale and d.layout.foresee(ns)) d.interact.setScenes(d.interact.scenes);
+            const moves = (d.layout.stale or d.widened) and d.layout.foresee(ns);
+            if (moves) d.interact.setScenes(d.interact.scenes);
             d.interact.texts.turn +%= 1;
             d.stale = false;
             d.interact.stale = false;
@@ -1066,7 +1088,6 @@ pub const Driver = struct {
             const why = .{ d.images.next, d.widened, waits, since_us, took_us };
             log.info(line, .{marks[1]} ++ why ++ .{d.painter.absent[0].count});
         }
-        d.widened = false;
         if (d.painter.shown.drawn) {
             if (d.sent[0] == 0) d.noteSent();
             const tap = d.tap_ns == d.interact.input_ns and d.fed_ns != d.tap_ns;
@@ -1163,6 +1184,7 @@ pub const Driver = struct {
             return d.window.requestFrame(if (blank) pause_ms else 0);
         }
         if (!drawn) return d.window.requestFrame(1);
+        if (d.interact.hover_ns != 0) d.images.unseen_ns = d.interact.hover_ns;
         d.interact.hover_ns = 0;
         d.moves.from_ns, d.moves.starved = .{ 0, false };
         if (d.release_timer) |t|
@@ -1634,6 +1656,17 @@ test "a press, and a move in a motion, draws at once, frames wait, a press close
     const paced_ns = d.pacer.at_ns;
     d.frame(paced_ns + std.time.ns_per_min);
     try std.testing.expect(d.pacer.at_ns > paced_ns and d.due_ns == never);
+    for ([_]bool{ false, true }) |composes| {
+        d.stale, touch.stale, d.widened = .{ composes, false, true };
+        touch.input_ns += 1;
+        d.frame(d.pacer.at_ns + std.time.ns_per_min);
+        try std.testing.expectEqual(!composes, d.widened);
+    }
+    for ([_]u64{ touch.input_ns, never }) |fed_ns| {
+        d.stale, d.tap_ns, d.fed_ns = .{ true, touch.input_ns, fed_ns };
+        d.frame(touch.input_ns + 2 * @max(lay.lead_ns, look_ns));
+        try std.testing.expectEqual(fed_ns != never, painter.answers);
+    }
     d.due_ns, win.frame_wanted = .{ 1, false };
     d.timed();
     try std.testing.expect(win.frame_wanted and d.due_ns == never);
@@ -1670,6 +1703,7 @@ test "a press, and a move in a motion, draws at once, frames wait, a press close
         d.onEvent(.{ .motion = .{ .x = 4, .y = 4 } });
         try std.testing.expectEqual(case.asks, win.draw_now and win.frame_wanted);
         try std.testing.expectEqual(case.asks, touch.hover_ns != 0);
+        try std.testing.expectEqual(case.asks, d.images.unseen_ns == 0);
     }
 }
 
@@ -1699,6 +1733,79 @@ test "a rest after new input waits one rest delay, starts at the first step and 
     try std.testing.expectEqual(@as(i32, -1), events.waitMs());
     clock.advance(@as(u64, features.active.rest_ms) * std.time.ns_per_ms);
     try std.testing.expectEqual(@as(i32, 0), events.waitMs());
+}
+
+test "a wider area at rest waits for rows not held yet, no answer and a new input end the wait" {
+    const wrap: types.Style = .{ .width = 200, .height = 400, .scroll_y = true };
+    const wide: types.Style = .{ .full_width = true };
+    const row: types.Style = .{ .width = 200, .height = 20 };
+    for ([_]u32{ 20, 20, 200 }, [_]bool{ false, true, false }) |held, moved| {
+        var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+        defer arena.deinit();
+        const a = arena.allocator();
+        var clock: loop.ManualClock = .{};
+        var events: loop.Loop =
+            try .init(std.testing.allocator, .{ .clock = .{ .manual = &clock } });
+        defer events.deinit();
+        var win = try fixtures.idleWindow(&events);
+        var lay: layout_module.Layout = .{ .gpa = a, .texts = undefined };
+        defer lay.scratch.deinit();
+        const listed: types.Widget = .{ .window_list = .{
+            .generation = 1,
+            .total = 1000,
+            .ranges = &.{.{ .start = 0, .len = held }},
+            .estimate = 20,
+            .rows = 0,
+            .anchor = null,
+        } };
+        var list: [22]types.Node = @splat(fixtures.node("row", .container, &row));
+        list[0] = fixtures.node("wrap", .container, &wrap);
+        list[1] = fixtures.node("list", listed, &wide);
+        for (list[1..], 1..) |*node, at| {
+            node.parent = @intFromBool(at > 1);
+            node.end = if (at > 1) @intCast(at + 1) else list.len;
+            node.row = at -| 2;
+        }
+        list[0].end = list.len;
+        const area: units.Rect = .{ .x = 0, .y = 0, .w = 400, .h = 500 };
+        const boxes = lay.arrange(a, .{ .scene = 1, .list = &list, .area = area, .now_ns = 0 });
+        lay.stale = false;
+        var page: pointer.Stub = .{ .rules = &.{} };
+        const handler = page.handler();
+        var touch = fixtures.interact(a, .{ .win = &win, .layout = &lay });
+        const scenes = [_]interact_module.Scene{
+            .{ .id = 1, .handler = handler, .list = &list, .boxes = boxes },
+        };
+        touch.setScenes(&scenes);
+        const handle = loop.EventLoop.from(&events);
+        var stub: StubHost = .{};
+        var d: Driver = .{
+            .gpa = a,
+            .events = handle,
+            .host = stub.host(),
+            .window = &win,
+            .layout = &lay,
+            .interact = &touch,
+            .frame_arena = .init(a),
+            .event_arena = .init(a),
+            .overlay_arena = .init(a),
+            .release_timer = try handle.addTimer(.init(&events, loop.Loop.stop)),
+            .ready = true,
+            .stale = false,
+        };
+        d.releasePages();
+        try std.testing.expect(d.widened and lay.rows(1, "list").?.end > 20);
+        for ([_]bool{ touch.stale, lay.stale, win.frame_wanted }) |asked|
+            try std.testing.expectEqual(held == 200, asked);
+        if (held == 200) continue;
+        try std.testing.expectEqual(@as(i32, -1), events.waitMs());
+        clock.advance(blank_frame_ms * std.time.ns_per_ms);
+        try std.testing.expectEqual(@as(i32, 0), events.waitMs());
+        touch.input_ns += @intFromBool(moved);
+        d.releasePages();
+        try std.testing.expect(d.widened and touch.stale and lay.stale and win.frame_wanted);
+        try std.testing.expectEqual(moved, d.wide_ns != touch.input_ns);
+    }
 }
 
 test "a frame that stops before it sets scenes keeps no scene in the arena it reset" {

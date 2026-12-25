@@ -215,7 +215,7 @@ fn finishChange(i: *Interact, record: bool) void {
         i.ed.history.push(i.gpa, i.ed.buf.items, i.ed.caret, i.ed.anchor, nowNs(&i.ed)) catch {};
     }
     i.ed.pre.clearRetainingCapacity();
-    i.redraw();
+    i.repaint();
     const live = switch (node.widget) {
         .text_input => |w| w.edit_on_change,
         else => true,
@@ -274,7 +274,7 @@ pub fn preedit(i: *Interact, p: window.Preedit) void {
     if (current(i) == null) return;
     i.ed.pre.clearRetainingCapacity();
     i.ed.pre.appendSlice(i.gpa, p.text) catch {};
-    i.redraw();
+    i.repaint();
 }
 
 pub fn deleteAround(i: *Interact, d: [2]u32) void {
@@ -344,7 +344,7 @@ pub fn pressAt(i: *Interact, dbl: bool, extend: bool) void {
         i.ed.anchor = lo;
         i.ed.caret = step(buf, lo, true, true);
     } else moveTo(i, off, extend);
-    i.redraw();
+    i.repaint();
     syncInput(i);
 }
 
@@ -352,7 +352,7 @@ pub fn drag(i: *Interact) bool {
     if (!i.ed.selecting) return false;
     const h = current(i) orelse return false;
     i.ed.caret = offsetAt(i, h, i.point);
-    i.redraw();
+    i.repaint();
     syncInput(i);
     return true;
 }
@@ -485,7 +485,7 @@ pub fn keyFor(i: *Interact, arena: Allocator, k: window.Key, is_macos: bool) boo
         },
     }
     if (edit_done) changed(i) else {
-        i.redraw();
+        i.repaint();
         syncInput(i);
     }
     return true;
@@ -757,6 +757,23 @@ test "an older answer keeps the newer letters and a text of the host wins" {
         query.value = "d";
         i.setScenes(&scenes);
         try std.testing.expectEqualStrings(shown, i.ed.buf.items);
+    }
+    const Stub = @import("pointer.zig").Stub;
+    inline for (.{ false, true }) |answered| {
+        const act = if (answered) .both else .call;
+        var stub: Stub = .{ .rules = &.{.{ .id = "q", .event = .edit, .act = act }} };
+        const own = stub.handler();
+        const told = [_]root.Scene{.{ .id = 1, .handler = own, .list = &list, .boxes = &boxes }};
+        i.setScenes(&told);
+        i.stale = false;
+        preedit(&i, .{ .text = "k", .cursor = 1, .anchor = 1 });
+        try std.testing.expect(i.takeArrival() and !i.stale);
+        try std.testing.expect(keyFor(&i, gpa, pressKey(0xff50, "", .{}), false));
+        try std.testing.expect(i.takeArrival() and !i.stale);
+        typed(&i, "e");
+        try std.testing.expect(i.takeArrival());
+        try std.testing.expectEqual(answered, i.stale);
+        try std.testing.expectEqual(1, i.ed.caret);
     }
 }
 
