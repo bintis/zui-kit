@@ -824,6 +824,7 @@ pub const Driver = struct {
             .lifecycle => |phase| {
                 if (d.ready) switch (phase) {
                     .background => {
+                        log.info("window close, reason background", .{});
                         _ = d.hideWindow();
                         d.rest();
                     },
