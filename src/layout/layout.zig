@@ -119,6 +119,7 @@ pub const Entry = struct {
     under: u64 = 0,
     spans: [3]f32 = @splat(0),
     pinned: bool = false,
+    owes: bool = false,
     nodes: u32 = 0,
     dense: f32 = 0,
     axis: u1 = 1,
@@ -132,6 +133,7 @@ const Scene = struct {
     frames: std.ArrayList(Frame) = .empty,
     kept: std.HashMapUnmanaged(u64, Kept, units.Hashed, 80) = .empty,
     tick: u32 = 0,
+    asked: u32 = 0,
     wide: u32 = 0,
     hover: u32 = types.none,
     focus: u32 = types.none,
@@ -1244,7 +1246,7 @@ pub const Ctx = struct {
         } else null;
         for (0..2) |ax| aim(e, ax, now, dense);
         if (e.pinned and (e.glide[0].active or e.glide[1].active)) c.l.busy = true;
-        e.away, e.target = .{ false, span };
+        e.away, e.owes, e.target = .{ false, false, span };
         if (span) |sp| {
             e.axis = @intCast(a);
             if (goal == null and (e.paused or !e.glide[a].active)) {
@@ -1816,6 +1818,7 @@ pub const Layout = struct {
             if ((at + span[1] <= 0 or at >= e.view[e.axis]) != e.away) inside = false;
         }
         if (!inside) {
+            e.owes = true;
             e.jumped = far and !glide;
             for (&e.way, target, before) |*way, to, was| way.* = std.math.clamp(to - was, -1, 1);
             l.owing = glide and whole and list.leads(l, e, at_ns);

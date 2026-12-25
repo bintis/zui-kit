@@ -383,7 +383,7 @@ pub fn unparkViews(l: *layout.Layout) void {
     while (scenes.next()) |sc| {
         var entries = sc.map.valueIterator();
         while (entries.next()) |e| if (e.goal) |goal| if (nearGoal(e) == null) {
-            e.scroll[1], e.goal = .{ goal, null };
+            e.scroll[1], e.goal, e.owes = .{ goal, null, true };
             l.stale = true;
         };
     }
@@ -609,11 +609,25 @@ pub fn settled(
     const sc = l.scenes.getPtr(scene) orelse return .{};
     const pulled = l.touch.popups == .sheet or l.pointed.scene == scene;
     if (pulled or nodes.len != boxes.len) return .{};
+    const now = @as(f64, @floatFromInt(units.clock(.MONOTONIC))) / 1e6;
+    var rolls = false;
+    var lit: u64 = 0;
     var entries = sc.map.valueIterator();
     while (entries.next()) |e| {
-        const slides = e.glide[0].active or e.glide[1].active or e.drift or e.locate;
-        if (slides or e.goal != null or !std.meta.eql(e.base, e.scroll)) return .{};
+        layout.current(e, now);
+        const slid = e.pinned and !std.meta.eql(e.base, e.scroll);
+        if (e.owes or e.locate or e.goal != null or slid) return .{};
+        var place = e.scroll;
+        for (&place, e.glide) |*at, glide| if (glide.active) {
+            at.* = @floatCast(glide.to);
+            rolls = true;
+        };
+        if (std.meta.eql(e.base, place)) continue;
+        if (e.rows != null and @min(e.base[1], place[1]) < layout.head_band) return .{};
+        lit = layout.hash(lit, std.mem.asBytes(&place));
     }
+    if (rolls and sc.asked == sc.tick) return .{};
+    sc.asked = sc.tick;
     var still = true;
     var moves = sc.moves.valueIterator();
     while (moves.next()) |s| {
@@ -623,7 +637,6 @@ pub fn settled(
         still = still and !s.hover.active;
     }
     var fonts: u32 = 0;
-    var lit: u64 = 0;
     var c: layout.Ctx = undefined;
     c.all, c.hover = .{ nodes, hoverOf(l, scene, nodes) };
     sc.hover = c.hover;
@@ -646,6 +659,7 @@ pub fn settled(
     var sum = layout.hash(layout.hash(0, std.mem.asBytes(&marks)), std.mem.asBytes(&sizes));
     sum = layout.hash(sum, if (l.focus.scene == scene) l.focus.id else "");
     const base = sum | 1;
+    still = still and !rolls;
     return .{ .base = base, .lit = if (still) layout.hash(base, std.mem.asBytes(&lit)) | 1 else 0 };
 }
 
@@ -685,7 +699,32 @@ pub fn relight(
             boxes[k].hidden = under or c.faded(@intCast(k));
         }
     };
+    bringIn(l, scene, nodes, boxes, at_ns);
     return true;
+}
+
+fn bringIn(
+    l: *const layout.Layout,
+    scene: u32,
+    nodes: []const types.Node,
+    boxes: []layout.Box,
+    at_ns: u64,
+) void {
+    const frames = l.frames(scene);
+    var last = types.none;
+    var by: [2]f32 = .{ 0, 0 };
+    for (boxes) |*box| if (box.ahead and box.shown) {
+        var at = box.frame;
+        while (at != types.none and !frames[at].scroll) at = frames[at].parent;
+        if (at == types.none) continue;
+        if (at != last) by = l.drift(scene, frames[at], &nodes[frames[at].node], at_ns);
+        last = at;
+        var spot = box.rect;
+        spot.x += by[0];
+        spot.y += by[1];
+        const seen = spot.overlap(box.clip);
+        box.ahead = !(seen.w > 0 and seen.h > 0);
+    };
 }
 
 test "the first layout of a grid gives per_row columns that fill the width" {

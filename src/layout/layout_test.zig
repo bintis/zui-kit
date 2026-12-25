@@ -1161,6 +1161,44 @@ test "a hover step gives the boxes and the motions of a whole layout, a lift ask
     try std.testing.expect(!list.relight(&both[0], 1, &all, held[0], 0));
 }
 
+test "a hover after a scroll in the built reach keeps the boxes, a farther scroll does not" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var l: Layout = .{ .gpa = std.testing.allocator, .texts = undefined };
+    defer dropScenes(&l);
+    defer l.gpa.free(l.hover.id);
+    const reveal: types.Motion = .{ .hover = .{ .ancestor = true, .opacity = .{ 0, 1 } } };
+    const wrap: types.Style = .{ .width = 200, .height = 400, .scroll_y = true };
+    const above: types.Style = .{ .width = 200, .height = 430 };
+    const shade: types.Style = .{ .width = 200, .height = 40, .motion = &reveal };
+    const below: types.Style = .{ .width = 200, .height = 1530 };
+    var all = [_]Node{
+        fixtures.node("wrap", .container, &wrap),
+        fixtures.node("above", .container, &above),
+        fixtures.node("shade", .container, &shade),
+        fixtures.node("below", .container, &below),
+    };
+    adopt(&all);
+    _ = arranged(&l, arena.allocator(), &all);
+    try std.testing.expect(l.widen(true));
+    l.stale = false;
+    const boxes = @constCast(arranged(&l, arena.allocator(), &all));
+    const state = list.settled(&l, 1, &all, boxes);
+    try std.testing.expect(state.lit != 0 and boxes[2].shown and boxes[2].ahead);
+    try std.testing.expect(l.scrollBy(1, "wrap", .{ 0, 0 }, .{ 0, 1 }, 0) and !l.stale);
+    l.mark(&l.hover, 1, "shade");
+    const moved = list.settled(&l, 1, &all, boxes);
+    try std.testing.expect(moved.base == state.base and moved.lit != state.lit);
+    try std.testing.expect(list.relight(&l, 1, &all, boxes, 2 * std.time.ns_per_s));
+    try std.testing.expect(!boxes[2].ahead and !boxes[2].hidden);
+    const now_ns = @import("../units.zig").clock(.MONOTONIC);
+    try std.testing.expect(l.scrollBy(1, "wrap", .{ 0, 0 }, .{ 0, 1 }, now_ns) and !l.stale);
+    try std.testing.expectEqual(0, list.settled(&l, 1, &all, boxes).base);
+    l.scrollTo(1, "wrap", .{ 0, 1600 }, now_ns);
+    try std.testing.expect(l.stale);
+    try std.testing.expectEqual(0, list.settled(&l, 1, &all, boxes).base);
+}
+
 test {
     _ = @import("grid.zig");
 }
