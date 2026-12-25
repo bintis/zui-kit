@@ -95,12 +95,14 @@ pub fn missing(i: *root.Interact, scene: u32, node: *const Node) void {
         if (i.painter.pictureSize(each) != null) return i.forget(each);
         if (!(i.asked.get(each) orelse break each)) return;
     } else return;
-    const copy = i.gpa.dupe(u8, url) catch return;
     const absent = !i.sink.picture(i.sink.context, scene, url);
+    if (absent and i.painter.pictureSize(url) != null) {
+        i.arrival = i.arrival or i.owed;
+        return;
+    }
+    const copy = i.gpa.dupe(u8, url) catch return;
     i.asked.put(i.gpa, copy, absent) catch return i.gpa.free(copy);
-    if (!absent) return;
-    i.arrival = i.arrival or (i.owed and i.painter.pictureSize(url) != null);
-    missing(i, scene, node);
+    if (absent) missing(i, scene, node);
 }
 
 fn asks(i: *root.Interact, scenes: []const root.Scene, shut: bool) void {
@@ -248,12 +250,20 @@ fn askAll(i: *root.Interact, scenes: []const root.Scene) void {
     const work = &@TypeOf(i.painter.*).work;
     work[4] -%= units.clock(.THREAD_CPUTIME_ID);
     const held = &i.painter.canvas.atlas.textures;
+    var due = shut or i.hopped;
     for (scenes) |sc| for (sc.list[0..sc.boxes.len], sc.boxes) |*node, *box| {
+        if (!box.shown or box.hidden) continue;
         var urls = urlsOf(node);
-        if (!box.shown or box.hidden or urls.buffer.len == 0) continue;
-        while (urls.next()) |url| if (held.picture(url, held.building) != null) break;
+        if (urls.buffer.len == 0) continue;
+        while (urls.next()) |url| {
+            if (held.picture(url, held.building) != null) {
+                i.forget(url);
+                break;
+            }
+            due = due or !i.asked.contains(url);
+        }
     };
-    asks(i, scenes, shut);
+    if (due) asks(i, scenes, shut);
     work[4] +%= units.clock(.THREAD_CPUTIME_ID);
 }
 

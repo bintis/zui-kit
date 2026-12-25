@@ -303,9 +303,9 @@ pub const Painter = struct {
         const line = "image at {d} ns: {d} us of CPU in {d} us, {d} before the paint, " ++
             "{d} in the paint, {d} to send it, pages in {d}, layout {d}, {d} texts shaped, " ++
             "text layouts {d}, glyphs {d}, cover reads {d}; the paint: {d} to ask for covers, " ++
-            "{d} for {d} pictures, {d} to end the scenes, pages in {d}, " ++
+            "{d} for late ones of {d} pictures, {d} to end the scenes, pages in {d}, " ++
             "{d} nodes drawn, {d} out of view, {d} groups, {d} items, {d} eased, " ++
-            "{d} us for {d} icon parts; of the text layouts {d} us to shape, {d} pages in the " ++
+            "{d} icon parts; of the text layouts {d} us to shape, {d} pages in the " ++
             "slow ones; {d} changed parts in {any}";
         std.log.scoped(.app).info(line, .{
             p.image[1],
@@ -330,7 +330,6 @@ pub const Painter = struct {
             held.nodes.items.len,
             held.items.items.len,
             held.eased.items.len,
-            use[12] / us,
             use[13],
             use[14] / us,
             use[15],
@@ -459,11 +458,8 @@ pub const Painter = struct {
         if (p.depth > 0) return p.layers[p.depth - 1].append(arena, op) catch p.fail();
         switch (op) {
             .item => |one| {
-                const from_ns = if (one.value == .path) units.clock(.MONOTONIC) else 0;
+                work[13] += @intFromBool(one.value == .path);
                 p.scene.item(one.tag, one.value);
-                if (from_ns == 0) return;
-                work[12] += units.clock(.MONOTONIC) -| from_ns;
-                work[13] += 1;
             },
             .push => |value| p.scene.push(value.tag, value.group),
             .pop => p.scene.pop(),
@@ -955,17 +951,9 @@ pub const Painter = struct {
         var rest = std.mem.splitScalar(u8, keys, 0);
         var key = rest.first();
         if (dest.w <= 0 or dest.h <= 0) return p.canvas.atlas.pictureSize(key) != null;
-        const was = units.meter.enter(.picture);
-        const from_ns = units.clock(.MONOTONIC);
-        const ready = while (true) {
-            if (p.canvas.pictureUse(key) != null or p.claim(key, dest)) break true;
-            if (p.canvas.atlas.pictureSize(key) != null) p.late(key) else p.miss(key);
-            key = rest.next() orelse break false;
-        };
+        const ready = p.canvas.pictureUse(key) != null or p.other(&rest, &key, dest);
         if (ready) p.canvas.atlas.textures.keep(key, p.levels[p.top].home);
-        work[5] += units.clock(.MONOTONIC) -| from_ns;
         work[6] += 1;
-        _ = units.meter.enter(was);
         if (p.trace) p.tracePicture(key, dest, ready);
         const arena = p.arena.allocator();
         var owned = key;
@@ -984,6 +972,24 @@ pub const Painter = struct {
             .flip_y = flip_y,
         } });
         return ready;
+    }
+
+    fn other(
+        p: *Painter,
+        rest: *std.mem.SplitIterator(u8, .scalar),
+        key: *[]const u8,
+        dest: Rect,
+    ) bool {
+        const was = units.meter.enter(.picture);
+        defer _ = units.meter.enter(was);
+        const from_ns = units.clock(.MONOTONIC);
+        defer work[5] += units.clock(.MONOTONIC) -| from_ns;
+        while (!p.claim(key.*, dest)) {
+            if (p.canvas.atlas.pictureSize(key.*) != null) p.late(key.*) else p.miss(key.*);
+            key.* = rest.next() orelse return false;
+            if (p.canvas.pictureUse(key.*) != null) return true;
+        }
+        return true;
     }
 
     fn claim(p: *Painter, key: []const u8, dest: Rect) bool {

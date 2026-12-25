@@ -152,6 +152,7 @@ const Memo = struct {
     sizes: [4][2]f32 = undefined,
     label: ?[2]f32 = null,
     hugs: ?bool = null,
+    kept: bool = false,
     text: u64 = 0,
     slot: u32 = 0,
 };
@@ -513,7 +514,7 @@ pub const Ctx = struct {
                 next += 1;
             };
             const m = &c.dmemo[kid];
-            m.n = 1;
+            m.n, m.kept = .{ 1, true };
             m.keys[0] = held.asked;
             m.sizes[0] = held.size;
             var at: usize = 0;
@@ -532,13 +533,15 @@ pub const Ctx = struct {
     }
 
     fn remember(c: *Ctx, kid: u32) void {
-        const key = c.keyOf(kid) orelse return;
         const n = &c.all[kid];
         const m = &c.dmemo[kid];
         const past = if (n.end < c.all.len) c.dmemo[n.end].slot else c.fmemo.len;
         const ways = c.fmemo[m.slot..past];
+        const same = m.n == 1 and (ways.len == 0 or ways[0].n == 1);
+        if (m.kept and same) return;
+        const key = c.keyOf(kid) orelse return;
         const live = if (c.sc.kept.getPtr(key)) |held| held.seen == c.sc.tick else false;
-        if (live and m.n == 1 and (ways.len == 0 or ways[0].n == 1)) return;
+        if (live and same) return;
         const lead = ways.len * @divExact(@sizeOf(Shape), @sizeOf(u64));
         const body = lead + (n.end - kid - 1) * @divExact(@sizeOf(Rect), @sizeOf(u64));
         var words = body;
