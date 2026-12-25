@@ -663,7 +663,7 @@ pub const Interact = struct {
         return q;
     }
 
-    fn framed(i: *const Interact, sc: Scene, frame: u32, p: [2]f32, now: u64) bool {
+    pub fn framed(i: *const Interact, sc: Scene, frame: u32, p: [2]f32, now: u64) bool {
         var at = frame;
         while (at != types.none) : (at = sc.frames[at].parent) {
             const edge = sc.frames[at].clip orelse continue;

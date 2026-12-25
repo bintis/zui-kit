@@ -76,8 +76,12 @@ pub fn execute(
         const now = units.clock(.MONOTONIC);
         for (ix.scenes) |sc| for (sc.list, sc.boxes, 0..) |*n, b, at| {
             const kind = kindOf(n, hints);
-            if (kind.len == 0 or !b.shown or b.ahead) continue;
+            if (kind.len == 0 or !b.shown) continue;
+            if (b.ahead and b.frame == types.none) continue;
             const shift = ix.rest(sc, b.frame, .{ 0, 0 }, now);
+            const x, const y = .{ b.rect.x - shift[0], b.rect.y - shift[1] };
+            const middle: [2]f32 = .{ x + b.rect.w / 2, y + b.rect.h / 2 };
+            if (b.ahead and !ix.framed(sc, b.frame, middle, now)) continue;
             const range = if (n.widget == .range) n.widget.range else null;
             const actions: []const []const u8 = switch (kind[0]) {
                 'n', 't', 'o' => &.{ "press", "edit" },
@@ -102,8 +106,8 @@ pub fn execute(
                     's' => n.label,
                     else => labelOf(sc.list, at),
                 },
-                .x = b.rect.x - shift[0],
-                .y = b.rect.y - shift[1],
+                .x = x,
+                .y = y,
                 .w = b.rect.w,
                 .h = b.rect.h,
                 .kind = kind,
@@ -401,4 +405,45 @@ test "the catalog reports the share of a list that slid on the GPU without a new
     ix.layout = l;
     const res = try execute(&ix, arena.allocator(), .{ .kind = "catalog" }, null);
     try std.testing.expectEqual(@as(?f64, 0), res.catalog[0].value);
+}
+
+test "the catalog lists a row built ahead when a scroll without a new layout shows it" {
+    const frame: types.Style = .{ .width = 100, .height = 100, .scroll_y = true };
+    const row: types.Style = .{ .width = 100, .height = 40 };
+    const ids = [_][]const u8{ "r0", "r1", "r2", "r3", "r4" };
+    var list: [ids.len + 1]types.Node = undefined;
+    list[0] = fixtures.node("list", .container, &frame);
+    list[0].end = list.len;
+    for (ids, 1..) |id, at| {
+        list[at] = fixtures.node(id, .{ .button = "" }, &row);
+        list[at].parent, list[at].end = .{ 0, @intCast(at + 1) };
+    }
+    var l: layout.Layout = .{ .gpa = std.testing.allocator, .texts = undefined };
+    defer {
+        l.forget(1);
+        l.scenes.deinit(l.gpa);
+        l.motions.deinit(l.gpa);
+    }
+    var state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer state.deinit();
+    const a = state.allocator();
+    const area: units.Rect = .{ .x = 0, .y = 0, .w = 100, .h = 100 };
+    const task: layout.Arrange = .{ .scene = 1, .list = &list, .area = area, .now_ns = 0 };
+    _ = l.arrange(a, task);
+    try std.testing.expect(l.scrollBy(1, "list", .{ 0, 90 }, null, 0));
+    _ = l.arrange(a, task);
+    try std.testing.expect(l.widen(true));
+    var scenes = controlList(&list, l.arrange(a, task));
+    scenes[0].frames = l.frames(1);
+    l.stale = false;
+    try std.testing.expect(scenes[0].boxes[1].ahead and scenes[0].boxes[2].ahead);
+    try std.testing.expect(l.scrollBy(1, "list", .{ 0, -40 }, null, 0));
+    try std.testing.expect(!l.stale);
+    var ix = fixtures.interact(std.testing.allocator, .{ .layout = &l, .scenes = &scenes });
+    const res = try execute(&ix, a, .{ .kind = "catalog" }, null);
+    var seen: [2]bool = @splat(false);
+    for (res.catalog) |c| for (&seen, [_][]const u8{ "1|r0", "1|r1" }) |*s, id| {
+        s.* = s.* or std.mem.eql(u8, c.capability, id);
+    };
+    try std.testing.expectEqual([2]bool{ false, true }, seen);
 }
