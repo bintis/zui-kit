@@ -254,6 +254,7 @@ pub const Interact = struct {
     press: ?Ref = null,
     released: ?Ref = null,
     waiting: bool = false,
+    known: bool = false,
     hold_ns: u64 = 0,
     focus_ref: ?Ref = null,
     lens: ?Ref = null,
@@ -457,7 +458,7 @@ pub const Interact = struct {
         const tap = e == .press or e == .release or e == .key;
         if (urgent) i.hold_ns = if (tap) std.math.maxInt(u64) else 0;
         const began = e == .touch and e.touch.phase == .down;
-        if (urgent and (e == .press or e == .key or began)) i.waiting = false;
+        if (urgent and (e == .press or e == .key or began)) i.waiting, i.known = .{ false, false };
         if (i.down and (e == .leave or (e == .press and e.press.button == 1))) {
             i.used = true;
             ptr.release(i, arena, .{ .x = i.point[0], .y = i.point[1], .button = 1 });
