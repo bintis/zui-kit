@@ -152,17 +152,20 @@ pub const Atlas = struct {
         if (l.stamp == a.stamp ^ (@as(u64, size26) << 40)) return;
         for (l.glyphs) |g| {
             const key = keyOf(g.face, g.id, size26);
-            if (a.near[@intCast(key >> 54)][0] == key) continue;
+            const spot = &a.near[@intCast(key >> 54)];
+            if (spot[0] == key and spot[1].page != -1) continue;
             const job = a.fonts.faces.items[g.face].job(g.id, size26) orelse continue;
+            if (spot[0] == key and q.glyphs.holds(spot[1].x, job.font.?, g.id, size26)) continue;
             const entry = a.slots.getOrPut(a.gpa, key) catch |err| {
                 log.warn("glyph posts stop early: {t}", .{err});
                 break;
             };
             if (!entry.found_existing) entry.value_ptr.* = .{};
             const held = entry.value_ptr;
-            if (held.page != -1 or q.glyphs.holds(held.x, job.font.?, g.id, size26))
-                continue;
-            held.x = q.glyphs.post(q.gpa, job) orelse break;
+            if (held.page != -1) continue;
+            if (!q.glyphs.holds(held.x, job.font.?, g.id, size26))
+                held.x = q.glyphs.post(q.gpa, job) orelse break;
+            spot.* = .{ key, .{ .x = held.x } };
         }
         q.glyphs.kick(q.data.?, soon);
     }
@@ -369,7 +372,7 @@ pub const Atlas = struct {
                 if (pass != 0 and held.page != -1) continue;
                 const key = keyOf(g.face, g.id, size26);
                 const spot = &a.near[@intCast(key >> 54)];
-                held.* = if (spot[0] == key) spot[1] else blk: {
+                held.* = if (spot[0] == key and spot[1].page != -1) spot[1] else blk: {
                     const entry = a.slots.getOrPut(a.gpa, key) catch break :blk .{ .page = -2 };
                     if (!entry.found_existing) entry.value_ptr.* = .{};
                     const old = entry.value_ptr;

@@ -207,14 +207,33 @@ fn shapeAll(i: *root.Interact, sc: root.Scene) void {
     }
 }
 
-pub fn heldDown(i: *root.Interact, zoom: f32) bool {
+pub fn heldDown(i: *root.Interact, zoom: f32, until_ns: u64) bool {
     const p = i.painter;
-    if (!i.down or zoom == p.zoom) return i.down;
+    if (!i.down or zoom == p.zoom) {
+        i.scaled = @splat(0);
+        return i.down;
+    }
     const scale = p.scale;
     defer p.scale = scale;
     p.scale = scale / p.zoom * zoom;
-    i.texts.foreseen = i.texts.turn;
-    for (i.scenes) |sc| shapeAll(i, sc);
+    if (i.scaled[0] != zoom) {
+        i.texts.foreseen = i.texts.turn;
+        for (i.scenes) |sc| shapeAll(i, sc);
+        i.scaled[0] = zoom;
+    }
+    if (i.scaled[1] != zoom and iconsAhead(i, until_ns)) i.scaled[1] = zoom;
+    return true;
+}
+
+fn iconsAhead(i: *root.Interact, until_ns: u64) bool {
+    const p = i.painter;
+    p.icon_scale = p.scale;
+    defer p.icon_scale = 0;
+    for (i.scenes) |sc| for (sc.list[0..sc.boxes.len], sc.boxes) |*node, *box| {
+        if (!box.shown or box.hidden or box.ahead) continue;
+        if (units.clock(.MONOTONIC) >= until_ns) return false;
+        controls.iconOf(p, node, box.rect);
+    };
     return true;
 }
 

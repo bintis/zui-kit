@@ -466,6 +466,20 @@ fn emblem(p: *Painter, n: *const Node, r: Rect, tone: units.Color) void {
     p.symbol(sy, spot, tone);
 }
 
+fn arrow(p: *Painter, n: *const Node, r: Rect) void {
+    if (paintOf(n).hide_label or (n.widget != .choice and n.widget != .menu)) return;
+    const down = icons.symbol(.down, 1, false);
+    const side: f32 = if (n.widget == .choice) 12 else 16;
+    const right = r.x + r.w - layout.padEdges(n.style)[1] - side;
+    const spot: Rect = .{ .x = right, .y = r.y + (r.h - side) / 2, .w = side, .h = side };
+    p.symbol(down, spot, if (n.widget == .choice) p.theme.muted else n.style.foreground);
+}
+
+pub fn iconOf(p: *Painter, n: *const Node, r: Rect) void {
+    if (n.widget != .image) emblem(p, n, r, n.style.foreground);
+    arrow(p, n, r);
+}
+
 pub fn draw(
     p: *Painter,
     texts: *text.Text,
@@ -591,15 +605,7 @@ pub fn draw(
             if (rest > 0) p.shadow(dot, @splat(size / 2), tokens.shadow.dark.thumb);
             p.fill(dot, @splat(size / 2), dim(knob, seen));
         },
-        .choice, .menu => if (!pt.hide_label) {
-            const pad = layout.padEdges(s);
-            const down = icons.symbol(.down, 1, false);
-            const side: f32 = if (n.widget == .choice) 12 else 16;
-            const right = r.x + r.w - pad[1] - side;
-            const middle = r.y + (r.h - side) / 2;
-            const ink = if (n.widget == .choice) p.theme.muted else s.foreground;
-            p.symbol(down, .{ .x = right, .y = middle, .w = side, .h = side }, ink);
-        },
+        .choice, .menu => arrow(p, n, r),
         .popup => |w| {
             const round: @Vector(4, f32) = @splat(tokens.radius.xl);
             if (w.open and !poured and s.background[3] == 0) {

@@ -271,6 +271,7 @@ pub const Interact = struct {
     hopped: bool = false,
     leapt: bool = false,
     owed: bool = false,
+    scaled: [2]f32 = @splat(0),
     waited_ns: u64 = 0,
     lack_ns: u64 = 0,
     bare: bool = false,
@@ -1318,6 +1319,47 @@ test "a covered list asks one more frame when its rows move and sends its top ro
 test {
     _ = selection;
     _ = history;
+}
+
+test "a held scale makes the icons ahead in its time, and the draw at that scale makes none" {
+    const gpa = std.testing.allocator;
+    const zui = @import("zui");
+    const Textures = @typeInfo(@FieldType(zui.Scene, "textures")).pointer.child;
+    var textures = try Textures.init(gpa);
+    defer textures.deinit();
+    var scene: zui.Scene = .init(gpa, &textures, 0);
+    defer scene.deinit();
+    var painter: Painter = .{
+        .gpa = gpa,
+        .canvas = undefined,
+        .scene = &scene,
+        .arena = .init(gpa),
+        .scale = 2,
+        .trace = false,
+    };
+    defer painter.arena.deinit();
+    var texts: Text = undefined;
+    texts.turn = 3;
+    const mark = @import("../icons.zig").symbol(.search, 1, false);
+    const style: types.Style = .{ .paint = &.{ .symbol = mark } };
+    const list = [_]Node{fixtures.node("find", .{ .button = "" }, &style)};
+    const boxes = [_]Box{fixtures.box(0, 0, 16, 16, 0)};
+    const scenes = [_]Scene{.{ .id = 1, .list = &list, .boxes = &boxes }};
+    var i = fixtures.interact(gpa, .{ .painter = &painter, .texts = &texts, .scenes = &scenes });
+    const forever = std.math.maxInt(u64);
+    try std.testing.expect(!i.heldDown(1.5, forever));
+    i.down = true;
+    try std.testing.expect(i.heldDown(1, forever) and i.heldDown(1.5, 0));
+    try std.testing.expectEqual(@as(usize, 0), textures.paths.count());
+    try std.testing.expect(i.heldDown(1.5, forever));
+    try std.testing.expectEqual(@as(usize, 2), textures.paths.count());
+    try std.testing.expectEqual(@as(f32, 2), painter.scale);
+    painter.scale, scene.scale = .{ 3, 3 };
+    scene.begin();
+    controls.iconOf(&painter, &list[0], boxes[0].rect);
+    scene.end();
+    try std.testing.expect(!scene.failed and scene.now.items.items.len == 2);
+    try std.testing.expectEqual(@as(usize, 2), textures.paths.count());
 }
 
 test "the time of a move with no image counts from the first try, a move with no frame does not" {

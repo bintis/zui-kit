@@ -413,7 +413,9 @@ pub const Driver = struct {
         }
         if (display.zoom) |zoom| {
             d.zoom = zoom;
-            if (d.ready and !d.interact.down and zoom != d.painter.zoom) {
+            if (d.ready and d.interact.down) {
+                _ = d.interact.heldDown(zoom, d.interact.input_ns +| std.time.ns_per_ms);
+            } else if (d.ready and zoom != d.painter.zoom) {
                 d.painter.zoom = zoom;
                 d.onEvent(.{ .resize = d.window.size() });
             }
@@ -650,7 +652,7 @@ pub const Driver = struct {
             (units.clock(.THREAD_CPUTIME_ID) -| release_cpu) / std.time.ns_per_us,
             units.faults(.thread) -| release_flt,
         });
-        if (d.interact.heldDown(d.zoom)) return d.armRelease(release_ms);
+        if (d.interact.heldDown(d.zoom, never)) return d.armRelease(release_ms);
         const again = d.wide_ns != d.interact.input_ns;
         if (!d.hidden and !d.detached and d.layout.widen(again)) {
             d.wide_ns, d.widened = .{ d.interact.input_ns, true };

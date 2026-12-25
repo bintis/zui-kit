@@ -94,6 +94,7 @@ pub const Painter = struct {
     left_ns: u64 = 0,
     answers: bool = false,
     ahead: bool = false,
+    icon_scale: f32 = 0,
     beyond: bool = false,
     begun_ns: u64 = 0,
     paint_cpu: u64 = 0,
@@ -103,7 +104,7 @@ pub const Painter = struct {
     parked: u64 = 0,
     stage: Stage = .{},
 
-    pub threadlocal var work: [12]u64 = @splat(0);
+    pub threadlocal var work: [14]u64 = @splat(0);
 
     pub fn open(gpa: Allocator, trace: bool, win: *window.Window) paint.Error!*Painter {
         const surface = win.surface();
@@ -271,7 +272,8 @@ pub const Painter = struct {
             "{d} in the paint, {d} to send it, pages in {d}, layout {d}, {d} texts shaped, " ++
             "text layouts {d}, glyphs {d}, cover reads {d}; the paint: {d} to ask for covers, " ++
             "{d} for {d} pictures, {d} to end the scenes, pages in {d}, " ++
-            "{d} nodes drawn, {d} out of view, {d} groups, {d} items, {d} eased";
+            "{d} nodes drawn, {d} out of view, {d} groups, {d} items, {d} eased, " ++
+            "{d} us for {d} icon parts";
         std.log.scoped(.app).info(line, .{
             p.image[1],
             all_us,
@@ -295,6 +297,8 @@ pub const Painter = struct {
             held.nodes.items.len,
             held.items.items.len,
             held.eased.items.len,
+            use[12] / us,
+            use[13],
         });
     }
 
@@ -413,7 +417,13 @@ pub const Painter = struct {
         const arena = p.arena.allocator();
         if (p.depth > 0) return p.layers[p.depth - 1].append(arena, op) catch p.fail();
         switch (op) {
-            .item => |one| p.scene.item(one.tag, one.value),
+            .item => |one| {
+                const from_ns = if (one.value == .path) units.clock(.MONOTONIC) else 0;
+                p.scene.item(one.tag, one.value);
+                if (from_ns == 0) return;
+                work[12] += units.clock(.MONOTONIC) -| from_ns;
+                work[13] += 1;
+            },
             .push => |value| p.scene.push(value.tag, value.group),
             .pop => p.scene.pop(),
         }
@@ -628,8 +638,13 @@ pub const Painter = struct {
         const unit = size / value.grid;
         const left = rect.x + (rect.w - size) / 2;
         const upper = rect.y + (rect.h - size) / 2;
-        p.settle();
-        p.put(.{ .push = .{ .group = .{ .transform = .{ unit, 0, 0, unit, left, upper } } } });
+        const early = p.icon_scale;
+        defer p.icon_scale = early;
+        p.icon_scale = early * unit;
+        if (early == 0) {
+            p.settle();
+            p.put(.{ .push = .{ .group = .{ .transform = .{ unit, 0, 0, unit, left, upper } } } });
+        }
         var list: std.ArrayList(Command) = .empty;
         const kind = value.id * 2 + @intFromBool(value.filled);
         var id: u64 = if (value.id != 0) kind * icon_ops + 1 else 0;
@@ -654,7 +669,7 @@ pub const Painter = struct {
             }
         }
         if (broken == 0 or broken != id) p.flush(list.items, 'p', value.filled, color, id, width);
-        p.put(.pop);
+        if (early == 0) p.put(.pop);
     }
 
     fn flush(p: *Painter, cs: []const Command, op: u8, on: bool, col: Color, id: u64, w: f32) void {
@@ -664,7 +679,12 @@ pub const Painter = struct {
         const line: zui.Stroke = .{ .width = w, .color = col, .join = .round, .cap = .round };
         const fill_c: ?zui.Fill = if (painted) .{ .color = col } else null;
         const st: ?zui.Stroke = if (stroked) line else null;
-        p.emit(.{ .path = .{ .id = id, .commands = cs, .fill = fill_c, .stroke = st } });
+        const line_of: zui.Path = .{ .id = id, .commands = cs, .fill = fill_c, .stroke = st };
+        if (p.icon_scale == 0) return p.emit(.{ .path = line_of });
+        const size: [2]f32 = @splat(p.icon_scale);
+        const held = p.scene.textures;
+        if (painted) _ = held.path(line_of, size, .fill, p.scene.index) catch null;
+        if (stroked) _ = held.path(line_of, size, .stroke, p.scene.index) catch null;
     }
 
     pub fn glass(
