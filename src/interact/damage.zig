@@ -336,12 +336,9 @@ fn nodeState(
     const node = &sc.list[n];
     var state = i.stateOf(sc.id, node.id);
     const inked = has_hover and if (node.style.paint) |pt| pt.hover_ink != null else false;
-    const rev = press != null and if (node.style.motion) |m| m.hover != null else false;
-    const plate = rev and node.widget == .container and node.style.background[3] > 0;
+    const plate = press != null and root.isPlate(node);
     var up = node.parent;
-    const kin = up != none and sc.list[up].widget != .window_list and sc.list[up].widget != .popup;
-    const near: root.Hit = .{ .s = if (press) |h| h.s else 0, .n = up };
-    state.pressed = state.pressed or (plate and kin and ptr.within(near, sc.list[up].end, press));
+    state.pressed = state.pressed or (plate and root.besides(sc, n, press.?.n));
     while ((inked or plate) and up != none) : (up = sc.list[up].parent) {
         const owner = &sc.list[up];
         const owner_state = i.stateOf(sc.id, owner.id);
@@ -716,7 +713,7 @@ pub fn paintAll(i: *root.Interact) bool {
     } else i.arrival = true;
     owe(i);
     turnStage(i);
-    if (!i.waiting) i.touchRef(i.released);
+    if (!i.waiting and root.pressShows(i, i.released)) i.repaint();
     if (i.painter.drawn() and !i.waiting) i.assign(&i.released, 0, null);
     return i.painter.drawn();
 }

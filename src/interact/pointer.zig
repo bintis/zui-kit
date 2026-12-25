@@ -330,7 +330,7 @@ pub fn press(i: *Interact, arena: Allocator, p: window.Pointer) void {
         const key = std.hash.Wyhash.hash(0, scene.list[opener.n].id);
         i.layout.pointed = .{ .scene = scene.id, .key = key, .at = i.point };
         i.assign(&i.released, scene.id, scene.list[opener.n].id);
-        i.touchRef(i.released);
+        i.touchPress(i.released);
         i.send(arena, opener.s, opener.n, .context, .{});
         return;
     }
@@ -402,7 +402,7 @@ pub fn press(i: *Interact, arena: Allocator, p: window.Pointer) void {
     }
     const t = i.target(h, &pressable);
     i.assign(&i.press, sc.id, if (t) |v| sc.list[v.n].id else null);
-    i.touchRef(i.press);
+    i.touchPress(i.press);
     if (dbl) if (i.target(h, &.{.activate})) |a| {
         i.used = true;
         i.send(arena, a.s, a.n, .activate, .{});
@@ -459,14 +459,14 @@ fn columnMove(i: *Interact) void {
         return;
     }
     if (!i.drag.active and @abs(dx) < move_slop) return;
-    i.drag.active = true;
     const q = i.rest(sc, sc.boxes[h.n].frame, i.point, units.clock(.MONOTONIC));
     var into: u32 = 0;
     for (cells) |cell| {
         const r = sc.boxes[cell].rect;
         if (r.x + r.w / 2 < q[0]) into += 1;
     }
-    i.drag.to = into;
+    if (i.drag.active and i.drag.to == into) return;
+    i.drag.active, i.drag.to = .{ true, into };
     i.repaint();
 }
 
@@ -508,6 +508,8 @@ pub fn release(i: *Interact, arena: Allocator, p: window.Pointer) void {
     ted.release(i);
     settle(i, arena);
     const was_drag = i.drag.active;
+    const slides = i.drag.axis != null or i.drag.head != null;
+    const moves_edge = i.drag.local;
     tellBar(i);
     i.drag.axis = null;
     if (i.drag.local) if (i.findRef(i.press)) |h| {
@@ -520,7 +522,7 @@ pub fn release(i: *Interact, arena: Allocator, p: window.Pointer) void {
     const pressed = i.press;
     i.press = null;
     defer if (pressed) |r| i.gpa.free(r.id);
-    i.touchRef(pressed);
+    if (slides) i.touchRef(pressed) else if (!moves_edge) i.touchPress(pressed);
     if (was_drag) {
         i.drag.active = false;
         finishDrag(i, arena);
@@ -1189,6 +1191,12 @@ test "a header cell takes a press on its body or its right edge, a drag gives mo
     press(i, arena, .{ .x = 60, .y = 10, .button = 1 });
     motion(i, arena, .{ .x = 220, .y = 10, .button = 1 });
     try std.testing.expect(i.drag.active and i.drag.to == 2);
+    _ = i.takeArrival();
+    for ([_]f32{ 221, 60, 220 }, [_]bool{ false, true, true }) |x, paints| {
+        motion(i, arena, .{ .x = x, .y = 10, .button = 1 });
+        try std.testing.expectEqual(paints, i.takeArrival());
+    }
+    try std.testing.expectEqual(2, i.drag.to);
     release(i, arena, .{ .x = 220, .y = 10, .button = 1 });
     try std.testing.expectEqualStrings("move 0 1", v.last());
     try std.testing.expect(i.press == null and !i.drag.active);
