@@ -414,6 +414,7 @@ pub const Text = struct {
     }
 
     pub fn caret(t: *Text, bytes: []const u8, size: [2]f32, style: *const Style, offset: u32) Rect {
+        if (!(style.size > 0)) return .{ .w = 1, .h = style.size };
         const inked = t.fonts.inked;
         defer t.fonts.inked = inked;
         const l = t.area(bytes, size[0], size[1], style) orelse return .{ .w = 1, .h = style.size };
