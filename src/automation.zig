@@ -42,6 +42,7 @@ pub fn kindOf(n: *const types.Node, hints: ?HintFn) []const u8 {
         .button, .item, .file_picker, .popup, .toggle, .surface => "button",
         .gesture => |g| if (g.pointer) "button" else "",
         .image => "image",
+        .custom => "canvas",
         .text => blk: {
             if (hints) |f| if (f(n).clickable_text) break :blk "button";
             break :blk "caption";
@@ -312,6 +313,8 @@ test "the control catalog lists the shown and enabled controls of the scenes" {
     try std.testing.expect(!res.catalog[1].enabled);
     try same("12|go", res.catalog[2].capability);
     try same("12|off", res.catalog[3].capability);
+    const drawn = fixtures.node("drawn", .{ .custom = undefined }, &fixtures.plain);
+    try same("canvas", kindOf(&drawn, null));
 }
 
 test "the catalog leaves out only a row past the edge that a list builds ahead of its scroller" {
