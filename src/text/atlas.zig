@@ -172,8 +172,9 @@ pub const Atlas = struct {
         q.glyphs.kick(q.data.?, soon);
     }
 
-    pub fn rest(a: *Atlas) void {
+    pub fn rest(a: *Atlas, keep: bool) void {
         a.quads.clearAndFree(a.gpa);
+        if (keep) return;
         const q = a.jobs orelse return;
         q.glyphs.rest(q.gpa);
         var it = a.slots.iterator();
