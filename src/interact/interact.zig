@@ -152,9 +152,7 @@ pub const Moves = struct {
     worst: [5]u64 = @splat(0),
     shown: [2]u64 = @splat(0),
     load: [2]u64 = @splat(0),
-    last: [3]u64 = @splat(0),
     parts: [std.enums.values(units.Phase).len]u64 = @splat(0),
-    asked_ns: u64 = 0,
 
     pub fn start(m: *Moves, sent_ms: ?u32) void {
         const now_ns = units.clock(.MONOTONIC);
@@ -168,13 +166,7 @@ pub const Moves = struct {
         units.parts.start(now_ns, now_ns + slow_us * std.time.ns_per_us);
     }
 
-    fn seen(m: *Moves, callback_ns: u64) void {
-        if (m.last[2] != 0 or callback_ns <= m.shown[1]) return;
-        m.last[1] = (callback_ns -| m.asked_ns) / std.time.ns_per_us;
-    }
-
-    pub fn drew(m: *Moves, ns: u64, bare: bool, lacking: bool, callback_ns: u64) void {
-        m.seen(callback_ns);
+    pub fn drew(m: *Moves, ns: u64, bare: bool) void {
         const now = [2]u64{ units.clock(.THREAD_CPUTIME_ID), units.clock(.MONOTONIC) };
         var load: [2]u64 = undefined;
         for (&load, now, m.shown) |*spent, at, was| spent.* = (at -| was) / std.time.ns_per_us;
@@ -182,7 +174,6 @@ pub const Moves = struct {
         m.shown = now;
         if (m.from_ns == 0) {
             m.more += @intFromBool(m.frames != 0 and load[0] > 1000);
-            m.last[2] += 1;
             return;
         }
         const took = [5]u64{
@@ -204,23 +195,19 @@ pub const Moves = struct {
         m.late += @intFromBool(took[0] > slow_us);
         m.frames += 1;
         m.bare += @intFromBool(bare);
-        m.last = .{ @intFromBool(lacking), 0, 0 };
-        m.asked_ns, m.from_ns, m.starved = .{ m.from_ns, 0, false };
+        m.from_ns, m.starved = .{ 0, false };
     }
 
-    pub fn tell(m: *Moves, callback_ns: u64) void {
-        m.seen(callback_ns);
+    pub fn tell(m: *Moves) void {
         const log = std.log.scoped(.app);
         if (m.frames != 0) log.info("moves at {d} ns: {d} inputs, {d} frames, {d} over 3000 us, " ++
             "{d} tries with no image; commit us, frame start us, cpu us, pages in, sent ms ago: " ++
             "first {any}, slowest {any}; most cpu us between two images, over us {any}; " ++
-            "{d} without their rows, {d} more over 1000 us with no new input; the last: lists " ++
-            "with rows to come, frame callback us after its input, images after it {any}; the " ++
+            "{d} without their rows, {d} more over 1000 us with no new input; the " ++
             "slowest: event, compose, layout, shape, glyph, paint, picture, submit, trace us " ++
             "{any}, pages read, sleeps, times put off the CPU {any}", .{
             m.at_ns, m.inputs, m.frames, m.late, m.missed, m.first,
-            m.worst, m.load,   m.bare,   m.more, m.last,   m.parts,
-            m.waits,
+            m.worst, m.load,   m.bare,   m.more, m.parts,  m.waits,
         });
         m.* = .{};
     }
@@ -519,10 +506,6 @@ pub const Interact = struct {
                     .asked_ns = now_ns,
                 };
                 if (near) continue;
-                if (!still) std.log.scoped(.app).info(
-                    "rows {d} to {d} of {s} asked at {d} ns, {d} to {d} in sight, {d} to {d} held",
-                    .{ span[0], span[1], node.id, now_ns, rows.first, rows.end, has[0], has[1] },
-                );
                 return .{ .s = s, .n = @intCast(n), .rows = .{ span[0], span[1], rows.top } };
             }
         }
@@ -1635,13 +1618,12 @@ test "the time of a move with no image counts from the first try, a move with no
     m.from_ns = 1;
     m.start(null);
     try std.testing.expectEqual(@as(u64, 1), m.from_ns);
-    m.drew(1, true, true, 0);
+    m.drew(1, true);
     try std.testing.expect(!m.starved and m.frames == 1 and m.inputs == 3 and m.late == 1);
     try std.testing.expectEqual(1, m.bare);
     try std.testing.expectEqual(m.first, m.worst);
     try std.testing.expectEqual(0, m.load[0]);
     m.shown = .{ 1, 1000 };
-    m.drew(1, false, false, 5001);
+    m.drew(1, false);
     try std.testing.expect(m.frames == 1 and m.more == 1 and m.load[0] > 0);
-    try std.testing.expectEqual([3]u64{ 1, 5, 1 }, m.last);
 }

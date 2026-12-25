@@ -1862,7 +1862,7 @@ test "a posed page scales about its middle with its raised nodes under one shade
     }
 }
 
-test "a posed page damages its area at each change and once at its end, a page at rest nothing" {
+test "a page change damages the page and two route rows, a pose the page at each change and end" {
     const gpa = std.testing.allocator;
     var heap: std.heap.ArenaAllocator = .init(gpa);
     defer heap.deinit();
@@ -1879,67 +1879,6 @@ test "a posed page damages its area at each change and once at its end, a page a
     defer painter.arena.deinit();
     var l: layout.Layout = .{ .gpa = gpa, .texts = undefined };
     defer l.motions.deinit(gpa);
-    var i = fixtures.interact(gpa, .{ .painter = &painter, .layout = &l });
-    const dark: types.Style = .{ .background = .{ 0.1, 0.1, 0.1, 1 } };
-    const list: [2]Node = @splat(fixtures.node("page", .container, &dark));
-    const bar_boxes = [_]layout.Box{fixtures.box(0, 500, 1000, 100, 0)};
-    var boxes = [_]layout.Box{
-        fixtures.box(200, 50, 700, 450, 0),
-        fixtures.box(300, 90, 60, 60, 2000),
-    };
-    for (&boxes) |*box| box.clip = boxes[0].rect;
-    const full = [4]i64{ 200, 50, 700, 450 };
-    const Step = struct { shape: root.Shape = .{}, want: ?[4]i64 = null };
-    for ([_]Step{
-        .{},
-        .{},
-        .{ .shape = .{ .scale = 0.95, .shade = 0.3 }, .want = full },
-        .{ .shape = .{ .scale = 0.9, .shade = 0.6 }, .want = .{ 216, 60, 668, 430 } },
-        .{ .shape = .{ .scale = 0.9, .shade = 0.6 } },
-        .{ .shape = .{ .shade = 0.6 }, .want = full },
-        .{ .want = full },
-        .{},
-    }, 0..) |step, at| {
-        const scenes = [_]root.Scene{
-            .{ .id = 2, .list = list[0..1], .boxes = &bar_boxes },
-            .{ .id = 1, .list = &list, .boxes = &boxes, .shape = step.shape },
-        };
-        target.damaged = 0;
-        try std.testing.expect(painter.begin(&.{}));
-        for (tiers) |tier| for (&scenes) |sc| walk(&i, sc, tier[0], tier[1]);
-        painter.scene.end();
-        try std.testing.expect(!painter.scene.failed);
-        for (l.motions.items) |sent| try painter.animate(sent);
-        l.motions.clearRetainingCapacity();
-        _ = painter.scene.advance(units.clock(.MONOTONIC));
-        canvas.damageAll();
-        if (at == 0) continue;
-        try std.testing.expect(!target.whole);
-        try std.testing.expectEqual(@intFromBool(step.want != null), target.damaged);
-        const want = step.want orelse continue;
-        const got = target.damage[0];
-        const size = got.extent;
-        const seen = [4]i64{ got.offset.x, got.offset.y, size.width, size.height };
-        try std.testing.expectEqual(want, seen);
-    }
-}
-
-test "a page change damages the page and two route rows, not the bar, the edge or the tools" {
-    const gpa = std.testing.allocator;
-    var heap: std.heap.ArenaAllocator = .init(gpa);
-    defer heap.deinit();
-    const a = heap.allocator();
-    const canvas = try fixtures.canvas(a, .{ .width = 1000, .height = 600, .scale = 1 });
-    const target = canvas.target;
-    var painter: @import("../paint/paint.zig").Painter = .{
-        .gpa = gpa,
-        .canvas = canvas,
-        .scene = canvas.scene(0),
-        .arena = .init(gpa),
-        .trace = false,
-    };
-    defer painter.arena.deinit();
-    var l: layout.Layout = .{ .gpa = gpa, .texts = undefined };
     var i = fixtures.interact(gpa, .{ .painter = &painter, .layout = &l });
     const dark: types.Style = .{ .background = .{ 0.1, 0.1, 0.1, 1 } };
     const lit: types.Style = .{ .background = .{ 0.8, 0.6, 0.2, 1 } };
@@ -1996,5 +1935,44 @@ test "a page change damages the page and two route rows, not the bar, the edge o
             const seen = [4]i64{ got.offset.x, got.offset.y, size.width, size.height };
             try std.testing.expectEqual(expected, seen);
         }
+    }
+    i.scenes = &.{};
+    var boxes = [_]layout.Box{
+        fixtures.box(200, 50, 700, 450, 0),
+        fixtures.box(300, 90, 60, 60, 2000),
+    };
+    for (&boxes) |*box| box.clip = boxes[0].rect;
+    const Step = struct { shape: root.Shape = .{}, want: ?[4]i64 = null };
+    for ([_]Step{
+        .{},
+        .{},
+        .{ .shape = .{ .scale = 0.95, .shade = 0.3 }, .want = want[0] },
+        .{ .shape = .{ .scale = 0.9, .shade = 0.6 }, .want = .{ 216, 60, 668, 430 } },
+        .{ .shape = .{ .scale = 0.9, .shade = 0.6 } },
+        .{ .shape = .{ .shade = 0.6 }, .want = want[0] },
+        .{ .want = want[0] },
+        .{},
+    }, 0..) |step, at| {
+        const scenes = [_]root.Scene{
+            .{ .id = 2, .list = bar[0..1], .boxes = bar_boxes[0..1] },
+            .{ .id = 1, .list = page[0..2], .boxes = &boxes, .shape = step.shape },
+        };
+        target.damaged = 0;
+        try std.testing.expect(painter.begin(&.{}));
+        for (tiers) |tier| for (&scenes) |sc| walk(&i, sc, tier[0], tier[1]);
+        painter.scene.end();
+        try std.testing.expect(!painter.scene.failed);
+        for (l.motions.items) |sent| try painter.animate(sent);
+        l.motions.clearRetainingCapacity();
+        _ = painter.scene.advance(units.clock(.MONOTONIC));
+        canvas.damageAll();
+        if (at == 0) continue;
+        try std.testing.expect(!target.whole);
+        try std.testing.expectEqual(@intFromBool(step.want != null), target.damaged);
+        const expected = step.want orelse continue;
+        const got = target.damage[0];
+        const size = got.extent;
+        const seen = [4]i64{ got.offset.x, got.offset.y, size.width, size.height };
+        try std.testing.expectEqual(expected, seen);
     }
 }

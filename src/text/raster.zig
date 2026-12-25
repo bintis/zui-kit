@@ -91,7 +91,7 @@ pub const Place = struct {
     }
 };
 
-fn tableOf(face: ?*c.hb_face_t, tag: *const [4]u8) []const u8 {
+pub fn tableOf(face: ?*const c.hb_face_t, tag: *const [4]u8) []const u8 {
     const blob = c.hb_face_reference_table(face, packTag(tag.*));
     defer c.hb_blob_destroy(blob);
     var length: c_uint = 0;
@@ -192,7 +192,6 @@ pub const Ring = struct {
     data: ?loop.WakerRef = null,
     waits: std.StaticBitSet(capacity) = .empty,
     unread: ?*c.hb_font_t = null,
-    late: [2]u64 = @splat(0),
 
     pub fn post(r: *Ring, gpa: Allocator, job: Job) ?u16 {
         const at = r.head % capacity;
@@ -380,8 +379,7 @@ pub const Ring = struct {
         if (place.file < 0) return true;
         const now_ns = units.clock(.MONOTONIC);
         if (job.asked_ns == 0) job.asked_ns = now_ns;
-        const waited_ns = now_ns -| job.asked_ns;
-        if (waited_ns > read_limit_ns) return true;
+        if (now_ns -| job.asked_ns > read_limit_ns) return true;
         const known = for (r.faces) |open| {
             if (open.font == job.font) break true;
         } else job.data.len == 0;
@@ -399,20 +397,14 @@ pub const Ring = struct {
         if (step != 0 and !place.take(ends[0 .. 2 * step], at)) return false;
         const from: usize = std.mem.readVarInt(u32, ends[0..step], .big);
         const to = std.mem.readVarInt(u32, ends[step..][0..step], .big);
-        held = place.holds(place.data + from * place.scale, (to -| from) * place.scale) and held;
-        if (held and waited_ns != 0) r.late = .{ r.late[0] + 1, @max(r.late[1], waited_ns) };
-        return held;
+        return place.holds(place.data + from * place.scale, (to -| from) * place.scale) and held;
     }
 
     fn endReads(r: *Ring, events: ?*loop.Loop) void {
-        if (r.waits.count() != 0) {
-            const q: *Queue = @fieldParentPtr("glyphs", r);
-            if (q.later == null) q.later = events.?.addTimer(.init(r, rouse)) catch return;
-            return events.?.armAt(q.later.?, units.clock(.MONOTONIC) + look_ns);
-        }
-        const line = "{d} glyphs waited for their parts of the font file, {d} us at most";
-        if (r.late[0] != 0) log.info(line, .{ r.late[0], r.late[1] / 1000 });
-        r.late = @splat(0);
+        if (r.waits.count() == 0) return;
+        const q: *Queue = @fieldParentPtr("glyphs", r);
+        if (q.later == null) q.later = events.?.addTimer(.init(r, rouse)) catch return;
+        events.?.armAt(q.later.?, units.clock(.MONOTONIC) + look_ns);
     }
 
     fn rouse(r: *Ring) void {

@@ -99,7 +99,6 @@ pub const Text = struct {
 
     pub fn trimLayouts(t: *Text, most: usize) void {
         t.shaped = 0;
-        t.atlas.tellOwn();
         const soon = if (t.foreseen) |at| t.turn -% at <= kept_turns else false;
         if (t.atlas.jobs) |q| if (soon) {
             q.glyphs.since = q.glyphs.head;

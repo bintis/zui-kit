@@ -5,9 +5,9 @@ const c = @import("text_c");
 const stacks = @import("../tokens.zig").font;
 const units = @import("../units.zig");
 const zui = @import("zui");
-const packTag = @import("shape.zig").packTag;
 const Job = @import("raster.zig").Job;
 const Place = @import("raster.zig").Place;
+const tableOf = @import("raster.zig").tableOf;
 pub const windows = @import("builtin").os.tag == .windows;
 const page_advice = if (@import("builtin").abi.isAndroid())
     .{std.posix.MADV.RANDOM}
@@ -277,12 +277,10 @@ pub const Fonts = struct {
                 if (comptime @import("builtin").abi.isAndroid()) continue;
                 const face_hb = c.hb_font_get_face(face.hb);
                 for ([_]*const [4]u8{ "CFF2", "CFF ", "glyf" }) |tag| {
-                    const table = c.hb_face_reference_table(face_hb, packTag(tag.*));
-                    defer c.hb_blob_destroy(table);
-                    var length: c_uint = 0;
-                    const at = @intFromPtr(c.hb_blob_get_data(table, &length) orelse continue);
+                    const table = tableOf(face_hb, tag);
+                    const at = @intFromPtr(table.ptr);
                     const first = std.mem.alignForward(usize, at, std.heap.pageSize());
-                    const end = std.mem.alignBackward(usize, at + length, std.heap.pageSize());
+                    const end = std.mem.alignBackward(usize, at + table.len, std.heap.pageSize());
                     const base = @intFromPtr(start);
                     if (first < base or end > base + face.data.len) continue;
                     const size = if (end > first) end - first else continue;
@@ -974,9 +972,7 @@ fn instanced(face: ?*c.hb_face_t, index: c_int) *c.hb_font_t {
 fn drawable(face: ?*const c.hb_face_t) bool {
     var cff = false;
     for ([_]*const [4]u8{ "COLR", "SVG ", "CBDT", "sbix", "CFF ", "CFF2" }, 0..) |tag, at| {
-        const table = c.hb_face_reference_table(face, packTag(tag.*));
-        defer c.hb_blob_destroy(table);
-        if (c.hb_blob_get_length(table) == 0) continue;
+        if (tableOf(face, tag).len == 0) continue;
         if (at < 4) return false;
         cff = true;
     }

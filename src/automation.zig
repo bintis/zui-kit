@@ -65,6 +65,35 @@ fn formatCap(arena: Allocator, scene_id: u32, id: []const u8) Allocator.Error![]
     return std.fmt.allocPrint(arena, "{d}|{s}", .{ scene_id, id });
 }
 
+fn placed(
+    ix: *const interact.Interact,
+    sc: interact.Scene,
+    frame: u32,
+    r: units.Rect,
+    now: u64,
+) units.Rect {
+    const off = ix.rest(sc, frame, .{ 0, 0 }, now);
+    return .{ .x = r.x - off[0], .y = r.y - off[1], .w = r.w, .h = r.h };
+}
+
+fn inSight(ix: *const interact.Interact, sc: interact.Scene, node: usize, now: u64) bool {
+    var row = node;
+    while (sc.list[row].widget != .popup) : (row = sc.list[row].parent) {
+        const up = sc.list[row].parent;
+        if (up == types.none) return true;
+        const held = ix.layout.find(sc.id, sc.list[up].id) orelse continue;
+        if (held.under != 0) break;
+    } else return true;
+    const box = &sc.boxes[row];
+    const rect = placed(ix, sc, box.frame, box.rect, now);
+    var frame = box.frame;
+    while (frame != types.none) : (frame = sc.frames[frame].parent) {
+        const edge = sc.frames[frame].clip orelse continue;
+        if (!rect.meets(placed(ix, sc, sc.frames[frame].parent, edge, now))) return false;
+    }
+    return true;
+}
+
 pub fn execute(
     ix: *interact.Interact,
     arena: Allocator,
@@ -78,10 +107,10 @@ pub fn execute(
             const kind = kindOf(n, hints);
             if (kind.len == 0 or !b.shown) continue;
             if (b.ahead and b.frame == types.none) continue;
-            const shift = ix.rest(sc, b.frame, .{ 0, 0 }, now);
-            const x, const y = .{ b.rect.x - shift[0], b.rect.y - shift[1] };
-            const middle: [2]f32 = .{ x + b.rect.w / 2, y + b.rect.h / 2 };
+            const spot = placed(ix, sc, b.frame, b.rect, now);
+            const middle: [2]f32 = .{ spot.x + spot.w / 2, spot.y + spot.h / 2 };
             if (b.ahead and !ix.framed(sc, b.frame, middle, now)) continue;
+            if (!inSight(ix, sc, at, now)) continue;
             const range = if (n.widget == .range) n.widget.range else null;
             const actions: []const []const u8 = switch (kind[0]) {
                 'n', 't', 'o' => &.{ "press", "edit" },
@@ -106,10 +135,10 @@ pub fn execute(
                     's' => n.label,
                     else => labelOf(sc.list, at),
                 },
-                .x = x,
-                .y = y,
-                .w = b.rect.w,
-                .h = b.rect.h,
+                .x = spot.x,
+                .y = spot.y,
+                .w = spot.w,
+                .h = spot.h,
                 .kind = kind,
                 .enabled = n.enabled,
                 .actions = actions,
@@ -145,13 +174,8 @@ pub fn execute(
         return .{ .refused = .{ .code = "unsupported", .message = act } };
     };
     const amount = std.fmt.parseFloat(f32, work.action.value) catch 0;
-    const shift = ix.rest(ix.scenes[hit.s], box.frame, .{ 0, 0 }, units.clock(.MONOTONIC));
-    const r: units.Rect = .{
-        .x = box.rect.x - shift[0],
-        .y = box.rect.y - shift[1],
-        .w = box.rect.w,
-        .h = box.rect.h,
-    };
+    const now = units.clock(.MONOTONIC);
+    const r = placed(ix, ix.scenes[hit.s], box.frame, box.rect, now);
     const button: u32 = if (op == .context) 3 else 1;
     const p: window.Pointer = .{ .x = r.x + r.w / 2, .y = r.y + r.h / 2, .button = button };
     const sym: u32 = @intFromFloat(@max(0, amount));
@@ -193,6 +217,7 @@ pub fn execute(
 
 const same = std.testing.expectEqualStrings;
 const fixtures = @import("fixtures.zig");
+const listing = @import("layout/list.zig");
 
 fn testHints(n: *const types.Node) Hints {
     return .{
@@ -274,16 +299,59 @@ test "the control catalog lists the shown and enabled controls of the scenes" {
     for (&boxes) |*one| one.* = fixtures.box(0, 0, 9, 9, 0);
     boxes[3].shown = false;
     boxes[4].ahead = true;
-    const scenes = controlList(&list, &boxes);
+    var scenes: [2]interact.Scene = @splat(controlList(&list, &boxes)[0]);
+    scenes[1].id = 12;
     var ix: interact.Interact = undefined;
     ix.scenes = &scenes;
     const res = try execute(&ix, arena.allocator(), .{ .kind = "catalog" }, null);
-    try std.testing.expectEqual(@as(usize, 2), res.catalog.len);
+    try std.testing.expectEqual(@as(usize, 4), res.catalog.len);
     try same("1|go", res.catalog[0].capability);
     try same("Go", res.catalog[0].label);
     try same("button", res.catalog[0].kind);
     try same("1|off", res.catalog[1].capability);
     try std.testing.expect(!res.catalog[1].enabled);
+    try same("12|go", res.catalog[2].capability);
+    try same("12|off", res.catalog[3].capability);
+}
+
+test "the catalog leaves out only a row past the edge that a list builds ahead of its scroller" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var list = [_]types.Node{
+        fixtures.node("pane", .container, &fixtures.plain),
+        fixtures.node("rows", .{ .window_list = listing.flat(9, 0) }, &fixtures.plain),
+        fixtures.button("near"),
+        fixtures.button("past"),
+        fixtures.button("below"),
+    };
+    var boxes: [5]interact.Box = undefined;
+    boxes[0] = fixtures.box(0, 0, 100, 50, 0);
+    for (list[1..], boxes[1..], [_]u32{ 0, 1, 1, 0 }, [_]f32{ 0, 40, 60, 80 }) |*n, *b, up, y| {
+        n.parent, b.* = .{ up, fixtures.box(0, y, 9, 9, 0) };
+        b.frame = 0;
+    }
+    const frames = [_]layout.Frame{.{
+        .tag = 1,
+        .parent = types.none,
+        .node = 0,
+        .clip = .{ .w = 100, .h = 50 },
+        .scroll = true,
+    }};
+    const scenes = [_]interact.Scene{
+        .{ .id = 1, .list = &list, .boxes = &boxes, .frames = &frames },
+    };
+    const l = try layout.Layout.open(std.testing.allocator, undefined);
+    defer l.close();
+    try l.scenes.put(l.gpa, 1, .{});
+    var ix: interact.Interact = undefined;
+    ix.scenes, ix.layout = .{ &scenes, l };
+    const all = [_][]const u8{ "1|near", "1|past", "1|below" };
+    for ([_]u64{ 1, 0 }, [_][]const []const u8{ &.{ all[0], all[2] }, &all }) |under, want| {
+        try l.scenes.getPtr(1).?.map.put(l.gpa, layout.hash(0, "rows"), .{ .under = under });
+        const res = try execute(&ix, arena.allocator(), .{ .kind = "catalog" }, null);
+        try std.testing.expectEqual(want.len, res.catalog.len);
+        for (want, res.catalog) |id, control| try same(id, control.capability);
+    }
 }
 
 test "a control with an active hint carries its active state as the value" {

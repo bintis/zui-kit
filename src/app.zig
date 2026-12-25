@@ -511,11 +511,11 @@ pub const Driver = struct {
         d.rest_step += 1;
         const from_ns = units.clock(.MONOTONIC);
         const calm_ns = from_ns -| d.interact.input_ns;
-        defer d.idled(from_ns);
+        defer d.idle = .{ from_ns, units.clock(.MONOTONIC) };
         const faulted = if (d.trace) units.faults(.thread) else 0;
         switch (d.rest_step) {
             1 => {
-                d.moves.tell(d.callbackNs());
+                d.moves.tell();
                 _ = d.event_arena.reset(arena_keep);
                 _ = d.painter.arena.reset(arena_keep);
                 _ = d.layout.scratch.reset(arena_keep);
@@ -563,11 +563,6 @@ pub const Driver = struct {
         if (if (long) !quiet else !(again or d.painter.shown.drawn)) return;
         d.rest_ns, d.refitting, d.rest_step, d.rested = .{ ns, false, 0, false };
         d.events.arm(d.rest_timer, features.active.rest_ms);
-    }
-
-    fn idled(d: *Driver, from_ns: u64) void {
-        d.idle = .{ from_ns, units.clock(.MONOTONIC) };
-        d.painter.rested_ns += d.idle[1] -| from_ns;
     }
 
     fn storePipelines(d: *Driver) void {
@@ -664,7 +659,7 @@ pub const Driver = struct {
     fn releasePages(d: *Driver) void {
         const from_ns = units.clock(.MONOTONIC);
         d.hoverShown(0);
-        defer d.idled(from_ns);
+        defer d.idle = .{ from_ns, units.clock(.MONOTONIC) };
         const release_cpu = if (d.trace) units.clock(.THREAD_CPUTIME_ID) else 0;
         const release_flt = if (d.trace) units.faults(.thread) else 0;
         defer if (d.trace) std.debug.print("release\tat={d}\tus={d}\tminflt={d}\n", .{
@@ -1078,8 +1073,7 @@ pub const Driver = struct {
             if (tap) d.trail.tellTap(d.tap_ns, marks, d.idle, d.text.atlas.spent);
             d.images.sent(if (tap) d.tap_ns else 0, d.layout.lead_ns);
             d.fed_ns = d.interact.input_ns;
-            const lacking = pointer.lacks(d.interact) or pointer.owes(d.interact);
-            d.moves.drew(ns, d.interact.passing, lacking, d.callbackNs());
+            d.moves.drew(ns, d.interact.passing);
             d.hoverShown(ns);
             d.trail.before, units.parts.due_ns = .{ d.moves.shown, 0 };
         }
@@ -1175,7 +1169,7 @@ pub const Driver = struct {
             if (going) d.events.disarm(t) else d.events.arm(t, release_ms);
     }
 
-    fn callbackNs(d: *const Driver) u64 {
+    pub fn callbackNs(d: *const Driver) u64 {
         return if (@hasField(window.Window, "frames")) d.window.frames.vsync_ns orelse 0 else 0;
     }
 
@@ -1444,7 +1438,7 @@ test "a liquid look is flat with the standard motions until the glass pipeline i
     try std.testing.expectEqualDeep(tokens.look.light, lookOf(&stage, tokens.look.light));
 }
 
-test "a press draws at once in the frame gap, frames wait, a press closes an overlay, a step asks" {
+test "a press, and a move in a motion, draws at once, frames wait, a press closes an overlay" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -1663,38 +1657,6 @@ test "a press draws at once in the frame gap, frames wait, a press closes an ove
     try std.testing.expect(d.paintAhead(units.clock(.MONOTONIC)));
     try std.testing.expect(page.fresh and !touch.stale and !d.stale and !painter.ahead);
     try std.testing.expectEqual(frames, painter.canvas.atlas.textures.frame);
-}
-
-test "a pointer move in a motion draws at once, one time between two steps of the motion" {
-    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    var events: loop.Loop = try .init(std.testing.allocator, .{});
-    defer events.deinit();
-    var win = try fixtures.idleWindow(&events);
-    var painter: paint.Painter = .{
-        .gpa = a,
-        .canvas = undefined,
-        .scene = undefined,
-        .arena = .init(a),
-        .trace = false,
-    };
-    var lay: layout_module.Layout = .{ .gpa = a, .texts = undefined };
-    var touch = fixtures.interact(a, .{ .win = &win, .painter = &painter, .layout = &lay });
-    var stub: StubHost = .{};
-    var d: Driver = .{
-        .gpa = a,
-        .events = loop.EventLoop.from(&events),
-        .host = stub.host(),
-        .window = &win,
-        .painter = &painter,
-        .layout = &lay,
-        .interact = &touch,
-        .frame_arena = .init(a),
-        .event_arena = .init(a),
-        .overlay_arena = .init(a),
-        .ready = true,
-    };
     const Case = struct { more: bool, step_ns: u64, last: interact_module.Images.Why, asks: bool };
     for ([_]Case{
         .{ .more = false, .step_ns = never, .last = .motion, .asks = false },
