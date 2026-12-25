@@ -98,7 +98,7 @@ const Plan = struct {
             .lead = @splat(2 * step + @min(moved, size / 2)),
             .next = if (dragged) 8 else @max(8, @min(moved, size / 2)),
         };
-        const ahead = @max(2 * step, room -| size -| step);
+        const ahead = @max(2 * step + @min(shift, size), room -| size -| step);
         return .{
             .way = if (falls) .down else .up,
             .moved = moved,
@@ -138,6 +138,8 @@ pub const Moves = struct {
     from_ns: u64 = 0,
     cpu_ns: u64 = 0,
     faults: u64 = 0,
+    use: units.ThreadUse = .{},
+    waits: [3]u64 = @splat(0),
     sent_ms: u32 = 0,
     inputs: u32 = 0,
     frames: u32 = 0,
@@ -162,6 +164,7 @@ pub const Moves = struct {
         const now_ms: u32 = @truncate(now_ns / std.time.ns_per_ms);
         m.from_ns, m.sent_ms = .{ now_ns, now_ms -% (sent_ms orelse now_ms) };
         m.cpu_ns, m.faults = .{ units.clock(.THREAD_CPUTIME_ID), units.faults(.thread) };
+        m.use = .now();
         units.parts.start(now_ns, now_ns + slow_us * std.time.ns_per_us);
     }
 
@@ -192,6 +195,10 @@ pub const Moves = struct {
         if (m.frames == 0) m.first = took;
         if (took[0] > m.worst[0]) {
             m.worst = took;
+            const use: units.ThreadUse = .now();
+            m.waits = .{ use.read, use.turns[0], use.turns[1] };
+            const from = [3]u64{ m.use.read, m.use.turns[0], m.use.turns[1] };
+            for (&m.waits, from) |*count, before| count.* -|= before;
             for (&m.parts, units.parts.took.values) |*us, part| us.* = part / std.time.ns_per_us;
         }
         m.late += @intFromBool(took[0] > slow_us);
@@ -210,9 +217,10 @@ pub const Moves = struct {
             "{d} without their rows, {d} more over 1000 us with no new input; the last: lists " ++
             "with rows to come, frame callback us after its input, images after it {any}; the " ++
             "slowest: event, compose, layout, shape, glyph, paint, picture, submit, trace us " ++
-            "{any}", .{
+            "{any}, pages read, sleeps, times put off the CPU {any}", .{
             m.at_ns, m.inputs, m.frames, m.late, m.missed, m.first,
             m.worst, m.load,   m.bare,   m.more, m.last,   m.parts,
+            m.waits,
         });
         m.* = .{};
     }
@@ -1448,6 +1456,19 @@ test "a covered list asks one more frame when its rows move and sends its top ro
         map.getPtr(hash(0, "list")).?.rows = .{ .first = first, .end = first + 13 };
         i.setScenes(&scenes);
         try std.testing.expectEqual(want, mock.rows.?);
+    }
+}
+
+test "a wheel notch finds its rows in the answer to the notch before it" {
+    const seen = [_][2]u64{ .{ 120, 208 }, .{ 176, 272 }, .{ 240, 328 }, .{ 296, 392 } };
+    var was: layout.Rows = .{ .first = 8, .end = 88 };
+    var now: layout.Rows = .{ .first = 64, .end = 152 };
+    var room: u64 = 112;
+    for (seen) |next| {
+        const plan: Plan = .of(was, now, 8, room, false);
+        const got = [2]u64{ now.first - plan.lead[0], now.end + plan.lead[1] };
+        try std.testing.expect(got[0] <= next[0] and next[1] <= got[1]);
+        was, now, room = .{ now, .{ .first = next[0], .end = next[1] }, got[1] - got[0] };
     }
 }
 
