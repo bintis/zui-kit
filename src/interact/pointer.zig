@@ -232,7 +232,9 @@ fn slide(i: *Interact, sc: root.Scene, n: u32, v: f64) void {
     @constCast(&sc.list[n].widget.range).value = v;
     const handler = sc.handler orelse return;
     const live: root.LiveUpdate = .{ .range = .{ .node = &sc.list[n], .value = v } };
-    if (handler.set_live(handler.context, live)) i.redraw();
+    if (handler.set_live(handler.context, live)) return i.redraw();
+    for (i.scenes) |seen| if (seen.handler) |owner| if (owner.context == handler.context)
+        controls.retold(seen.list, seen.boxes);
 }
 
 fn rangeAt(i: *Interact, arena: Allocator, h: Hit) void {

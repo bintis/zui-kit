@@ -104,6 +104,13 @@ pub fn textStyle(n: *const Node) text.Style {
     };
 }
 
+pub fn retold(list: []const Node, boxes: []const Box) void {
+    for (list[0..boxes.len], boxes) |*n, *box| {
+        const sized = n.style.width != null and n.style.height != null;
+        if (sized and n.widget == .text) @constCast(box).text = 0;
+    }
+}
+
 pub fn headStyle(n: *const Node) text.Style {
     var ts = textStyle(n);
     ts.size = 11.5;
@@ -631,6 +638,20 @@ const fixtures = @import("../fixtures.zig");
 
 fn fixture(widget: types.Widget) Node {
     return fixtures.node("", widget, &fixtures.plain);
+}
+
+test "a text of fixed size forgets its text key, a text that sizes itself keeps it" {
+    const sized: types.Style = .{ .width = 34, .height = 16 };
+    const words: types.Widget = .{ .text = "0:00" };
+    const nodes = [_]Node{
+        fixtures.node("fixed", words, &sized),
+        fixtures.node("free", words, &fixtures.plain),
+        fixtures.node("button", .{ .button = "0:00" }, &sized),
+    };
+    var boxes: [nodes.len]Box = @splat(fixtures.box(0, 0, 34, 16, 0));
+    for (&boxes) |*box| box.text = 7;
+    retold(&nodes, &boxes);
+    for (boxes, [_]u64{ 0, 7, 7 }) |box, key| try std.testing.expectEqual(key, box.text);
 }
 
 test "a button text is centered and a text area text wraps from the top" {
