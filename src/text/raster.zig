@@ -162,6 +162,7 @@ pub const Job = struct {
     han: bool = false,
     place: Place = .{},
     asked_ns: u64 = 0,
+    posted_ns: u64 = 0,
     pixels: ?[*]u8 = null,
     box: Box = .{ .left = 0, .top = 0, .w = 0, .h = 0 },
     id: u32 = 0,
@@ -207,6 +208,7 @@ pub const Ring = struct {
         const at = r.head % capacity;
         if (!r.reclaim(gpa, at)) return null;
         r.jobs[at] = job;
+        r.jobs[at].posted_ns = units.clock(.MONOTONIC);
         r.states[at].store(posted, .release);
         r.head +%= 1;
         r.top.store(r.head, .release);
