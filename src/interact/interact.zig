@@ -49,6 +49,7 @@ pub const Handler = struct {
     set_live: *const fn (*anyopaque, LiveUpdate) bool,
     finish_live: *const fn (*anyopaque) ?f64,
     clear_live: *const fn (*anyopaque) void,
+    held: ?*const fn (*anyopaque, *const Node) ?[2]u64 = null,
 };
 
 pub const Scene = struct {
@@ -77,6 +78,7 @@ pub const Sink = struct {
 };
 
 const slow_us = 3000;
+const whole_rows = 128;
 pub const Moves = struct {
     at_ns: u64 = 0,
     from_ns: u64 = 0,
@@ -398,9 +400,10 @@ pub const Interact = struct {
                 const step: u64 = @max(8, wl.per_row);
                 const near_by = if (moved < size) step else 0;
                 const lead = if (past) near_by else 2 * step + @min(moved, size / 2);
-                const lo = rows.first -| lead;
+                const few = !past and wl.total <= whole_rows;
+                const lo = if (few) 0 else rows.first -| lead;
                 const extra: u64 = if (past) 0 else 16 -| rows.first;
-                const hi = @min(wl.total, rows.end +| lead +| extra);
+                const hi = if (few) wl.total else @min(wl.total, rows.end +| lead +| extra);
                 const built = if (node.end > n + 1) sc.list[node.end - 1].row + 1 else 0;
                 const covered = built != 0 and sc.list[n + 1].row <= rows.first and
                     rows.end <= built;

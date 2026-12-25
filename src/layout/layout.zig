@@ -1594,6 +1594,7 @@ pub const Ctx = struct {
             next.space = .{ pass.space[0] + scroll[0], pass.space[1] + scroll[1] };
             c.boxes[i].away = c.entry(i).away;
         }
+        const eye, var seen = .{ next.clip, next.cull };
         if (n.widget == .window_list and n.widget.window_list.columns.len > 0 and !s.row) {
             const below = pad[0] + @max(0, head_band - scroll[1]);
             var body = shown;
@@ -1610,10 +1611,10 @@ pub const Ctx = struct {
             next.frame = c.scrolled(i, frame, next.local, next.round);
             next.local = unbounded;
             next.cull = list.reach(next.cull, c.entry(i), false);
+            seen = list.reach(seen, c.entry(i), false);
         }
         if (n.widget == .window_list) {
             const e = c.entry(i);
-            const seen = next.cull;
             const lo = seen.y - shown.y;
             const hi = seen.y + seen.h - shown.y;
             const across = s.row and !s.wrap;
@@ -1632,7 +1633,6 @@ pub const Ctx = struct {
                 r = .{ @min(r[0], c.all[kid].row), @max(r[1], c.all[kid].row + 1) };
             };
             const full = !scrolling and fl.geo.total <= 64;
-            const eye = next.clip;
             const box = c.sc.map.getPtr(c.scroller(next.frame));
             const lag = if (box) |b| if (b.glide[a].active) 0 else b.scroll[a] - b.base[a] else 0;
             const near = (if (across) eye.x - shown.x else eye.y - shown.y) + off + lag;

@@ -485,6 +485,17 @@ test "a scroll past the built rows asks for the new rows before the layout and n
     try std.testing.expect(pointer.rowsDue(&i, pointer.rows_ns) == null);
     i.drag.axis, i.waited_ns = .{ 1, pointer.rows_ns };
     try std.testing.expect(pointer.rowsDue(&i, 0) == null);
+    const View = struct {
+        fn held(_: *anyopaque, _: *const Node) ?[2]u64 {
+            return .{ 400, 600 };
+        }
+    };
+    scenes[0].handler.?.held = View.held;
+    for ([_]bool{ false, true }) |news| {
+        stub.stale, i.stale, i.waited_ns = .{ news, false, 0 };
+        try std.testing.expectEqual(news, pointer.rowsDue(&i, 0) == null);
+        try std.testing.expectEqual(news, i.stale);
+    }
 }
 
 fn heldRows(l: *Layout, a: Allocator, first: u64, count: u32) ![]const Box {
@@ -789,6 +800,13 @@ test "an absolute node inside the column header band scrolls away with the list"
     l.scrollTo(1, "list", .{ 0, 20 }, 0);
     const scrolled = arranged(&l, arena.allocator(), &all);
     try fixtures.expectRect(.{ .x = 164, .y = -17.5, .w = 28, .h = 28 }, scrolled[12].rect);
+    l.stale = false;
+    l.scrollTo(1, "list", .{ 0, 270 }, 0);
+    try std.testing.expect(l.stale and l.foresee(0));
+    const told = l.rows(1, "list").?;
+    try std.testing.expectEqual(5, told.first);
+    _ = arranged(&l, arena.allocator(), &all);
+    try std.testing.expectEqual(told, l.rows(1, "list").?);
 }
 
 test "a popup that a secondary press on its parent opened sits at the pointer until it closes" {

@@ -814,9 +814,28 @@ pub fn rowsDue(i: *Interact, now_ns: u64) ?u64 {
     const until_ns = i.input_ns +| rows_ns;
     const late = now_ns >= until_ns or (i.drag.axis != null and i.waited_ns >= rows_ns);
     if (i.layout.stale and i.layout.foresee(now_ns)) i.setScenes(i.scenes);
+    if (i.layout.stale) takeRows(i);
     if (i.layout.stale and !late) return if (lacks(i)) until_ns else null;
     _ = waitsRows(i);
     return null;
+}
+
+fn takeRows(i: *Interact) void {
+    for (i.scenes) |sc| {
+        const h = sc.handler orelse continue;
+        const held = h.held orelse continue;
+        if (!h.is_dirty(h.context)) continue;
+        for (sc.list) |*node| if (node.widget == .window_list) {
+            const e = i.layout.find(sc.id, node.id) orelse continue;
+            const have = held(h.context, node) orelse continue;
+            if (std.meta.eql(e.have, have)) continue;
+            const since_us = (units.clock(.MONOTONIC) -| i.input_ns) / std.time.ns_per_us;
+            const line = "rows {any} of {s} came before the input and wait for a compose, " ++
+                "{any} composed, {d} us after the input";
+            log.info(line, .{ have, node.id, e.have, since_us });
+            e.have, i.stale = .{ have, true };
+        };
+    }
 }
 
 pub fn waitsRows(i: *Interact) bool {
