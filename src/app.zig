@@ -175,6 +175,7 @@ pub const Driver = struct {
     rest_ns: u64 = 0,
     wide_ns: u64 = never,
     widened: bool = false,
+    aside: bool = false,
     tap_ns: u64 = never,
     trail: trace_lines.Trail = .{},
     insets: [4]f32 = @splat(0),
@@ -684,7 +685,8 @@ pub const Driver = struct {
         const owed = d.widened;
         const left_ns = i.input_ns +| aside_ns -| from_ns;
         const waits = left_ns > 0 and !owed and !d.hidden and !d.detached;
-        if (waits and !i.keyed and !pointer.overView(i)) return d.armRelease(loop.ceilMs(left_ns));
+        d.aside = waits and !i.keyed and !pointer.overView(i);
+        if (d.aside) return d.armRelease(loop.ceilMs(left_ns));
         const calm = !owed and !d.stale and !i.stale and !d.layout.stale;
         const again = d.wide_ns != i.input_ns;
         d.widened = !d.hidden and !d.detached and (owed or d.layout.widen(again));
@@ -737,6 +739,11 @@ pub const Driver = struct {
         for (&d.layout.insets, d.insets) |*to, from| to.* = from / zoom;
         const k = d.keyboard;
         d.layout.keyboard = .{ .x = k.x / zoom, .y = k.y / zoom, .w = k.w / zoom, .h = k.h / zoom };
+    }
+
+    fn releaseMs(d: *const Driver) u64 {
+        const near = d.aside and d.interact.hover_ns == 0 and pointer.overView(d.interact);
+        return if (near) blank_frame_ms else release_ms;
     }
 
     fn armRelease(d: *Driver, ms: u64) void {
@@ -883,6 +890,8 @@ pub const Driver = struct {
             if (d.stale and d.interact.passing) d.stale, d.interact.stale = .{ false, true };
         }
         d.interact.event(arena, scaled);
+        d.aside = d.aside and event == .motion;
+        if (d.aside) d.armRelease(d.releaseMs());
         const hovered = d.interact.hover_ns != 0;
         const steps = d.painter.moving() or d.painter.shown.step_ns != never;
         if (event == .motion and !d.interact.down and steps and d.images.last != .hover) {
@@ -1205,7 +1214,7 @@ pub const Driver = struct {
         d.interact.hover_ns = 0;
         d.moves.from_ns, d.moves.starved = .{ 0, false };
         if (d.release_timer) |t|
-            if (going) d.events.disarm(t) else d.events.arm(t, release_ms);
+            if (going) d.events.disarm(t) else d.events.arm(t, d.releaseMs());
     }
 
     pub fn callbackNs(d: *const Driver) u64 {
@@ -1823,6 +1832,10 @@ test "a wider area at rest waits for rows not held yet, no answer and a new inpu
         touch.input_ns = units.clock(.MONOTONIC);
         d.releasePages();
         try std.testing.expect(!d.widened and !lay.stale and !touch.stale);
+        for ([_]f32{ 100, 450 }, [_]u64{ blank_frame_ms, release_ms }) |x, ms| {
+            touch.point = .{ x, 10 };
+            try std.testing.expectEqual(ms, d.releaseMs());
+        }
         touch.input_ns = 0;
         d.releasePages();
         try std.testing.expect(d.widened and lay.rows(1, "list").?.end > 20);
