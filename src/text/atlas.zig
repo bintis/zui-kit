@@ -525,14 +525,18 @@ test "a draw takes each glyph from the job of its text, also after a rest, and k
         defer t.close();
         var q: paint.decoder.Queue = .{ .gpa = gpa, .data = loop.WakerRef.from(waker) };
         if (helped) t.atlas.jobs = &q;
-        for ([_][]const u8{ "B", "l", "u", "e" }, &looks) |letter, *look| {
-            if (t.measure(letter, 500, &.{})[0] == 0) return error.SkipZigTest;
+        for ([_][]const u8{ "B", "l", "u", "e" }, &looks, 0..) |letter, *look, at| {
+            const style: @import("text.zig").Style = .{ .wrap = at % 2 == 1 };
+            const room: units.Rect = .{ .w = 500, .h = 40 };
+            if (t.measure(letter, 500, &style)[0] == 0) return error.SkipZigTest;
             t.trim(false);
             t.foreseen = t.turn;
-            _ = t.measure(letter, 500, &.{});
+            t.postAs(0, letter, room, &style);
+            const held = t.layouts.count();
             _ = q.glyphs.serve(gpa, null, &q);
             _ = units.takeWork();
-            t.draw(letter, .{ .w = 500, .h = 40 }, &.{});
+            t.draw(letter, room, &style);
+            try testing.expectEqual(held, t.layouts.count());
             const work = units.takeWork();
             const own: u64 = @intFromBool(!helped);
             try testing.expectEqual([2]u64{ 1, own }, [2]u64{ work.new_glyphs, work.own });

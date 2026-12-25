@@ -18,6 +18,7 @@ const Allocator = std.mem.Allocator;
 const Style = text.Style;
 const Rect = text.Rect;
 const Held = std.HashMapUnmanaged(u64, *Layout, units.Hashed, 80);
+const Fitted = struct { *Layout, ?lines.Cut };
 const kept_turns = 4;
 const ahead_most = 32;
 
@@ -309,9 +310,13 @@ pub const Text = struct {
         const single = style.writing_mode == .horizontal and !style.wrap;
         const l, const cut = t.fitted(base, bytes, .{ width, 0 }, single, style) orelse
             return .{ 0, 0 };
-        const soon = t.foreseen == t.turn;
-        if (soon or t.layouts.count() != count) t.atlas.post(l, style.size, soon);
+        t.postNew(l, style.size, count);
         return .{ if (cut) |part| part.width else l.width, l.height };
+    }
+
+    fn postNew(t: *Text, l: *const Layout, size: f32, count: u32) void {
+        const soon = t.foreseen == t.turn;
+        if (soon or t.layouts.count() != count) t.atlas.post(l, size, soon);
     }
 
     fn fitted(
@@ -321,7 +326,7 @@ pub const Text = struct {
         box: [2]f32,
         loose: bool,
         style: *const Style,
-    ) ?struct { *Layout, ?lines.Cut } {
+    ) ?Fitted {
         if (loose) {
             const l = t.laid(base, bytes, std.math.inf(f32), 0, style) orelse return null;
             if (lines.fit(l, box, style.wrap)) |cut| return .{ l, cut };
@@ -333,13 +338,24 @@ pub const Text = struct {
         t.drawAs(0, bytes, rect, style);
     }
 
-    pub fn drawAs(t: *Text, key: u64, bytes: []const u8, rect: Rect, style: *const Style) void {
-        const alpha = style.color[3] * style.alpha;
-        if (bytes.len == 0 or !(rect.w > 0) or !(rect.h > 0) or !(alpha > 0)) return;
+    fn fittedIn(t: *Text, key: u64, bytes: []const u8, rect: Rect, style: *const Style) ?Fitted {
+        if (bytes.len == 0 or !(rect.w > 0) or !(rect.h > 0)) return null;
         const base = if (key != 0) key else styleKey(bytes, style);
         const flat = style.writing_mode == .horizontal;
         const box: [2]f32 = if (flat) .{ rect.w, rect.h } else .{ rect.h, rect.w };
-        const l, const cut = t.fitted(base, bytes, box, flat, style) orelse return;
+        return t.fitted(base, bytes, box, flat, style);
+    }
+
+    pub fn postAs(t: *Text, key: u64, bytes: []const u8, rect: Rect, style: *const Style) void {
+        const count = t.layouts.count();
+        const l, _ = t.fittedIn(key, bytes, rect, style) orelse return;
+        t.postNew(l, style.size, count);
+    }
+
+    pub fn drawAs(t: *Text, key: u64, bytes: []const u8, rect: Rect, style: *const Style) void {
+        const alpha = style.color[3] * style.alpha;
+        if (!(alpha > 0)) return;
+        const l, const cut = t.fittedIn(key, bytes, rect, style) orelse return;
         const shift = if (cut) |part| lines.indent(style, rect.w, part.width) else 0;
         var color = style.color;
         color[3] = alpha;

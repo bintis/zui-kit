@@ -196,11 +196,8 @@ fn readUntil(i: *root.Interact, until_ns: u64) bool {
 }
 
 fn shapeOne(i: *root.Interact, node: *const Node, box: *const layout.Box) void {
-    const style = controls.textStyle(node);
-    if (style.wrap) return;
-    const fits = style.alignment == .start;
-    const room = if (fits) controls.textRect(node, box).w else std.math.inf(f32);
-    _ = i.texts.measureAs(box.text, node.label, room, &style);
+    if (node.widget == .text_area) return;
+    i.texts.postAs(box.text, node.label, controls.textRect(node, box), &controls.textStyle(node));
 }
 
 fn shapeAll(i: *root.Interact, sc: root.Scene) void {
