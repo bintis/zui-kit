@@ -69,6 +69,16 @@ pub const Place = struct {
         return place;
     }
 
+    pub fn span(place: Place, id: u32) ?[2]usize {
+        var ends: [8]u8 = @splat(0);
+        const step: usize = place.step;
+        const at = place.offsets + id * step;
+        if (step != 0 and !place.take(ends[0 .. 2 * step], at)) return null;
+        const from: usize = std.mem.readVarInt(u32, ends[0..step], .big);
+        const to = std.mem.readVarInt(u32, ends[step..][0..step], .big);
+        return .{ place.data + from * place.scale, (to -| from) * place.scale };
+    }
+
     fn take(place: Place, out: []u8, at: usize) bool {
         const linux = std.os.linux;
         const part = [1]linux.iovec{.{ .base = out.ptr, .len = out.len }};
@@ -391,13 +401,8 @@ pub const Ring = struct {
             held = place.holds(at, table.len) and held;
         };
         if (!held) r.unread = job.font;
-        var ends: [8]u8 = @splat(0);
-        const step: usize = place.step;
-        const at = place.offsets + job.id * step;
-        if (step != 0 and !place.take(ends[0 .. 2 * step], at)) return false;
-        const from: usize = std.mem.readVarInt(u32, ends[0..step], .big);
-        const to = std.mem.readVarInt(u32, ends[step..][0..step], .big);
-        return place.holds(place.data + from * place.scale, (to -| from) * place.scale) and held;
+        const from, const size = place.span(job.id) orelse return false;
+        return place.holds(from, size) and held;
     }
 
     fn endReads(r: *Ring, events: ?*loop.Loop) void {

@@ -190,6 +190,9 @@ pub const Atlas = struct {
         const own_ns = units.clock(.MONOTONIC) -| from_ns;
         a.spent += own_ns;
         paint.Painter.work[2] += own_ns;
+        const line = "an own glyph took {d} us: glyph {d}, size {d}, letters read to {d}, {s}";
+        if (own_ns > std.time.ns_per_ms)
+            log.info(line, .{ own_ns / std.time.ns_per_us, id, size, face.letter, face.path });
         if (units.meter.on) units.work.own_ns += own_ns;
         return slot;
     }

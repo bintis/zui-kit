@@ -153,6 +153,7 @@ pub const Text = struct {
         _ = t.fonts.closeIdle();
         t.atlas.pixels.clearAndFree(t.gpa);
         t.atlas.outline.deinit(t.gpa);
+        t.fonts.readLetters();
         t.fonts.release();
         _ = t.scratch.reset(.free_all);
     }
