@@ -694,14 +694,20 @@ pub fn relight(
         const hot = bare or c.hovered(@intCast(n), h.ancestor);
         if (hot == s.hovered and !s.hover.active) continue;
         const z = if (node.style.paint) |p| p.z_index else 0;
-        const lifts = h.translation != null or h.z_index != z;
-        if (lifts or m.exiting or m.timeline != null) return false;
-        if (!go) continue;
+        if (h.z_index != z or m.exiting or m.timeline != null) return false;
+        if (!go) {
+            if (h.translation) |by| if (!rides(l, nodes[n..node.end], by)) return false;
+            continue;
+        }
+        const was = s.view(m, node.style, motion.far_ms, l.reduced).translation;
         const when: motion.Moment = .{ .now = c.now, .reduced = l.reduced, .hovered = hot };
         const pose = s.step(m, node.style, s.aimed(), when);
         const calm = pose.active == 0;
         const goal = if (calm) pose else s.view(m, node.style, motion.far_ms, l.reduced);
         c.launch(s, m, .{ pose, goal }, c.sinkOf(node));
+        const to = goal.translation;
+        if (!std.meta.eql(was, to))
+            carry(sc.frames.items, nodes, boxes, n, .{ to[0] - was[0], to[1] - was[1] });
         if (!boxes[n].shown) s.sent = .{};
         for (n..node.end) |k| {
             const up = nodes[k].parent;
@@ -711,6 +717,48 @@ pub fn relight(
     };
     bringIn(l, scene, nodes, boxes, at_ns);
     return true;
+}
+
+fn rides(l: *const layout.Layout, nodes: []const types.Node, by: [2]f32) bool {
+    const even = l.snap(by[0]) == by[0] and l.snap(by[1]) == by[1];
+    for (nodes) |*node| {
+        const s = node.style;
+        if (node.widget == .popup or node.widget == .window_list) return false;
+        if (s.scroll_x or s.scroll_y or s.sticky != null or s.drag_close) return false;
+        if (s.rotation != null and !even) return false;
+    }
+    return true;
+}
+
+fn roomOf(nodes: []const types.Node, boxes: []const layout.Box, n: usize) units.Rect {
+    const up = nodes[n].parent;
+    const local = boxes[up].local;
+    return if (nodes[up].style.clip) local.overlap(boxes[up].rect) else local;
+}
+
+fn carry(
+    frames: []layout.Frame,
+    nodes: []const types.Node,
+    boxes: []layout.Box,
+    n: usize,
+    by: [2]f32,
+) void {
+    const end = nodes[n].end;
+    for (boxes[n..end], n..) |*box, k| {
+        box.rect.x += by[0];
+        box.rect.y += by[1];
+        if (k == n) continue;
+        const up = nodes[k].parent;
+        const clip = boxes[up].clip;
+        box.clip = if (nodes[up].style.clip) clip.overlap(boxes[up].rect) else clip;
+        if (nodes[k].style.motion == null) box.local = roomOf(nodes, boxes, k);
+    }
+    for (frames) |*f| if (f.node >= n and f.node < end) {
+        if (f.motion and f.node != n) f.clip = layout.bounded(roomOf(nodes, boxes, f.node));
+        if (f.motion) continue;
+        f.pivot[4] += by[0];
+        f.pivot[5] += by[1];
+    };
 }
 
 fn bringIn(

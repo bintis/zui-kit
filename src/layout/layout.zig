@@ -198,7 +198,7 @@ const Pass = struct {
     unstuck: bool = false,
 };
 
-fn bounded(r: Rect) ?Rect {
+pub fn bounded(r: Rect) ?Rect {
     return if (r.w >= unbounded.w) null else r;
 }
 
