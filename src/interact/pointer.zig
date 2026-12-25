@@ -49,6 +49,7 @@ pub const Drag = struct {
 pub const rows_ns = 1700 * std.time.ns_per_us;
 pub const covers_ns = 2 * std.time.ns_per_ms;
 pub const answer_ns = 1500 * std.time.ns_per_us;
+pub const spread_ns = 800 * std.time.ns_per_us;
 pub const bare_ns = 32 * std.time.ns_per_ms;
 const edge_zone = [2]f32{ -1, 8 };
 const move_slop: f32 = 4;

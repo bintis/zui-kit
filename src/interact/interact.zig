@@ -79,6 +79,7 @@ pub const Sink = struct {
 
 const slow_us = 3000;
 const whole_rows = 128;
+const rouse_ns = 200 * std.time.ns_per_us;
 pub const Moves = struct {
     at_ns: u64 = 0,
     from_ns: u64 = 0,
@@ -535,6 +536,21 @@ pub const Interact = struct {
         return if (units.clock(.MONOTONIC) < until_ns) until_ns else null;
     }
 
+    pub fn rouse(i: *Interact) void {
+        if (i.texts.fonts.inked or i.texts.fonts.owed_ns != 0) return;
+        const until_ns = units.clock(.MONOTONIC) +| rouse_ns;
+        for ([_]bool{ true, false }) |listed| for (i.scenes) |sc| {
+            var end: usize = 0;
+            for (sc.list[0..sc.boxes.len], sc.boxes, 0..) |*node, *box, n| {
+                if (node.widget == .window_list) end = @max(end, node.end);
+                if ((n < end) != listed or !box.shown or box.hidden) continue;
+                if (!controls.labelled(node) or node.widget == .text_area) continue;
+                if (units.clock(.MONOTONIC) >= until_ns) return;
+                i.texts.rouse(node.label, &controls.textStyle(node));
+            }
+        };
+    }
+
     pub fn redraw(i: *Interact) void {
         i.stale = true;
         i.win.requestFrame(0);
@@ -777,6 +793,27 @@ test "a point on the top left edge is inside and a point on the bottom right edg
     try std.testing.expect(inside(r, .{ 19.5, 19.5 }));
     try std.testing.expect(!inside(r, .{ 20, 15 }));
     try std.testing.expect(!inside(r, .{ 15, 9 }));
+}
+
+test "a wait for an answer shapes shown texts again, one time after each release of the fonts" {
+    const t = try Text.open(std.testing.allocator, undefined);
+    defer t.close();
+    var list = [_]Node{fixtures.button("go")};
+    list[0].label = "Go";
+    const boxes = [_]Box{fixtures.box(0, 0, 40, 20, 0)};
+    var i = fixtures.interact(std.testing.allocator, .{
+        .texts = t,
+        .scenes = &.{.{ .id = 1, .list = &list, .boxes = &boxes }},
+    });
+    for (0..2) |_| {
+        i.rouse();
+        try std.testing.expect(t.fonts.inked and t.layouts.count() == 0);
+        const chains = t.fonts.chains.items.len;
+        i.rouse();
+        try std.testing.expectEqual(chains, t.fonts.chains.items.len);
+        t.fonts.release();
+        try std.testing.expect(!t.fonts.inked and t.fonts.owed_ns == 0);
+    }
 }
 
 test "hit gives the node of the highest layer under the point; on one layer the later node wins" {

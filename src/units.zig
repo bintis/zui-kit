@@ -311,12 +311,26 @@ pub fn faults(scope: enum { process, thread, disk }) u64 {
     if (scope != .process) parts.saw(@intCast(usage.majflt));
     return @intCast(usage.majflt + if (scope == .disk) 0 else usage.minflt);
 }
-pub fn switches() [2]u64 {
-    if (builtin.os.tag != .linux) return @splat(0);
-    var usage: linux.rusage = undefined;
-    if (linux.errno(linux.getrusage(linux.rusage.THREAD, &usage)) != .SUCCESS) return @splat(0);
-    return .{ @intCast(usage.nvcsw), @intCast(usage.nivcsw) };
-}
+pub const ThreadUse = struct {
+    cpu_us: u64 = 0,
+    pages: u64 = 0,
+    read: u64 = 0,
+    turns: [2]u64 = @splat(0),
+
+    pub fn now() ThreadUse {
+        if (builtin.os.tag != .linux) return .{};
+        var usage: linux.rusage = undefined;
+        const rc = linux.getrusage(linux.rusage.THREAD, &usage);
+        if (linux.errno(rc) != .SUCCESS) return .{};
+        const seconds: i64 = usage.utime.sec + usage.stime.sec;
+        return .{
+            .cpu_us = @intCast(seconds * std.time.us_per_s + usage.utime.usec + usage.stime.usec),
+            .pages = @intCast(usage.minflt + usage.majflt),
+            .read = @intCast(usage.majflt),
+            .turns = .{ @intCast(usage.nvcsw), @intCast(usage.nivcsw) },
+        };
+    }
+};
 pub fn shortTurns() void {
     if (builtin.os.tag != .linux or builtin.abi.isAndroid()) return;
     var turn: linux.sched_attr = .{};

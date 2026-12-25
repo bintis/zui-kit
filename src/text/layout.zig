@@ -21,6 +21,8 @@ const Held = std.HashMapUnmanaged(u64, *Layout, units.Hashed, 80);
 const Fitted = struct { *Layout, ?lines.Cut };
 const kept_turns = 4;
 const ahead_most = 32;
+const cold_ns = 20 * std.time.ns_per_us;
+const slow_ns = std.time.ns_per_ms;
 
 pub const Text = struct {
     gpa: Allocator,
@@ -237,9 +239,15 @@ pub const Text = struct {
             return held;
         };
         const was = units.meter.enter(.shape);
+        const use: units.ThreadUse = .now();
+        const opened = t.fonts.opened;
         const from_ns = units.clock(.MONOTONIC);
+        var shape_ns: u64 = 0;
         defer {
-            paint.Painter.work[11] += units.clock(.MONOTONIC) -| from_ns;
+            const took_ns = units.clock(.MONOTONIC) -| from_ns;
+            paint.Painter.work[11] += took_ns;
+            paint.Painter.work[14] += shape_ns;
+            if (took_ns >= cold_ns) t.tellCold(use, opened, .{ took_ns, shape_ns }, bytes.len);
             _ = units.meter.enter(was);
         }
         if (near == null) units.note("miss_new") else units.note("miss_limit");
@@ -255,6 +263,7 @@ pub const Text = struct {
             paint.Painter.work[1] += 1;
             if (!std.unicode.utf8ValidateSlice(bytes)) return null;
             const shaped = shape.shape(&t.fonts, t.buffer, arena, bytes, style) catch return null;
+            shape_ns = units.clock(.MONOTONIC) -| from_ns;
             const paragraph = shaped orelse return null;
             const kept = lines.keep(t.gpa, &paragraph) catch return null;
             kept.early = t.fonts.wanted_n != 0;
@@ -280,6 +289,42 @@ pub const Text = struct {
             return null;
         };
         return built;
+    }
+
+    fn tellCold(
+        t: *const Text,
+        before: units.ThreadUse,
+        opened: [3]u64,
+        took: [2]u64,
+        size: usize,
+    ) void {
+        const now: units.ThreadUse = .now();
+        paint.Painter.work[15] += now.pages -| before.pages;
+        if (took[0] < slow_ns) return;
+        const us = std.time.ns_per_us;
+        const line = "a text layout of {d} bytes took {d} us, {d} to shape, cpu {d}, " ++
+            "{d} sleeps, {d} times put off the CPU, {d} pages in, {d} read; " ++
+            "{d} fonts opened in {d} us, {d} us until their files were mapped";
+        std.log.scoped(.text).info(line, .{
+            size,
+            took[0] / us,
+            took[1] / us,
+            now.cpu_us -| before.cpu_us,
+            now.turns[0] -| before.turns[0],
+            now.turns[1] -| before.turns[1],
+            now.pages -| before.pages,
+            now.read -| before.read,
+            t.fonts.opened[0] - opened[0],
+            (t.fonts.opened[1] - opened[1]) / us,
+            (t.fonts.opened[2] - opened[2]) / us,
+        });
+    }
+
+    pub fn rouse(t: *Text, bytes: []const u8, style: *const Style) void {
+        if (!(style.size > 0) or !std.unicode.utf8ValidateSlice(bytes)) return;
+        _ = t.scratch.reset(.retain_capacity);
+        const arena = t.scratch.allocator();
+        _ = shape.shape(&t.fonts, t.buffer, arena, bytes, style) catch null;
     }
 
     fn area(t: *Text, bytes: []const u8, width: f32, height: f32, style: *const Style) ?*Layout {

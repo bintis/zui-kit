@@ -104,7 +104,7 @@ pub const Painter = struct {
     parked: u64 = 0,
     stage: Stage = .{},
 
-    pub threadlocal var work: [14]u64 = @splat(0);
+    pub threadlocal var work: [18]u64 = @splat(0);
 
     pub fn open(gpa: Allocator, trace: bool, win: *window.Window) paint.Error!*Painter {
         const surface = win.surface();
@@ -273,7 +273,8 @@ pub const Painter = struct {
             "text layouts {d}, glyphs {d}, cover reads {d}; the paint: {d} to ask for covers, " ++
             "{d} for {d} pictures, {d} to end the scenes, pages in {d}, " ++
             "{d} nodes drawn, {d} out of view, {d} groups, {d} items, {d} eased, " ++
-            "{d} us for {d} icon parts";
+            "{d} us for {d} icon parts; of the text layouts {d} us to shape, {d} pages in the " ++
+            "slow ones; {d} us for the {d} pictures over 20 us";
         std.log.scoped(.app).info(line, .{
             p.image[1],
             all_us,
@@ -299,6 +300,10 @@ pub const Painter = struct {
             held.eased.items.len,
             use[12] / us,
             use[13],
+            use[14] / us,
+            use[15],
+            use[16] / us,
+            use[17],
         });
     }
 
@@ -922,8 +927,13 @@ pub const Painter = struct {
             key = rest.next() orelse break false;
         };
         if (ready) p.canvas.atlas.textures.keep(key, p.levels[p.top].home);
-        work[5] += units.clock(.MONOTONIC) -| from_ns;
+        const took_ns = units.clock(.MONOTONIC) -| from_ns;
+        work[5] += took_ns;
         work[6] += 1;
+        if (took_ns > 20 * std.time.ns_per_us) {
+            work[16] += took_ns;
+            work[17] += 1;
+        }
         _ = units.meter.enter(was);
         if (p.trace) p.tracePicture(key, dest, ready);
         const arena = p.arena.allocator();

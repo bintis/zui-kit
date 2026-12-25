@@ -59,7 +59,7 @@ pub fn again(i: *root.Interact) void {
     const hidden = if (@hasField(@TypeOf(i.win.*), "hidden")) i.win.hidden else false;
     const was = .{ i.arrival or hidden or !decoder.enabled, i.owed };
     i.arrival, i.owed = .{ false, true };
-    if (!hidden) for (i.scenes) |sc| asks(i, sc, false);
+    if (!hidden) asks(i, i.scenes, false);
     if (i.arrival) {
         const since_us = (units.clock(.MONOTONIC) -| i.input_ns) / std.time.ns_per_us;
         log.info("covers read between two paints, {d} us after the input", .{since_us});
@@ -103,18 +103,19 @@ pub fn missing(i: *root.Interact, scene: u32, node: *const Node) void {
     missing(i, scene, node);
 }
 
-fn asks(i: *root.Interact, sc: root.Scene, shut: bool) void {
-    const past = i.passing and i.drag.axis != null and onScene(i.press, sc.id);
-    if (past or sc.boxes.len == 0) return;
-    for ([_]bool{ false, true }) |ahead| for (sc.list, sc.boxes) |*node, *box| {
-        if (!box.shown or box.hidden or box.ahead != ahead) continue;
-        if (ahead and urlsOf(node).buffer.len != 0 and (i.hopped or putsOff(i))) {
-            i.hopped = true;
-            return;
-        }
-        if (!i.hopped and !shut) missing(i, sc.id, node) else if (!reads(i, node)) {
-            if (shut) i.hopped, i.painter.left_ns = .{ true, i.painter.covers_until_ns };
-            return;
+fn asks(i: *root.Interact, scenes: []const root.Scene, shut: bool) void {
+    for ([_]bool{ false, true }) |ahead| for (scenes) |sc| {
+        if (i.passing and i.drag.axis != null and onScene(i.press, sc.id)) continue;
+        for (sc.list[0..sc.boxes.len], sc.boxes) |*node, *box| {
+            if (!box.shown or box.hidden or box.ahead != ahead) continue;
+            if (urlsOf(node).buffer.len != 0 and (ahead and i.hopped or putsOff(i, ahead))) {
+                i.hopped = true;
+                if (ahead) return;
+            }
+            if (!i.hopped and !shut) missing(i, sc.id, node) else if (!reads(i, node)) {
+                if (shut) i.hopped, i.painter.left_ns = .{ true, i.painter.covers_until_ns };
+                break;
+            }
         }
     };
 }
@@ -124,10 +125,14 @@ fn runs(i: *const root.Interact) bool {
     return i.glided_ns == i.input_ns or i.gap_ns <= lead_ns + lead_ns / 2;
 }
 
-fn putsOff(i: *const root.Interact) bool {
-    const moves = i.drag.axis != null or runs(i);
+fn putsOff(i: *const root.Interact, ahead: bool) bool {
+    if (!i.painter.answers) return false;
+    const drags = i.drag.axis != null;
+    if (!ahead and (drags or i.gap_ns > i.layout.lead_ns / 2 * 3)) return false;
+    const share: u64 = if (drags or runs(i)) 10 else 5;
+    const room_ns = if (ahead) ptr.covers_ns / share else ptr.spread_ns;
     const ran_ns = units.clock(.MONOTONIC) -| i.painter.begun_ns;
-    return moves and i.painter.answers and ran_ns -% ptr.covers_ns / 10 < ptr.covers_ns;
+    return ran_ns -% room_ns < ptr.covers_ns;
 }
 
 fn reads(i: *root.Interact, node: *const Node) bool {
@@ -137,7 +142,7 @@ fn reads(i: *root.Interact, node: *const Node) bool {
         if (url.len == 0 or p.pictureSize(url) != null) return true;
         const now_ns = units.clock(.MONOTONIC);
         const late = now_ns -| i.input_ns >= ptr.covers_ns;
-        const room_ns = @min(p.begun_ns +| ptr.covers_ns / 4, i.input_ns +| ptr.answer_ns);
+        const room_ns = @min(p.begun_ns +| ptr.spread_ns, i.input_ns +| ptr.answer_ns);
         if (late or now_ns >= @max(p.begun_ns +| ptr.covers_ns / 20, room_ns)) return false;
         const from: usize = if (std.mem.startsWith(u8, url, "file://")) 7 else 0;
         if (!p.pictureRead(url, url[from..])) continue;
@@ -247,7 +252,7 @@ fn askAll(i: *root.Interact, scenes: []const root.Scene) void {
         if (!box.shown or box.hidden or urls.buffer.len == 0) continue;
         while (urls.next()) |url| if (held.picture(url, held.building) != null) break;
     };
-    for (scenes) |sc| asks(i, sc, shut);
+    asks(i, scenes, shut);
     work[4] +%= units.clock(.THREAD_CPUTIME_ID);
 }
 
@@ -869,10 +874,11 @@ test "a small picture shows until the large one arrives, and the change damages 
     const boxes = [_]layout.Box{ fixtures.box(20, 30, 60, 60, 0), fixtures.box(90, 30, 9, 9, 0) };
     const scenes = [_]root.Scene{.{ .id = 1, .list = &list, .boxes = &boxes }};
     i.scenes = &scenes;
-    i.hopped = true;
-    asks(&i, scenes[0], false);
-    try std.testing.expectEqual(0, host.count);
-    i.hopped, i.owed, i.glided_ns = .{ false, true, i.input_ns };
+    painter.answers, i.gap_ns = .{ true, 0 };
+    painter.begun_ns = units.clock(.MONOTONIC) -| std.time.ns_per_ms;
+    asks(&i, &scenes, false);
+    try std.testing.expect(i.hopped and host.count == 0);
+    i.hopped, i.owed, painter.answers = .{ false, true, false };
     l.lead_ns = std.math.maxInt(u64);
     readAhead(&i);
     try std.testing.expect(!i.owed and host.count == 2);
@@ -893,7 +899,7 @@ test "a small picture shows until the large one arrives, and the change damages 
         }
         target.damaged = 0;
         try std.testing.expect(painter.begin(&.{}));
-        asks(&i, scenes[0], false);
+        asks(&i, &scenes, false);
         for (tiers) |tier| for (i.scenes) |sc| walk(&i, sc, tier[0], tier[1]);
         painter.scene.end();
         try std.testing.expect(!painter.scene.failed);

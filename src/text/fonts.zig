@@ -213,6 +213,7 @@ pub const Fonts = struct {
     maps: std.ArrayList(Mapping) = .empty,
     recalled: [2]usize = @splat(0),
     recall_due_ns: u64 = 0,
+    opened: [3]u64 = @splat(0),
 
     pub fn init(gpa: Allocator) error{Unavailable}!Fonts {
         var found: lookup.System = try .init();
@@ -889,6 +890,9 @@ pub const Fonts = struct {
         if (entry.face >= 0) return @intCast(entry.face);
         if (entry.face == -2) return null;
         entry.face = -2;
+        const from_ns = units.clock(.MONOTONIC);
+        defer f.opened[1] += units.clock(.MONOTONIC) -| from_ns;
+        f.opened[0] += 1;
         var same: ?*c.hb_face_t = null;
         var twin: ?*c.hb_face_t = null;
         for (f.faces.items, 0..) |*held, index| {
@@ -905,6 +909,7 @@ pub const Fonts = struct {
         const before = if (f.counted) units.heapInUse() else 0;
         const shared = if (same) |owner| c.hb_face_reference_blob(owner) else null;
         const ready = if (f.ring) |r| r.mapped(entry.path) else null;
+        f.opened[2] += units.clock(.MONOTONIC) -| from_ns;
         if (shared != null) if (ready) |unused| c.hb_blob_destroy(unused);
         const blob = shared orelse ready orelse
             c.hb_blob_create_from_file_or_fail(path) orelse return null;
