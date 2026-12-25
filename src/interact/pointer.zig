@@ -470,6 +470,17 @@ fn columnMove(i: *Interact) void {
     i.repaint();
 }
 
+fn tellBar(i: *const Interact) void {
+    const a: usize = i.drag.axis orelse return;
+    const h = i.findRef(i.press) orelse return;
+    const sc = i.scenes[h.s];
+    const id = sc.list[h.n].id;
+    const e = i.layout.find(sc.id, id) orelse return;
+    const stands: f64 = if (e.glide[a].active) e.glide[a].to else e.scroll[a];
+    const line = "the bar of {s} let go at {d:.1} of {d:.1}, view {d:.1}, input at {d} ns";
+    log.info(line, .{ id, stands, e.limit[a], e.view[a], i.input_ns });
+}
+
 fn finishDrag(i: *Interact, arena: Allocator) void {
     const src = i.drag.source orelse return;
     const dst = i.drag.drop orelse return;
@@ -497,6 +508,7 @@ pub fn release(i: *Interact, arena: Allocator, p: window.Pointer) void {
     ted.release(i);
     settle(i, arena);
     const was_drag = i.drag.active;
+    tellBar(i);
     i.drag.axis = null;
     if (i.drag.local) if (i.findRef(i.press)) |h| {
         const shift = i.point[0] - i.drag.start[0];
