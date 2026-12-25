@@ -12,6 +12,7 @@ const Shape = Listed(Build, "instances");
 const Going = Listed(zui.Scene, "going");
 const never = std.math.maxInt(u64);
 const grain_ns = std.time.ns_per_ms / 4;
+const first_ns = 4 * std.time.ns_per_ms;
 const identity = [6]f32{ 1, 0, 0, 1, 0, 0 };
 const plain_tone = [2]u8{ 128, 128 };
 
@@ -202,9 +203,11 @@ pub fn finish(c: *zui.Canvas, held: Wait, now_ns: u64) void {
 
 pub fn lead(c: *zui.Canvas, now_ns: u64) void {
     for (&c.scenes) |*s| for (s.going.items) |*g| {
-        const change = Change.of(g) orelse continue;
         const track = &g.track;
-        if (track.start_ns != s.now_ns or !steady(track)) continue;
+        if (track.start_ns != s.now_ns) continue;
+        if (!g.runs) track.start_ns = @max(s.now_ns, now_ns -| first_ns);
+        const change = Change.of(g) orelse continue;
+        if (!steady(track)) continue;
         const from = change.at(track.from[0]);
         const moved = @reduce(.Or, from != change.at(track.at(now_ns).value[0]));
         if (moved or @reduce(.And, from == change.at(track.to[0]))) continue;
@@ -396,37 +399,59 @@ test "a color change waits until one of its channels changes" {
     try std.testing.expectApproxEqAbs(@as(f64, 5e6), until_ns, 0.5e6);
 }
 
-test "the first image of a slow color change shows the next level, the last one the end color" {
+test "the first image of a slow color change shows the next level, also after a rest" {
+    var heap: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer heap.deinit();
+    const begun: u64 = std.time.ns_per_s;
+    const size: zui.Size = .{ .width = 100, .height = 50, .scale = 1 };
+    for ([_]u64{ 1, 400 }) |rest_ms| {
+        const c = try fixtures.canvas(heap.allocator(), size);
+        const s = c.scene(0);
+        for ([_]f32{ 0, 0.06 }) |alpha| {
+            var lift = filled(row, 255, alpha);
+            lift.box.ease = .{ .duration_ms = 200, .curve = .{ .cubic = .{ 0, 0, 1, 1 } } };
+            s.begin();
+            s.item(5, lift);
+            s.end();
+            if (alpha == 0) _ = s.advance(begun);
+        }
+        const slot = s.going.items[0].slot;
+        const goal = s.going.items[0].to.fill;
+        var seen = s.now.instances.items[slot].fill;
+        var before: Wait = .{ .mark = 0 };
+        var at = begun + rest_ms * std.time.ns_per_ms;
+        var images: usize = 1;
+        while (true) : (images += 1) {
+            finish(c, before, at);
+            lead(c, at);
+            _ = s.advance(at);
+            s.fresh = false;
+            const shown = s.now.instances.items[slot].fill;
+            try std.testing.expect(shown != seen);
+            seen = shown;
+            before = wait(c, at, @splat(1)) orelse break;
+            at = before.until_ns;
+        }
+        try std.testing.expectEqual(goal, seen);
+        try std.testing.expectEqual(15, images);
+    }
+}
+
+test "a new shape change starts at its first image and a running one keeps its time" {
     var heap: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer heap.deinit();
     const c = try fixtures.canvas(heap.allocator(), .{ .width = 100, .height = 50, .scale = 1 });
     const s = c.scene(0);
-    const begun: u64 = std.time.ns_per_s;
-    for ([_]f32{ 0, 0.06 }) |alpha| {
-        var lift = filled(row, 255, alpha);
-        lift.box.ease = .{ .duration_ms = 200, .curve = .{ .cubic = .{ 0, 0, 1, 1 } } };
+    const lefts = [_]f32{ 0, 20, 40 };
+    for (lefts, [_]u64{ 0, 400, 450 }, [_]f32{ 0, 0.8, 20.4 }) |left, ms, shown| {
+        var moved = filled(.{ .x = left, .w = 60, .h = 20 }, 255, 1);
+        moved.box.ease = .{ .duration_ms = 100, .curve = .{ .cubic = .{ 0, 0, 1, 1 } } };
         s.begin();
-        s.item(5, lift);
+        s.item(5, moved);
         s.end();
-        if (alpha == 0) _ = s.advance(begun);
-    }
-    const slot = s.going.items[0].slot;
-    const goal = s.going.items[0].to.fill;
-    var seen = s.now.instances.items[slot].fill;
-    var before: Wait = .{ .mark = 0 };
-    var at = begun + std.time.ns_per_ms;
-    var images: usize = 1;
-    while (true) : (images += 1) {
-        finish(c, before, at);
+        const at = std.time.ns_per_s + ms * std.time.ns_per_ms;
         lead(c, at);
         _ = s.advance(at);
-        s.fresh = false;
-        const shown = s.now.instances.items[slot].fill;
-        try std.testing.expect(shown != seen);
-        seen = shown;
-        before = wait(c, at, @splat(1)) orelse break;
-        at = before.until_ns;
+        try std.testing.expectApproxEqAbs(shown, s.now.instances.items[0].rect[0], 0.01);
     }
-    try std.testing.expectEqual(goal, seen);
-    try std.testing.expectEqual(15, images);
 }

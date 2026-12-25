@@ -142,6 +142,8 @@ pub const Moves = struct {
     waits: [3]u64 = @splat(0),
     sent_ms: u32 = 0,
     inputs: u32 = 0,
+    held: u32 = 0,
+    most: [2]u32 = @splat(0),
     frames: u32 = 0,
     late: u32 = 0,
     missed: u32 = 0,
@@ -158,9 +160,12 @@ pub const Moves = struct {
         const now_ns = units.clock(.MONOTONIC);
         if (m.inputs == 0) m.at_ns = now_ns;
         m.inputs += 1;
-        if (m.starved) return;
+        m.held += 1;
         const now_ms: u32 = @truncate(now_ns / std.time.ns_per_ms);
-        m.from_ns, m.sent_ms = .{ now_ns, now_ms -% (sent_ms orelse now_ms) };
+        const age_ms = now_ms -% (sent_ms orelse now_ms);
+        m.most = .{ @max(m.most[0], m.held), @max(m.most[1], age_ms) };
+        if (m.starved) return;
+        m.from_ns, m.sent_ms = .{ now_ns, age_ms };
         m.cpu_ns, m.faults = .{ units.clock(.THREAD_CPUTIME_ID), units.faults(.thread) };
         m.use = .now();
         units.parts.start(now_ns, now_ns + slow_us * std.time.ns_per_us);
@@ -172,6 +177,7 @@ pub const Moves = struct {
         for (&load, now, m.shown) |*spent, at, was| spent.* = (at -| was) / std.time.ns_per_us;
         if (m.shown[0] != 0 and load[0] > m.load[0]) m.load = load;
         m.shown = now;
+        m.held = 0;
         if (m.from_ns == 0) {
             m.more += @intFromBool(m.frames != 0 and load[0] > 1000);
             return;
@@ -205,9 +211,11 @@ pub const Moves = struct {
             "first {any}, slowest {any}; most cpu us between two images, over us {any}; " ++
             "{d} without their rows, {d} more over 1000 us with no new input; the " ++
             "slowest: event, compose, layout, shape, glyph, paint, picture, submit, trace us " ++
-            "{any}, pages read, sleeps, times put off the CPU {any}", .{
+            "{any}, pages read, sleeps, times put off the CPU {any}, most inputs with no " ++
+            "image between them, ms from send to read {any}", .{
             m.at_ns, m.inputs, m.frames, m.late, m.missed, m.first,
             m.worst, m.load,   m.bare,   m.more, m.parts,  m.waits,
+            m.most,
         });
         m.* = .{};
     }
@@ -1725,6 +1733,7 @@ test "the time of a move with no image counts from the first try, a move with no
     try std.testing.expectEqual(@as(u64, 1), m.from_ns);
     m.drew(1, true);
     try std.testing.expect(!m.starved and m.frames == 1 and m.inputs == 3 and m.late == 1);
+    try std.testing.expect(m.held == 0 and m.most[0] == 3);
     try std.testing.expectEqual(1, m.bare);
     try std.testing.expectEqual(m.first, m.worst);
     try std.testing.expectEqual(0, m.load[0]);
