@@ -906,7 +906,7 @@ fn frameDone(data: ?*anyopaque, callback: ?*c.struct_wl_callback, _: u32) callco
             "the callback before it {d} us before the input",
         .{ win.input_ns, sent_us, input_us, since_ns / std.time.ns_per_us },
     );
-    if (win.first_ns == 0 and waited_ns > 2 * period_ns)
+    if (win.first_ns == 0 and waited_ns > period_ns + period_ns / 8)
         std.log.scoped(.window).info("frame callback {d} us after the image at {d} ns", .{
             waited_ns / std.time.ns_per_us, win.asked_ns,
         });

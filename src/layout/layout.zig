@@ -337,6 +337,7 @@ pub const Ctx = struct {
     still: motion.State = .{},
     sheet: ?f32 = null,
     sheet_bottom: f32 = 0,
+    measured: bool = false,
 
     fn padOf(c: *const Ctx, i: u32) [4]f32 {
         if (i == 0) if (c.sheet) |g| return .{ g, g, g + c.sheet_bottom, g };
@@ -497,6 +498,7 @@ pub const Ctx = struct {
 
     fn textSize(c: *Ctx, i: u32, room: f32) [2]f32 {
         const n = &c.all[i];
+        c.measured = true;
         return c.l.texts.measureAs(c.textOf(i), n.label, room, &controls.textStyle(n));
     }
 
@@ -1950,6 +1952,7 @@ pub const Layout = struct {
             c.recall(@intCast(i));
         }
         const root = c.dims(0, task.area.w, task.area.h);
+        if (c.measured) if (l.texts.atlas.jobs) |q| q.glyphs.kick(q.data.?, true);
         const cap = sheet_share * (task.area.h - c.sheet_bottom) + c.sheet_bottom;
         const tall = if (c.sheet == null) root[1] else @min(root[1], cap);
         const y = task.area.y + if (c.sheet == null) 0 else task.area.h - tall;
