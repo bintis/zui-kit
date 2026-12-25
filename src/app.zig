@@ -955,7 +955,7 @@ pub const Driver = struct {
         if (!whole) return d.settle(d.interact.paint(), begun, ns);
         if (!d.arrange(style, ns)) return;
         if (pointer.parks(i) and !d.arrange(style, ns)) return;
-        const rested = d.fed_ns == i.input_ns and i.hover_ns == 0;
+        const rested = d.wide_ns == i.input_ns and i.hover_ns == 0;
         if (d.widened and rested and (i.stale or i.wanting)) {
             d.widened, i.arrival = .{ false, true };
             d.window.presented(false);
