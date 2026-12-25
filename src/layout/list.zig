@@ -284,13 +284,14 @@ pub fn eyed(l: *const layout.Layout, scene: u32, id: []const u8) ?[2]u64 {
     return visible(e.geo, by.scroll[1] + e.spans[0], by.scroll[1] + e.spans[1]);
 }
 
-pub fn farEnd(l: *const layout.Layout, scene: u32, id: []const u8) ?[2]u64 {
+pub fn barRows(l: *const layout.Layout, scene: u32, id: []const u8, spot: ?f32) ?[2]u64 {
     const sc = l.scenes.getPtr(scene) orelse return null;
     const e = sc.map.getPtr(layout.hash(0, id)) orelse return null;
     const by = sc.map.getPtr(e.under) orelse return null;
     const limit = by.limit[1];
     if (e.rows == null or limit <= 0) return null;
-    const at = if (by.scroll[1] + 1 < limit) limit else 0;
+    const far = if (by.scroll[1] + 1 < limit) limit else 0;
+    const at = if (spot) |to| std.math.clamp(l.snap(to), 0, limit) else far;
     return visible(e.geo, at + e.spans[0], at + e.spans[1]);
 }
 
@@ -937,7 +938,9 @@ test "the rows built for a window list follow the view and not the length of the
         try std.testing.expect(l.eyed(1, "list") == null);
         by.paused = false;
         try std.testing.expect(l.eyed(1, "list") != null);
-        try std.testing.expectEqual(total, farEnd(l, 1, "list").?[1]);
+        try std.testing.expectEqual(total, barRows(l, 1, "list", null).?[1]);
+        const landed = barRows(l, 1, "list", 10_000).?;
+        try std.testing.expectEqual([2]u64{ rows.first, rows.end }, landed);
     }
     try std.testing.expectEqual(built[0], built[1]);
     try std.testing.expect(built[1] <= 3 * 400 / 20 + 4);
