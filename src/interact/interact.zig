@@ -485,6 +485,9 @@ pub const Interact = struct {
                 const built = if (node.end > n + 1) sc.list[node.end - 1].row + 1 else 0;
                 const covered = built != 0 and sc.list[n + 1].row <= rows.first and
                     rows.end <= built;
+                const eye: [2]u64 = i.layout.eyed(sc.id, node.id) orelse .{ rows.first, rows.end };
+                const bare = !slot.found_existing and held and built != 0 and
+                    (eye[0] < sc.list[n + 1].row or built < eye[1]);
                 i.wanting = i.wanting or !covered;
                 i.passing = i.wanting and dragged;
                 const still = plan.shift == 0;
@@ -496,9 +499,13 @@ pub const Interact = struct {
                 if (resting and !few and i.rolls(sc.id, node.id)) {
                     if (flying) span = old.asked else if (held) span = has;
                 }
-                const kept = if (still) covered else plan.holds(has, rows, next, wl.total);
+                const kept = if (still) covered or bare else plan.holds(has, rows, next, wl.total);
                 const parked = i.layout.isParked(sc.id, node.id);
                 const near = parked or (!resting and (kept or flying));
+                if (bare) {
+                    handler.mark_dirty(handler.context);
+                    i.redraw();
+                }
                 if (slot.found_existing) {
                     const same = std.meta.eql(old.rows, rows);
                     const laid = if (covered)
@@ -1577,6 +1584,16 @@ test "a covered list asks one more frame when its rows move and sends its top ro
         i.setScenes(&scenes);
         try std.testing.expectEqual(want, mock.rows.?);
     }
+    i.drag.axis = null;
+    mock.rows = null;
+    mock.dirty = false;
+    list[2].row = 30;
+    try std.testing.expect(i.rows.remove(hash(1, "list")));
+    try map.put(l.gpa, 0, .{ .paused = true });
+    map.getPtr(0).?.glide[1].active = true;
+    map.getPtr(hash(0, "list")).?.rows = .{ .first = 40, .end = 53 };
+    i.setScenes(&scenes);
+    try std.testing.expect(mock.dirty and mock.rows == null);
 }
 
 test "a wheel notch finds its rows in the answer to the notch before it" {
