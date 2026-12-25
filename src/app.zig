@@ -1664,7 +1664,7 @@ test "a press, and a move in a motion, draws at once, frames wait, a press close
     }
     for ([_]u64{ touch.input_ns, never }) |fed_ns| {
         d.stale, d.tap_ns, d.fed_ns = .{ true, touch.input_ns, fed_ns };
-        d.frame(touch.input_ns + 2 * lay.lead_ns);
+        d.frame(touch.input_ns + 2 * @max(lay.lead_ns, look_ns));
         try std.testing.expectEqual(fed_ns != never, painter.answers);
     }
     d.due_ns, win.frame_wanted = .{ 1, false };
