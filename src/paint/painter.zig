@@ -254,13 +254,13 @@ pub const Painter = struct {
             p.canvas.atlas.textures.running = false;
             p.shown = .{ .drawn = false, .more = false, .instances = 0, .draws = 0 };
         } else {
+            if (p.fade) |held| fades.finish(p.canvas, held, now_ns);
             const parts = p.canvas.scene(0).damage.items;
             p.changed = .{ parts.len, if (parts.len > 0) parts[0] else .{} };
             for (parts) |r| p.changed[1] = p.changed[1].join(r);
             p.shown = p.canvas.frame(now_ns, color);
             const steps = p.sparse and p.shown.more and p.settled();
             p.fade = if (steps) fades.wait(p.canvas, now_ns, color) else null;
-            if (p.fade) |*held| held.until_ns = @min(held.until_ns, now_ns +| p.shown.step_ns);
         }
         if (p.fade) |held| p.shown.more, p.shown.step_ns = .{ false, held.until_ns -| now_ns };
         if (p.shown.drawn) p.tellImage(sent_cpu) else {
