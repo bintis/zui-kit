@@ -33,6 +33,7 @@ const cover_wait_ns = 1500 * std.time.ns_per_us;
 const cover_late_ns = std.time.ns_per_ms;
 const slow_us = 3500;
 const run_gap_ns = 100 * std.time.ns_per_ms;
+const slot_ns = 5 * std.time.ns_per_ms;
 const lone_ns = 2 * std.time.ns_per_s;
 
 const Push = struct { tag: zui.Tag = 0, group: zui.Group };
@@ -54,6 +55,8 @@ const Run = struct {
     cpu: @Vector(7, u64) = @splat(0),
     counts: @Vector(2, u64) = @splat(0),
     unseen: @Vector(2, u64) = @splat(0),
+    slot: @Vector(3, u64) = @splat(0),
+    worst: @Vector(3, u64) = @splat(0),
 };
 
 pub const Painter = struct {
@@ -271,6 +274,9 @@ pub const Painter = struct {
             p.run.counts += @as(@Vector(2, u64), .{ use[9], p.image[2] - faults });
             p.run.most = @max(p.run.most, whole);
             p.run.images += 1;
+            if (p.image[1] - p.run.slot[0] > slot_ns) p.run.slot = .{ ns, 0, 0 };
+            p.run.slot += @as(@Vector(3, u64), .{ 0, whole, 1 });
+            if (p.run.slot[1] > p.run.worst[1]) p.run.worst = p.run.slot;
         }
         if (cpu == 0 or (all_us <= slow_us and paint_us <= slow_us / 3)) return;
         const held = &p.canvas.scene(0).now;
@@ -331,7 +337,8 @@ pub const Painter = struct {
         if (got.images < 16) return;
         const line = "images from {d} to {d} ns: {d} images, most {d} us of CPU; us of all, " ++
             "before the paint, in the paint, to send it, layout, glyphs, cover reads {any}; " ++
-            "nodes drawn, pages in {any}; {d} paints with no image took {d} us";
+            "nodes drawn, pages in {any}; {d} paints with no image took {d} us; most in 5 ms: " ++
+            "{d} us for {d} images from {d} ns";
         std.log.scoped(.app).info(line, .{
             got.from_ns,
             end_ns,
@@ -341,6 +348,9 @@ pub const Painter = struct {
             @as([2]u64, got.counts),
             got.unseen[0],
             got.unseen[1] / std.time.ns_per_us,
+            got.worst[1] / std.time.ns_per_us,
+            got.worst[2],
+            got.worst[0],
         });
     }
 
