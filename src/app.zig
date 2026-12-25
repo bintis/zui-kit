@@ -292,7 +292,8 @@ pub const Driver = struct {
             if (d.hidden) return d.armRelease(ahead_ms);
             const tapped = i.scenes.len != 0 and d.tap_ns == i.input_ns and
                 units.clock(.MONOTONIC) < i.input_ns +| d.layout.lead_ns;
-            if (i.waiting or tapped) d.window.draw_now = true;
+            const lacked = i.lack_ns != 0 and d.fed_ns != i.input_ns;
+            if (i.waiting or tapped or lacked) d.window.draw_now = true;
             d.window.requestFrame(0);
             d.armRelease(release_ms);
         }
@@ -1332,8 +1333,9 @@ pub const Driver = struct {
         d.armRelease(release_ms);
         if (q.data) |data| data.wake();
         d.interact.arrived(urls[0..count]);
+        const pause_ms: u64 = if (d.interact.sees(urls[0..count])) 0 else blank_frame_ms;
         for (urls[0..count]) |url| q.gpa.free(url);
-        if (d.interact.arrival) d.window.requestFrame(0);
+        if (d.interact.arrival) d.window.requestFrame(pause_ms);
     }
 
     fn onPicture(context: *anyopaque, _: u32, url: []const u8) bool {
@@ -1572,6 +1574,13 @@ test "a press draws at once in the frame gap, frames wait, a press closes an ove
         d.requestFrame();
         try std.testing.expectEqual(waiting or tap_ns != never, win.draw_now);
     }
+    d.tap_ns, touch.lack_ns = .{ never, 1 };
+    for ([_]u64{ never, touch.input_ns }) |fed_ns| {
+        win.draw_now, d.fed_ns = .{ false, fed_ns };
+        d.requestFrame();
+        try std.testing.expectEqual(fed_ns == never, win.draw_now);
+    }
+    touch.lack_ns = 0;
     touch.scenes = &.{};
     const drawn_ns = d.pacer.at_ns;
     d.stale = false;

@@ -816,7 +816,13 @@ pub fn rowsDue(i: *Interact, now_ns: u64) ?u64 {
     const late = now_ns >= until_ns or (i.drag.axis != null and i.waited_ns >= rows_ns);
     if (i.layout.stale and i.layout.foresee(now_ns)) i.setScenes(i.scenes);
     if (i.layout.stale) takeRows(i);
-    if (i.layout.stale and !late) return if (lacks(i)) until_ns else null;
+    if (i.layout.stale and !late) {
+        if (lacks(i)) return until_ns;
+        const soon_ns = until_ns - rows_ns / 3;
+        if (i.gap_ns > i.layout.lead_ns / 2 * 3 or now_ns >= soon_ns) return null;
+        for (i.scenes) |sc| if (i.layout.awaitsGoal(sc.id)) return soon_ns;
+        return null;
+    }
     _ = waitsRows(i);
     return null;
 }

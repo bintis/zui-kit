@@ -1853,6 +1853,7 @@ pub const Layout = struct {
     pub const unparkViews = list.unparkViews;
     pub const isParked = list.isParked;
     pub const owesGoal = list.owesGoal;
+    pub const awaitsGoal = list.awaitsGoal;
     pub const foresee = list.foresee;
     pub const widen = list.widen;
     pub const prepare = list.prepare;

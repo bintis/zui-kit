@@ -49,7 +49,7 @@ fn scales(s: *const types.Style) bool {
     return grows or m.layout != null or m.timeline != null;
 }
 
-fn urlsOf(node: *const Node) std.mem.SplitIterator(u8, .scalar) {
+pub fn urlsOf(node: *const Node) std.mem.SplitIterator(u8, .scalar) {
     const ground = if (node.style.paint) |p| p.image else null;
     const url = if (node.widget == .image) node.widget.image.url else ground orelse "";
     return std.mem.splitScalar(u8, url, 0);

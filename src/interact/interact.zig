@@ -620,6 +620,17 @@ pub const Interact = struct {
         return i.waiting or (i.down and !i.used and i.press != null);
     }
 
+    pub fn sees(i: *const Interact, urls: []const []const u8) bool {
+        for (i.scenes) |sc| for (sc.list[0..sc.boxes.len], sc.boxes) |*node, *box| {
+            if (!box.shown or box.hidden or box.ahead) continue;
+            var shown = dmg.urlsOf(node);
+            while (shown.next()) |url| for (urls) |got| {
+                if (std.mem.eql(u8, url, got)) return true;
+            };
+        };
+        return false;
+    }
+
     pub fn heldUntil(i: *const Interact) ?u64 {
         const until_ns =
             if (i.bare) i.lack_ns +| ptr.bare_ns else if (i.holds()) i.hold_ns else 0;
@@ -942,6 +953,19 @@ test "hit gives the node of the highest layer under the point; on one layer the 
     try std.testing.expectEqual(@as(u32, 0), i.hit(.{ 85, 85 }).?.n);
     try std.testing.expectEqual(@as(u32, 6), i.hit(.{ 20, 80 }).?.n);
     try std.testing.expect(i.hit(.{ 150, 50 }) == null);
+}
+
+test "only a picture of a node in sight is seen, not one of a row built ahead" {
+    const cover: types.Widget = .{ .image = .{ .url = "/images/a.256" } };
+    const list = [_]Node{fixtures.node("cover", cover, &fixtures.plain)};
+    for ([_]bool{ false, true }) |ahead| {
+        var boxes = [_]Box{fixtures.box(0, 0, 40, 40, 0)};
+        boxes[0].ahead = ahead;
+        const scenes = [_]Scene{.{ .id = 1, .list = &list, .boxes = &boxes }};
+        const i = fixtures.interact(std.testing.allocator, .{ .scenes = &scenes });
+        try std.testing.expectEqual(!ahead, i.sees(&.{"/images/a.256"}));
+        try std.testing.expect(!i.sees(&.{"/images/b.256"}));
+    }
 }
 
 test "hit takes a point in the press area around a small toggle" {

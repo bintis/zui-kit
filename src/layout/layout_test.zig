@@ -538,6 +538,29 @@ test "a glide goes as far as the held rows, asks for its whole path and goes on 
     }
 }
 
+test "a wheel run waits for the rows of its place, a step from rest shows the held rows at once" {
+    const pointer = @import("../interact/pointer.zig");
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var l: Layout = .{ .gpa = std.testing.allocator, .texts = undefined, .reduced = true };
+    defer dropScenes(&l);
+    l.lead_ns = 4 * std.time.ns_per_ms;
+    var i = fixtures.interact(std.testing.allocator, .{ .layout = &l });
+    i.scenes = &.{.{ .id = 1, .list = &.{}, .boxes = &.{} }};
+    _ = try heldRows(&l, a, 0, 40);
+    try std.testing.expect(l.scrollBy(1, "wrap", .{ 0, 0 }, .{ 0, 12 }, 0));
+    try std.testing.expect(l.awaitsGoal(1) and !l.lacksRows(1));
+    for ([_]u64{ std.math.maxInt(u64), l.lead_ns }, [_]bool{ false, true }) |gap_ns, waits| {
+        i.gap_ns = gap_ns;
+        try std.testing.expectEqual(waits, pointer.rowsDue(&i, 0) != null);
+    }
+    try std.testing.expect(pointer.rowsDue(&i, pointer.rows_ns - 1) == null);
+    _ = try heldRows(&l, a, 0, 60);
+    try std.testing.expectEqual(600, l.find(1, "wrap").?.scroll[1]);
+    try std.testing.expect(!l.awaitsGoal(1));
+}
+
 test "a jump with no answer stays at the last whole view and goes on when its rows arrive" {
     const pointer = @import("../interact/pointer.zig");
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);

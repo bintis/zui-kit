@@ -352,6 +352,16 @@ pub fn owesGoal(l: *const layout.Layout, scene: u32) bool {
     return false;
 }
 
+pub fn awaitsGoal(l: *const layout.Layout, scene: u32) bool {
+    const sc = l.scenes.getPtr(scene) orelse return false;
+    var entries = sc.map.iterator();
+    while (entries.next()) |kv| {
+        const goal = @min(nearGoal(kv.value_ptr) orelse continue, kv.value_ptr.limit[1]);
+        if (!completeAt(l, scene, kv.key_ptr.*, goal)) return true;
+    }
+    return false;
+}
+
 pub fn isParked(l: *const layout.Layout, scene: u32, id: []const u8) bool {
     const sc = l.scenes.getPtr(scene) orelse return false;
     const e = sc.map.getPtr(layout.hash(0, id)) orelse return false;
