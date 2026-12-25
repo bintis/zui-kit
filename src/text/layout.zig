@@ -414,6 +414,8 @@ pub const Text = struct {
     }
 
     pub fn caret(t: *Text, bytes: []const u8, size: [2]f32, style: *const Style, offset: u32) Rect {
+        const inked = t.fonts.inked;
+        defer t.fonts.inked = inked;
         const l = t.area(bytes, size[0], size[1], style) orelse return .{ .w = 1, .h = style.size };
         return lines.caret(l, top(l, size[1], style), style.size, offset);
     }
@@ -453,6 +455,20 @@ test "a rest trim of a shown window gives the mapped font pages back" {
     defer _ = t.fonts.faces.pop();
     t.trim(false);
     try std.testing.expectEqual(@as(u8, 0), data[0]);
+}
+
+test "the caret of a typed text leaves the fonts released, so that a wait shapes the rows again" {
+    const t = try Text.open(std.testing.allocator, undefined);
+    defer t.close();
+    const style: Style = .{};
+    t.fonts.release();
+    _ = t.caret("a", .{ 300, 30 }, &style, 1);
+    if (t.layouts.count() == 0) return error.SkipZigTest;
+    try std.testing.expect(!t.fonts.inked and t.fonts.owed_ns == 0);
+    t.rouse("Blue", &style);
+    try std.testing.expect(t.fonts.inked);
+    _ = t.caret("ab", .{ 300, 30 }, &style, 2);
+    try std.testing.expect(t.fonts.inked);
 }
 
 test "a rest trim keeps the layouts of the last frame and drops the foreseen and older ones" {
