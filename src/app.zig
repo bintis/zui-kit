@@ -929,7 +929,7 @@ pub const Driver = struct {
         const rows_due = if (d.stale) null else pointer.rowsDue(i, ns);
         if (i.heldUntil() orelse rows_due) |held_ns| {
             d.window.presented(false);
-            if (i.waiting and !i.known) i.rouse();
+            if (rows_due != null or (i.waiting and !i.known)) i.rouse();
             d.window.draw_now = true;
             d.due_ns = @min(d.due_ns, held_ns);
             return d.events.armAt(d.change_timer, d.due_ns);

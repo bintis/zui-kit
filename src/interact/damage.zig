@@ -749,7 +749,7 @@ test "an absent picture is asked once until a retry asks with no paint, a failed
     var i: root.Interact = undefined;
     i.gpa = std.testing.allocator;
     i.asked = .empty;
-    i.arrival, i.passing, i.hopped, i.owed = .{ false, false, false, false };
+    i.arrival, i.passing, i.hopped, i.owed, i.stale = .{ false, false, false, false, false };
     var events: @import("loop").Loop = try .init(i.gpa, .{});
     defer events.deinit();
     var win = try fixtures.idleWindow(&events);
@@ -809,6 +809,11 @@ test "an absent picture is asked once until a retry asks with no paint, a failed
     askLeft(&i);
     try std.testing.expect(!i.arrival and !i.owed);
     i.forget("/images/absent.512");
+    try i.asked.put(i.gpa, try i.gpa.dupe(u8, "/images/absent.512"), true);
+    i.stale = true;
+    i.retry();
+    try std.testing.expect(count.asked == 4 and !i.asked.contains("/images/absent.512"));
+    i.stale = false;
     try i.asked.put(i.gpa, try i.gpa.dupe(u8, "/images/absent.512"), true);
     count.into, win.frame_wanted = .{ &painter, false };
     i.retry();

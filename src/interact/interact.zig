@@ -386,7 +386,7 @@ pub const Interact = struct {
             _ = i.asked.remove(key);
             i.gpa.free(key);
         }
-        if (i.asked.count() != known) dmg.again(i);
+        if (i.asked.count() != known and !i.stale) dmg.again(i);
     }
 
     pub fn setScenes(i: *Interact, scenes: []const Scene) void {
