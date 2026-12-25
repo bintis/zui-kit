@@ -864,6 +864,8 @@ pub const Driver = struct {
             d.window.draw_now = true;
             d.window.requestFrame(0);
         }
+        if (event == .motion and !d.interact.down)
+            d.images.unseen_ns = if (d.interact.hover_ns == 0) units.clock(.MONOTONIC) else 0;
         const taps = event == .press or event == .release or event == .key;
         if (taps) d.tap_ns = d.interact.input_ns;
         d.trail.begin(d.events.now(), if (taps) d.tap_ns else 0, d.interact.hover_ns);
@@ -1163,6 +1165,7 @@ pub const Driver = struct {
             return d.window.requestFrame(if (blank) pause_ms else 0);
         }
         if (!drawn) return d.window.requestFrame(1);
+        if (d.interact.hover_ns != 0) d.images.unseen_ns = d.interact.hover_ns;
         d.interact.hover_ns = 0;
         d.moves.from_ns, d.moves.starved = .{ 0, false };
         if (d.release_timer) |t|
@@ -1670,6 +1673,7 @@ test "a press, and a move in a motion, draws at once, frames wait, a press close
         d.onEvent(.{ .motion = .{ .x = 4, .y = 4 } });
         try std.testing.expectEqual(case.asks, win.draw_now and win.frame_wanted);
         try std.testing.expectEqual(case.asks, touch.hover_ns != 0);
+        try std.testing.expectEqual(case.asks, d.images.unseen_ns == 0);
     }
 }
 
