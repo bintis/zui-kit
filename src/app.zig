@@ -941,8 +941,12 @@ pub const Driver = struct {
         }
         const asked_ns = @max(i.input_ns, i.hover_ns);
         const slow = d.layout.stale and !d.layout.owing;
-        const most = if (slow) pointer.rows_ns / 4 else @max(d.layout.lead_ns, look_ns);
-        d.painter.answers = ns -| asked_ns <= most;
+        const period_ns = @max(d.layout.lead_ns, look_ns);
+        const most = if (slow) pointer.rows_ns / 4 else period_ns;
+        const since_ns = ns -| asked_ns;
+        const looked = d.stale and d.tap_ns == i.input_ns and d.fed_ns == d.tap_ns;
+        const follows = looked and since_ns > period_ns and since_ns <= 4 * period_ns;
+        d.painter.answers = since_ns <= most or follows;
         const blank = d.fed_ns != i.input_ns and ns -| i.input_ns < d.pacer.gap_ns;
         const paced_ns = if (blank) @max(asked_ns, ns) else asked_ns;
         if (d.foldNs() orelse d.pacer.due(ns, paced_ns)) |wait_ns| {
@@ -1657,6 +1661,11 @@ test "a press, and a move in a motion, draws at once, frames wait, a press close
         touch.input_ns += 1;
         d.frame(d.pacer.at_ns + std.time.ns_per_min);
         try std.testing.expectEqual(!composes, d.widened);
+    }
+    for ([_]u64{ touch.input_ns, never }) |fed_ns| {
+        d.stale, d.tap_ns, d.fed_ns = .{ true, touch.input_ns, fed_ns };
+        d.frame(touch.input_ns + 2 * lay.lead_ns);
+        try std.testing.expectEqual(fed_ns != never, painter.answers);
     }
     d.due_ns, win.frame_wanted = .{ 1, false };
     d.timed();
