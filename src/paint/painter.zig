@@ -33,6 +33,7 @@ const cover_wait_ns = 1500 * std.time.ns_per_us;
 const cover_late_ns = std.time.ns_per_ms;
 const slow_us = 3500;
 const run_gap_ns = 100 * std.time.ns_per_ms;
+const lone_ns = 2 * std.time.ns_per_s;
 
 const Push = struct { tag: zui.Tag = 0, group: zui.Group };
 const Op = union(enum) { item: struct { tag: zui.Tag, value: zui.Item }, push: Push, pop };
@@ -100,6 +101,8 @@ pub const Painter = struct {
     paint_cpu: u64 = 0,
     image: [3]u64 = @splat(0),
     run: Run = .{},
+    lone: @Vector(6, u64) = @splat(0),
+    rested_ns: u64 = 0,
     held: zui.Memory = .{},
     parked: u64 = 0,
     stage: Stage = .{},
@@ -257,6 +260,9 @@ pub const Painter = struct {
         if (p.image[1] - ns > run_gap_ns) {
             p.tellRun(ns);
             p.run = .{ .from_ns = p.image[1] };
+            const gap = p.image[1] - ns;
+            const whole = p.image[0] - cpu;
+            if (cpu != 0) p.tellLone(.{ 1, gap, whole, p.paint_cpu -| cpu, painted, sent });
         } else {
             const before = p.paint_cpu -| cpu;
             const whole = p.image[0] - cpu;
@@ -305,6 +311,18 @@ pub const Painter = struct {
             use[16] / us,
             use[17],
         });
+    }
+
+    fn tellLone(p: *Painter, one: @Vector(6, u64)) void {
+        p.lone += one;
+        if (p.lone[1] < lone_ns) return;
+        const line = "images over 100 ms apart, last at {d} ns: {d} in {d} us; us of CPU: {d}, " ++
+            "before the paint {d}, in the paint {d}, to send it {d}; rest work {d} us";
+        const us = p.lone / @as(@Vector(6, u64), @splat(std.time.ns_per_us));
+        const work_us = .{ us[2], us[3], us[4], us[5], p.rested_ns / std.time.ns_per_us };
+        std.log.scoped(.app).info(line, .{ p.image[1], p.lone[0], us[1] } ++ work_us);
+        p.lone = @splat(0);
+        p.rested_ns = 0;
     }
 
     fn tellRun(p: *const Painter, end_ns: u64) void {
