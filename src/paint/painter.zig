@@ -917,7 +917,7 @@ pub const Painter = struct {
         const was = units.meter.enter(.picture);
         const from_ns = units.clock(.MONOTONIC);
         const ready = while (true) {
-            if (p.canvas.pictureUse(key) != null or p.claim(key)) break true;
+            if (p.canvas.pictureUse(key) != null or p.claim(key, dest)) break true;
             if (p.canvas.atlas.pictureSize(key) != null) p.late(key) else p.miss(key);
             key = rest.next() orelse break false;
         };
@@ -945,7 +945,7 @@ pub const Painter = struct {
         return ready;
     }
 
-    fn claim(p: *Painter, key: []const u8) bool {
+    fn claim(p: *Painter, key: []const u8, dest: Rect) bool {
         const q, const to = p.covers orelse return false;
         const uploads = p.canvas.atlas.textures.uploads.items;
         for (uploads) |u| if (u.key != null and !u.immediate) return false;
@@ -955,8 +955,11 @@ pub const Painter = struct {
         const waited_us = (units.clock(.MONOTONIC) -| from_ns) / std.time.ns_per_us;
         if (waited_us > 200) {
             const early: ?bool = if (got) |ask| ask.pushed_ns < p.begun_ns else null;
-            const line = "paint waited {d} us for {d} covers, asked for before the paint {?}";
-            const values = .{ waited_us, q.made.load(.monotonic) -% made, early };
+            const line = "paint waited {d} us for {d} covers, asked for before the paint {?}, " ++
+                "at {d:.0} {d:.0} with {d:.0} by {d:.0}";
+            const at = seen(p.levels[p.top], dest);
+            const count = q.made.load(.monotonic) -% made;
+            const values = .{ waited_us, count, early, at[0], at[1], dest.w, dest.h };
             std.log.scoped(.app).info(line, values);
         }
         var ask = got orelse return false;
