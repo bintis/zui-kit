@@ -22,31 +22,44 @@ pub const Wait = struct {
     end_ns: u64 = never,
 
     fn add(held: *Wait, track: anytype, look: anytype, now_ns: u64) bool {
-        const steady = switch (track.curve) {
-            .cubic => |c| @reduce(.Min, @as(Tint, c)) >= 0 and @reduce(.Max, @as(Tint, c)) <= 1,
-            else => false,
-        };
-        if (!steady or track.repeat != 1) return false;
+        if (!steady(track)) return false;
         const shown = look.at(track.at(now_ns).value[0]);
         const rest = look.at(track.to[0]);
-        const from_ns = @max(now_ns, track.start_ns);
-        var low = now_ns;
-        var high = from_ns +| track.dueNs(from_ns);
         if (@reduce(.And, shown == rest)) {
-            held.end_ns = @min(held.end_ns, high);
+            held.end_ns = @min(held.end_ns, endNs(track, now_ns));
             return true;
         }
-        while (high - low > grain_ns) {
-            const middle = low + (high - low) / 2;
-            const same = @reduce(.And, shown == look.at(track.at(middle).value[0]));
-            if (same) low = middle else high = middle;
-        }
+        const high = turnNs(track, look, now_ns);
         held.until_ns = @min(held.until_ns, high);
         const last = @reduce(.And, rest == look.at(track.at(high).value[0]));
         held.last_ns = @max(held.last_ns, if (last) high else never);
         return true;
     }
 };
+
+fn steady(track: anytype) bool {
+    return track.repeat == 1 and switch (track.curve) {
+        .cubic => |c| @reduce(.Min, @as(Tint, c)) >= 0 and @reduce(.Max, @as(Tint, c)) <= 1,
+        else => false,
+    };
+}
+
+fn endNs(track: anytype, now_ns: u64) u64 {
+    const from_ns = @max(now_ns, track.start_ns);
+    return from_ns +| track.dueNs(from_ns);
+}
+
+fn turnNs(track: anytype, look: anytype, now_ns: u64) u64 {
+    const shown = look.at(track.at(now_ns).value[0]);
+    var low = now_ns;
+    var high = endNs(track, now_ns);
+    while (high - low > grain_ns) {
+        const middle = low + (high - low) / 2;
+        const same = @reduce(.And, shown == look.at(track.at(middle).value[0]));
+        if (same) low = middle else high = middle;
+    }
+    return high;
+}
 
 fn Listed(comptime Owner: type, comptime name: []const u8) type {
     return @typeInfo(@FieldType(@FieldType(Owner, name), "items")).pointer.child;
@@ -184,6 +197,18 @@ pub fn finish(c: *zui.Canvas, held: Wait, now_ns: u64) void {
         for (s.owned.items) |*o| if (!o.track.rested() and o.track.repeat != 0) {
             o.track.start_ns, o.track.duration_ms = .{ now_ns, 0 };
         };
+    };
+}
+
+pub fn lead(c: *zui.Canvas, now_ns: u64) void {
+    for (&c.scenes) |*s| for (s.going.items) |*g| {
+        const change = Change.of(g) orelse continue;
+        const track = &g.track;
+        if (track.start_ns != s.now_ns or !steady(track)) continue;
+        const from = change.at(track.from[0]);
+        const moved = @reduce(.Or, from != change.at(track.at(now_ns).value[0]));
+        if (moved or @reduce(.And, from == change.at(track.to[0]))) continue;
+        track.start_ns -|= turnNs(track, change, now_ns) - now_ns;
     };
 }
 
@@ -369,4 +394,39 @@ test "a color change waits until one of its channels changes" {
     const held = wait(c, 0, @splat(1)) orelse return error.TestUnexpectedResult;
     const until_ns: f64 = @floatFromInt(held.until_ns);
     try std.testing.expectApproxEqAbs(@as(f64, 5e6), until_ns, 0.5e6);
+}
+
+test "the first image of a slow color change shows the next level, the last one the end color" {
+    var heap: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer heap.deinit();
+    const c = try fixtures.canvas(heap.allocator(), .{ .width = 100, .height = 50, .scale = 1 });
+    const s = c.scene(0);
+    const begun: u64 = std.time.ns_per_s;
+    for ([_]f32{ 0, 0.06 }) |alpha| {
+        var lift = filled(row, 255, alpha);
+        lift.box.ease = .{ .duration_ms = 200, .curve = .{ .cubic = .{ 0, 0, 1, 1 } } };
+        s.begin();
+        s.item(5, lift);
+        s.end();
+        if (alpha == 0) _ = s.advance(begun);
+    }
+    const slot = s.going.items[0].slot;
+    const goal = s.going.items[0].to.fill;
+    var seen = s.now.instances.items[slot].fill;
+    var before: Wait = .{ .mark = 0 };
+    var at = begun + std.time.ns_per_ms;
+    var images: usize = 1;
+    while (true) : (images += 1) {
+        finish(c, before, at);
+        lead(c, at);
+        _ = s.advance(at);
+        s.fresh = false;
+        const shown = s.now.instances.items[slot].fill;
+        try std.testing.expect(shown != seen);
+        seen = shown;
+        before = wait(c, at, @splat(1)) orelse break;
+        at = before.until_ns;
+    }
+    try std.testing.expectEqual(goal, seen);
+    try std.testing.expectEqual(15, images);
 }

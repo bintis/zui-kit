@@ -866,14 +866,17 @@ pub const Driver = struct {
             if (d.stale and d.interact.passing) d.stale, d.interact.stale = .{ false, true };
         }
         d.interact.event(arena, scaled);
+        const hovered = d.interact.hover_ns != 0;
         const steps = d.painter.moving() or d.painter.shown.step_ns != never;
         if (event == .motion and !d.interact.down and steps and d.images.last != .hover) {
             d.interact.hover_ns = units.clock(.MONOTONIC);
             d.window.draw_now = true;
             d.window.requestFrame(0);
         }
-        if (event == .motion and !d.interact.down)
+        if (event == .motion and !d.interact.down) {
             d.images.unseen_ns = if (d.interact.hover_ns == 0) units.clock(.MONOTONIC) else 0;
+            d.images.hovered = hovered;
+        }
         const taps = event == .press or event == .release or event == .key;
         if (taps) d.tap_ns = d.interact.input_ns;
         d.trail.begin(d.events.now(), if (taps) d.tap_ns else 0, d.interact.hover_ns);

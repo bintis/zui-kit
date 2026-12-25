@@ -255,6 +255,7 @@ pub const Painter = struct {
             p.shown = .{ .drawn = false, .more = false, .instances = 0, .draws = 0 };
         } else {
             if (p.fade) |held| fades.finish(p.canvas, held, now_ns);
+            fades.lead(p.canvas, now_ns);
             const parts = p.canvas.scene(0).damage.items;
             p.changed = .{ parts.len, if (parts.len > 0) parts[0] else .{} };
             for (parts) |r| p.changed[1] = p.changed[1].join(r);

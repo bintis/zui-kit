@@ -221,6 +221,7 @@ pub const Images = struct {
     before: Why = .none,
     before_ns: u64 = 0,
     unseen_ns: u64 = 0,
+    hovered: bool = false,
 
     pub fn begin(m: *Images, i: *const Interact, composed: bool, tipped: bool) void {
         const drawn: Why = if (i.stale) .layout else if (i.arrival) .paint else .motion;
@@ -244,8 +245,9 @@ pub const Images = struct {
         });
         const moved_us = (now_ns -| m.unseen_ns) / std.time.ns_per_us;
         if (moved_us > 3000 and moved_us < 20_000) std.log.scoped(.app).info(
-            "move at {d} ns had no image of its own, the next one is {t}, sent {d} us after it",
-            .{ m.unseen_ns, m.next, moved_us },
+            "move at {d} ns had no image of its own, the hover changed {}, the next one is {t}, " ++
+                "sent {d} us after it",
+            .{ m.unseen_ns, m.hovered, m.next, moved_us },
         );
         m.last, m.last_ns, m.unseen_ns = .{ m.next, now_ns, 0 };
     }
