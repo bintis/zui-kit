@@ -5,9 +5,11 @@ const types = @import("../types.zig");
 const units = @import("../units.zig");
 const layout = @import("layout.zig");
 const controls = @import("controls.zig");
+const motion = @import("motion.zig");
 const paint = @import("../paint/paint.zig");
 const log = std.log.scoped(.layout);
 const list = @This();
+const slack: f32 = 0.5;
 
 pub const Geometry = struct {
     cols: u64 = 1,
@@ -251,7 +253,7 @@ pub fn reveal(l: *layout.Layout, scene: u32, kept: bool) void {
 }
 
 pub fn foresee(l: *layout.Layout, now_ns: u64) bool {
-    l.paced[0] = now_ns;
+    l.paced = now_ns;
     const lead = @as(f64, @floatFromInt(l.lead_ns)) / std.time.ns_per_ms;
     const now = @as(f64, @floatFromInt(now_ns)) / 1e6 + lead;
     var changed = false;
@@ -278,8 +280,218 @@ pub fn eyed(l: *const layout.Layout, scene: u32, id: []const u8) ?[2]u64 {
     const sc = l.scenes.getPtr(scene) orelse return null;
     const e = sc.map.getPtr(layout.hash(0, id)) orelse return null;
     const by = sc.map.getPtr(e.under) orelse return null;
-    if (e.rows == null or by.glide[1].active) return null;
+    if (e.rows == null or (by.glide[1].active and by.paused)) return null;
     return visible(e.geo, by.scroll[1] + e.spans[0], by.scroll[1] + e.spans[1]);
+}
+
+pub fn farEnd(l: *const layout.Layout, scene: u32, id: []const u8) ?[2]u64 {
+    const sc = l.scenes.getPtr(scene) orelse return null;
+    const e = sc.map.getPtr(layout.hash(0, id)) orelse return null;
+    const by = sc.map.getPtr(e.under) orelse return null;
+    const limit = by.limit[1];
+    if (e.rows == null or limit <= 0) return null;
+    const at = if (by.scroll[1] + 1 < limit) limit else 0;
+    return visible(e.geo, at + e.spans[0], at + e.spans[1]);
+}
+
+pub fn noteRows(e: *layout.Entry, wl: *const types.WindowList) void {
+    e.have = .{ 0, std.math.maxInt(u64) };
+    if (wl.ranges.len == 0) return;
+    const first = wl.ranges[0].start;
+    e.have = .{ first, first + wl.ranges[0].len };
+}
+
+fn completeAt(l: *const layout.Layout, scene: u32, key: u64, at: f32) bool {
+    const sc = l.scenes.getPtr(scene) orelse return true;
+    var entries = sc.map.valueIterator();
+    while (entries.next()) |e| if (e.under == key) {
+        const r = visible(e.geo, at + e.spans[0] + slack, at + e.spans[1] - slack);
+        if (r[0] < r[1] and (r[0] < e.have[0] or r[1] > e.have[1])) return false;
+    };
+    return true;
+}
+
+fn nearestTo(l: *const layout.Layout, scene: u32, key: u64, by: *const layout.Entry, to: f32) f32 {
+    const sc = l.scenes.getPtr(scene) orelse return to;
+    var low, var high = .{ -std.math.inf(f32), std.math.inf(f32) };
+    var entries = sc.map.valueIterator();
+    while (entries.next()) |e| if (e.under == key) {
+        const first, const end = e.have;
+        const top = start(e.geo, first + e.geo.cols - 1) + e.geo.head - e.spans[0];
+        const bottom = start(e.geo, end) + e.geo.head - e.spans[1];
+        if (first > 0) low = @max(low, top + 2 * slack);
+        if (end < e.geo.total) high = @min(high, bottom - 2 * slack);
+    };
+    if (low > high) return to;
+    return std.math.clamp(l.snap(std.math.clamp(to, low, high)), 0, by.limit[1]);
+}
+
+pub fn nearGoal(e: *const layout.Entry) ?f32 {
+    const goal = e.goal orelse return null;
+    return if (@abs(goal - e.scroll[1]) <= layout.room_views * e.view[1]) goal else null;
+}
+
+fn placeLacks(l: *const layout.Layout, scene: u32, key: u64, by: *const layout.Entry) bool {
+    const to: f32 = if (by.glide[1].active) @floatCast(by.glide[1].to) else by.scroll[1];
+    return !completeAt(l, scene, key, by.scroll[1]) or !completeAt(l, scene, key, to);
+}
+
+pub fn lacksRows(l: *const layout.Layout, scene: u32) bool {
+    const sc = l.scenes.getPtr(scene) orelse return false;
+    var entries = sc.map.iterator();
+    while (entries.next()) |kv| {
+        if (placeLacks(l, scene, kv.key_ptr.*, kv.value_ptr)) return true;
+    }
+    return false;
+}
+
+pub fn owesGoal(l: *const layout.Layout, scene: u32) bool {
+    const sc = l.scenes.getPtr(scene) orelse return false;
+    var entries = sc.map.valueIterator();
+    while (entries.next()) |e| if (e.goal != null) return true;
+    return false;
+}
+
+pub fn awaitsGoal(l: *const layout.Layout, scene: u32) bool {
+    const sc = l.scenes.getPtr(scene) orelse return false;
+    var entries = sc.map.iterator();
+    while (entries.next()) |kv| {
+        const goal = @min(nearGoal(kv.value_ptr) orelse continue, kv.value_ptr.limit[1]);
+        if (!completeAt(l, scene, kv.key_ptr.*, goal)) return true;
+    }
+    return false;
+}
+
+pub fn isParked(l: *const layout.Layout, scene: u32, id: []const u8) bool {
+    const sc = l.scenes.getPtr(scene) orelse return false;
+    const e = sc.map.getPtr(layout.hash(0, id)) orelse return false;
+    const by = sc.map.getPtr(e.under) orelse return false;
+    return by.goal != null and nearGoal(by) == null;
+}
+
+pub fn parkView(l: *layout.Layout, scene: u32) bool {
+    const sc = l.scenes.getPtr(scene) orelse return false;
+    var stays = false;
+    var entries = sc.map.iterator();
+    while (entries.next()) |kv| {
+        const key, const by = .{ kv.key_ptr.*, kv.value_ptr };
+        if (!placeLacks(l, scene, key, by)) continue;
+        const glide = &by.glide[1];
+        const to: f32 = if (glide.active) @floatCast(glide.to) else by.scroll[1];
+        const old = @min(by.kept, by.limit[1]);
+        const at = if (completeAt(l, scene, key, old)) old else nearestTo(l, scene, key, by, to);
+        if (!completeAt(l, scene, key, at)) continue;
+        by.goal, by.scroll[1], glide.active = .{ by.goal orelse to, at, false };
+        stays = true;
+    }
+    l.stale = l.stale or stays;
+    return stays;
+}
+
+pub fn unparkViews(l: *layout.Layout) void {
+    var scenes = l.scenes.valueIterator();
+    while (scenes.next()) |sc| {
+        var entries = sc.map.valueIterator();
+        while (entries.next()) |e| if (e.goal) |goal| if (nearGoal(e) == null) {
+            e.scroll[1], e.goal, e.owes = .{ goal, null, true };
+            l.stale = true;
+        };
+    }
+}
+
+pub fn advanceGoal(l: *layout.Layout, scene: u32, key: u64, e: *layout.Entry, now: f64) void {
+    const goal = @min(nearGoal(e) orelse return, e.limit[1]);
+    const there = completeAt(l, scene, key, goal);
+    const at = if (there) goal else nearestTo(l, scene, key, e, goal);
+    const glide = &e.glide[1];
+    const from: f32 = if (glide.active) @floatCast(glide.to) else e.scroll[1];
+    if (there) e.goal = null;
+    if (at == from) return;
+    if (!glide.active) glide.to = from;
+    glide.go(now, motion.glide, at, !l.reduced);
+    if (l.reduced) e.scroll[1] = at;
+    e.drift = true;
+}
+
+pub fn leavePlace(l: *const layout.Layout, scene: u32, key: u64, e: *layout.Entry) void {
+    if (completeAt(l, scene, key, e.scroll[1])) e.kept = l.snap(e.scroll[1]);
+    e.goal = null;
+}
+
+fn boundTo(l: *const layout.Layout, scene: u32, key: u64, e: *layout.Entry, to: f32) f32 {
+    leavePlace(l, scene, key, e);
+    const far = @abs(to - e.scroll[1]) > layout.room_views * e.view[1];
+    if (far or completeAt(l, scene, key, to)) return to;
+    const at = nearestTo(l, scene, key, e, to);
+    if (at != to) e.goal = to;
+    return at;
+}
+
+pub fn scrollTo(
+    l: *layout.Layout,
+    scene: u32,
+    id: []const u8,
+    offset: [2]f32,
+    now_ns: u64,
+) void {
+    const e = l.find(scene, id) orelse return;
+    const key = layout.hash(0, id);
+    layout.current(e, @as(f64, @floatFromInt(now_ns)) / 1e6);
+    const before = e.scroll;
+    var moved = false;
+    for (0..2) |a| {
+        const to = std.math.clamp(l.snap(offset[a]), 0, e.limit[a]);
+        if (a == 1 and e.goal == to) continue;
+        if (a == 1) leavePlace(l, scene, key, e);
+        moved = moved or e.glide[a].active or to != e.scroll[a];
+        e.scroll[a] = to;
+        e.glide[a].active = false;
+    }
+    e.paused = true;
+    if (moved) l.follow(e, before, now_ns, false, !placeLacks(l, scene, key, e));
+}
+
+pub fn scrollBy(
+    l: *layout.Layout,
+    scene: u32,
+    id: []const u8,
+    delta: [2]f32,
+    lines: ?[2]f32,
+    now_ns: u64,
+) bool {
+    const e = l.find(scene, id) orelse return false;
+    const key = layout.hash(0, id);
+    const now = @as(f64, @floatFromInt(now_ns)) / 1e6;
+    layout.current(e, now);
+    const before = e.scroll;
+    const glide = lines != null and !l.reduced;
+    var moved = false;
+    for (0..2) |a| {
+        const step = if (lines) |w|
+            (if (w[a] != 0) w[a] * e.view[a] / 8 else delta[a])
+        else
+            delta[a];
+        if (step == 0) continue;
+        const aimed = if (e.glide[a].active) @as(f32, @floatCast(e.glide[a].to)) else e.scroll[a];
+        const cur = if (a == 1) e.goal orelse aimed else aimed;
+        const to = std.math.clamp(l.snap(cur + step), 0, e.limit[a]);
+        if (to == cur) continue;
+        moved = true;
+        const at = if (a == 1) boundTo(l, scene, key, e, to) else to;
+        if (glide) {
+            if (!e.glide[a].active) e.glide[a].to = e.scroll[a];
+            e.glide[a].go(now, motion.glide, at, true);
+        } else {
+            e.scroll[a] = at;
+            e.glide[a].active = false;
+        }
+    }
+    if (moved) {
+        e.paused = true;
+        const whole = e.goal == null and !placeLacks(l, scene, key, e);
+        l.follow(e, before, now_ns, glide, whole);
+    }
+    return moved;
 }
 
 pub fn regrid(
@@ -311,6 +523,18 @@ pub fn regrid(
     return if (r[1] > r[0]) r else held;
 }
 
+pub fn leads(l: *const layout.Layout, e: *const layout.Entry, at_ns: u64) bool {
+    if (l.lead_ns == 0 or e.tags[0] == 0 or e.target != null) return false;
+    const seen_ms = @as(f64, @floatFromInt(at_ns +| 2 *| l.lead_ns)) / std.time.ns_per_ms;
+    for (e.glide, e.scroll, e.reach) |held, still, span| {
+        if (held.active and held.velocity != 0) return false;
+        var track = held;
+        const place = if (held.active) track.get(seen_ms).value else still;
+        if (place < span[0] or place > span[1]) return false;
+    }
+    return true;
+}
+
 pub fn widen(l: *layout.Layout, again: bool) bool {
     var short = false;
     var scenes = l.scenes.valueIterator();
@@ -323,7 +547,7 @@ pub fn widen(l: *layout.Layout, again: bool) bool {
             if (fixed or (e.rested and !again)) continue;
             const glide = e.glide[1];
             const at: f32 = if (glide.active) @floatCast(glide.to) else e.scroll[1];
-            const step = e.view[1] / 8;
+            const step = 3 * e.view[1] / 16;
             const lo, const hi = e.reach[1];
             if (lo <= @max(0, at - step) and hi >= @min(e.limit[1], at + step)) continue;
             e.rested, e.jumped = .{ true, false };
@@ -384,33 +608,50 @@ pub fn hoverOf(l: *const layout.Layout, scene: u32, nodes: []const types.Node) u
     return indexOf(nodes, if (l.hover.scene == scene) l.hover.id else host);
 }
 
+pub const Settled = struct { base: u64 = 0, lit: u64 = 0 };
+
 pub fn settled(
     l: *const layout.Layout,
     scene: u32,
     nodes: []const types.Node,
     boxes: []const layout.Box,
-) u64 {
-    const sc = l.scenes.getPtr(scene) orelse return 0;
+) Settled {
+    const sc = l.scenes.getPtr(scene) orelse return .{};
     const pulled = l.touch.popups == .sheet or l.pointed.scene == scene;
-    if (pulled or nodes.len != boxes.len) return 0;
+    if (pulled or nodes.len != boxes.len) return .{};
+    const now = @as(f64, @floatFromInt(units.clock(.MONOTONIC))) / 1e6;
+    var rolls = false;
+    var lit: u64 = 0;
     var entries = sc.map.valueIterator();
     while (entries.next()) |e| {
-        const slides = e.glide[0].active or e.glide[1].active or e.drift or e.locate;
-        if (slides or !std.meta.eql(e.base, e.scroll)) return 0;
+        layout.current(e, now);
+        const slid = e.pinned and !std.meta.eql(e.base, e.scroll);
+        if (e.owes or e.locate or e.goal != null or slid) return .{};
+        var place = e.scroll;
+        for (&place, e.glide) |*at, glide| if (glide.active) {
+            at.* = @floatCast(glide.to);
+            rolls = true;
+        };
+        if (std.meta.eql(e.base, place)) continue;
+        if (e.rows != null and @min(e.base[1], place[1]) < layout.head_band) return .{};
+        lit = layout.hash(lit, std.mem.asBytes(&place));
     }
+    if (rolls and sc.asked == sc.tick) return .{};
+    sc.asked = sc.tick;
+    var still = true;
     var moves = sc.moves.valueIterator();
     while (moves.next()) |s| {
         const tracks = s.layout.active ++ s.presence.active;
-        if (s.cpu or s.looped or s.opacity.active or s.hover.active) return 0;
-        if (std.mem.indexOfScalar(bool, &tracks, true) != null) return 0;
+        if (s.cpu or s.looped or s.opacity.active) return .{};
+        if (std.mem.indexOfScalar(bool, &tracks, true) != null) return .{};
+        still = still and !s.hover.active;
     }
     var fonts: u32 = 0;
-    var lit: u64 = 0;
     var c: layout.Ctx = undefined;
     c.all, c.hover = .{ nodes, hoverOf(l, scene, nodes) };
     sc.hover = c.hover;
     for (nodes, boxes, 0..) |*node, *box, n| {
-        if (node.widget == .custom and node.widget.custom.measure != null) return 0;
+        if (node.widget == .custom and node.widget.custom.measure != null) return .{};
         const opened = node.widget == .popup and node.widget.popup.open;
         if (opened) lit = layout.hash(lit, std.mem.asBytes(&c.hover));
         if (node.style.motion) |m| if (m.hover) |*h| if (c.hovered(@intCast(n), h.ancestor)) {
@@ -427,7 +668,73 @@ pub fn settled(
         [_]f32{ r.x, r.y, r.w, r.h, l.zoom, l.scale, l.touch.min_press_pt };
     var sum = layout.hash(layout.hash(0, std.mem.asBytes(&marks)), std.mem.asBytes(&sizes));
     sum = layout.hash(sum, if (l.focus.scene == scene) l.focus.id else "");
-    return layout.hash(sum, std.mem.asBytes(&lit)) | 1;
+    const base = sum | 1;
+    still = still and !rolls;
+    return .{ .base = base, .lit = if (still) layout.hash(base, std.mem.asBytes(&lit)) | 1 else 0 };
+}
+
+pub fn relight(
+    l: *layout.Layout,
+    scene: u32,
+    nodes: []const types.Node,
+    boxes: []layout.Box,
+    at_ns: u64,
+) bool {
+    const sc = l.scenes.getPtr(scene) orelse return false;
+    if (sc.ahead != null) return false;
+    var c: layout.Ctx = undefined;
+    c.l, c.sc, c.all, c.scene = .{ l, sc, nodes, scene };
+    c.at_ns, c.now, c.hover = .{ at_ns, @as(f64, @floatFromInt(at_ns)) / 1e6, sc.hover };
+    for ([_]bool{ false, true }) |go| for (nodes, 0..) |*node, n| {
+        if (node.widget == .popup and node.widget.popup.open) return false;
+        const m = node.style.motion orelse continue;
+        const h = m.hover orelse continue;
+        const s = sc.moves.getPtr(layout.hash(0, node.id)) orelse continue;
+        const bare = h.opacity != null and !l.touch.hover;
+        const hot = bare or c.hovered(@intCast(n), h.ancestor);
+        if (hot == s.hovered and !s.hover.active) continue;
+        const z = if (node.style.paint) |p| p.z_index else 0;
+        const lifts = h.translation != null or h.z_index != z;
+        if (lifts or m.exiting or m.timeline != null) return false;
+        if (!go) continue;
+        const when: motion.Moment = .{ .now = c.now, .reduced = l.reduced, .hovered = hot };
+        const pose = s.step(m, node.style, s.aimed(), when);
+        const calm = pose.active == 0;
+        const goal = if (calm) pose else s.view(m, node.style, motion.far_ms, l.reduced);
+        c.launch(s, m, .{ pose, goal }, c.sinkOf(node));
+        if (!boxes[n].shown) s.sent = .{};
+        for (n..node.end) |k| {
+            const up = nodes[k].parent;
+            const under = up != types.none and boxes[up].hidden;
+            boxes[k].hidden = under or c.faded(@intCast(k));
+        }
+    };
+    bringIn(l, scene, nodes, boxes, at_ns);
+    return true;
+}
+
+fn bringIn(
+    l: *const layout.Layout,
+    scene: u32,
+    nodes: []const types.Node,
+    boxes: []layout.Box,
+    at_ns: u64,
+) void {
+    const frames = l.frames(scene);
+    var last = types.none;
+    var by: [2]f32 = .{ 0, 0 };
+    for (boxes) |*box| if (box.ahead and box.shown) {
+        var at = box.frame;
+        while (at != types.none and !frames[at].scroll) at = frames[at].parent;
+        if (at == types.none) continue;
+        if (at != last) by = l.drift(scene, frames[at], &nodes[frames[at].node], at_ns);
+        last = at;
+        var spot = box.rect;
+        spot.x += by[0];
+        spot.y += by[1];
+        const seen = spot.overlap(box.clip);
+        box.ahead = !(seen.w > 0 and seen.h > 0);
+    };
 }
 
 test "the first layout of a grid gives per_row columns that fill the width" {
@@ -577,6 +884,12 @@ test "the rows built for a window list follow the view and not the length of the
         const rows = l.rows(1, "list").?;
         try std.testing.expect(rows.first > 0 and rows.end > rows.first);
         count.* = rows.end - rows.first;
+        const by = l.find(1, "wrap").?;
+        by.glide[1].active = true;
+        try std.testing.expect(l.eyed(1, "list") == null);
+        by.paused = false;
+        try std.testing.expect(l.eyed(1, "list") != null);
+        try std.testing.expectEqual(total, farEnd(l, 1, "list").?[1]);
     }
     try std.testing.expectEqual(built[0], built[1]);
     try std.testing.expect(built[1] <= 3 * 400 / 20 + 4);

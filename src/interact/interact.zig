@@ -49,6 +49,7 @@ pub const Handler = struct {
     set_live: *const fn (*anyopaque, LiveUpdate) bool,
     finish_live: *const fn (*anyopaque) ?f64,
     clear_live: *const fn (*anyopaque) void,
+    held: ?*const fn (*anyopaque, *const Node) ?[2]u64 = null,
 };
 
 pub const Scene = struct {
@@ -61,8 +62,66 @@ pub const Scene = struct {
     shape: Shape = .{},
 };
 pub const Rim = enum { none, start, end };
-pub const Shape = struct { round: f32 = 0, lifted: bool = false, rim: Rim = .none };
-const Rows = struct { rows: layout.Rows, got: [2]u64, seen: u32, laid: layout.Rows };
+pub const Shape = struct {
+    round: f32 = 0,
+    lifted: bool = false,
+    rim: Rim = .none,
+    scale: f32 = 1,
+    shade: f32 = 0,
+};
+const Rows = struct {
+    rows: layout.Rows,
+    got: [2]u64,
+    seen: u32,
+    laid: layout.Rows,
+    asked: [2]u64,
+    asked_ns: u64,
+};
+const Plan = struct {
+    way: enum { none, up, down },
+    moved: u64,
+    shift: u64,
+    lead: [2]u64,
+    next: u64,
+
+    fn of(was: layout.Rows, now: layout.Rows, step: u64, room: u64, dragged: bool) Plan {
+        const size = now.end - now.first;
+        const moved = @max(was.first, now.first) - @min(was.first, now.first);
+        const grown = if (dragged) 0 else @max(was.end, now.end) - @min(was.end, now.end);
+        const shift = @max(moved, grown);
+        const falls = was.first <= now.first and was.end <= now.end;
+        const climbs = now.first <= was.first and now.end <= was.end;
+        if (dragged or falls == climbs) return .{
+            .way = .none,
+            .moved = moved,
+            .shift = shift,
+            .lead = @splat(2 * step + @min(moved, size / 2)),
+            .next = if (dragged) 8 else @max(8, @min(moved, size / 2)),
+        };
+        const ahead = @max(2 * step + @min(shift, size), room -| size -| step);
+        return .{
+            .way = if (falls) .down else .up,
+            .moved = moved,
+            .shift = shift,
+            .lead = if (falls) .{ step, ahead } else .{ ahead, step },
+            .next = @max(ahead / 2, @min(shift + step, ahead - 1)),
+        };
+    }
+
+    fn holds(p: Plan, span: [2]u64, now: layout.Rows, need: u64, total: u64) bool {
+        const above = if (p.way == .down) 0 else need;
+        const below = if (p.way == .up) 0 else need;
+        return span[0] <= now.first -| above and @min(total, now.end +| below) <= span[1];
+    }
+
+    fn sent(p: Plan, span: [2]u64, room: u64) [2]u64 {
+        return switch (p.way) {
+            .none => if (span[1] - span[0] <= room) span else .{ 0, 0 },
+            .down => .{ @max(span[0], span[1] -| room), span[1] },
+            .up => .{ span[0], @min(span[1], span[0] +| room) },
+        };
+    }
+};
 pub const Sink = struct {
     context: *anyopaque,
     outcome: *const fn (*anyopaque, scene: u32, node: *const Node, outcome: Outcome) void,
@@ -70,11 +129,17 @@ pub const Sink = struct {
     picture: *const fn (*anyopaque, scene: u32, url: []const u8) bool,
 };
 
+const slow_us = 3000;
+const whole_rows = 128;
+const flight_ns = 16 * std.time.ns_per_ms;
+const rouse_ns = 200 * std.time.ns_per_us;
 pub const Moves = struct {
     at_ns: u64 = 0,
     from_ns: u64 = 0,
     cpu_ns: u64 = 0,
     faults: u64 = 0,
+    use: units.ThreadUse = .{},
+    waits: [3]u64 = @splat(0),
     sent_ms: u32 = 0,
     inputs: u32 = 0,
     frames: u32 = 0,
@@ -87,6 +152,7 @@ pub const Moves = struct {
     worst: [5]u64 = @splat(0),
     shown: [2]u64 = @splat(0),
     load: [2]u64 = @splat(0),
+    parts: [std.enums.values(units.Phase).len]u64 = @splat(0),
 
     pub fn start(m: *Moves, sent_ms: ?u32) void {
         const now_ns = units.clock(.MONOTONIC);
@@ -96,6 +162,8 @@ pub const Moves = struct {
         const now_ms: u32 = @truncate(now_ns / std.time.ns_per_ms);
         m.from_ns, m.sent_ms = .{ now_ns, now_ms -% (sent_ms orelse now_ms) };
         m.cpu_ns, m.faults = .{ units.clock(.THREAD_CPUTIME_ID), units.faults(.thread) };
+        m.use = .now();
+        units.parts.start(now_ns, now_ns + slow_us * std.time.ns_per_us);
     }
 
     pub fn drew(m: *Moves, ns: u64, bare: bool) void {
@@ -116,8 +184,15 @@ pub const Moves = struct {
             m.sent_ms,
         };
         if (m.frames == 0) m.first = took;
-        if (took[0] > m.worst[0]) m.worst = took;
-        m.late += @intFromBool(took[0] > 3000);
+        if (took[0] > m.worst[0]) {
+            m.worst = took;
+            const use: units.ThreadUse = .now();
+            m.waits = .{ use.read, use.turns[0], use.turns[1] };
+            const from = [3]u64{ m.use.read, m.use.turns[0], m.use.turns[1] };
+            for (&m.waits, from) |*count, before| count.* -|= before;
+            for (&m.parts, units.parts.took.values) |*us, part| us.* = part / std.time.ns_per_us;
+        }
+        m.late += @intFromBool(took[0] > slow_us);
         m.frames += 1;
         m.bare += @intFromBool(bare);
         m.from_ns, m.starved = .{ 0, false };
@@ -128,9 +203,11 @@ pub const Moves = struct {
         if (m.frames != 0) log.info("moves at {d} ns: {d} inputs, {d} frames, {d} over 3000 us, " ++
             "{d} tries with no image; commit us, frame start us, cpu us, pages in, sent ms ago: " ++
             "first {any}, slowest {any}; most cpu us between two images, over us {any}; " ++
-            "{d} without their rows, {d} more over 1000 us with no new input", .{
-            m.at_ns, m.inputs, m.frames, m.late, m.missed,
-            m.first, m.worst,  m.load,   m.bare, m.more,
+            "{d} without their rows, {d} more over 1000 us with no new input; the " ++
+            "slowest: event, compose, layout, shape, glyph, paint, picture, submit, trace us " ++
+            "{any}, pages read, sleeps, times put off the CPU {any}", .{
+            m.at_ns, m.inputs, m.frames, m.late, m.missed, m.first,
+            m.worst, m.load,   m.bare,   m.more, m.parts,  m.waits,
         });
         m.* = .{};
     }
@@ -143,21 +220,6 @@ pub const Images = struct {
     last_ns: u64 = 0,
     before: Why = .none,
     before_ns: u64 = 0,
-    fade_ns: u64 = 0,
-    steps: u32 = 0,
-
-    pub fn faded(m: *Images, waits: bool, moving: bool, ns: u64, win: *const window.Window) void {
-        if (waits) {
-            if (m.steps == 0) m.fade_ns = ns;
-            m.steps += 1;
-        } else if (m.steps != 0 and !moving) {
-            const at_ms = if (@hasField(window.Window, "moved_ms")) win.moved_ms else 0;
-            const line = "fade from {d} ns: {d} steps, ended at {d} ns, " ++
-                "newest pointer motion at {d} ms";
-            std.log.scoped(.app).info(line, .{ m.fade_ns, m.steps, ns, at_ms });
-            m.steps = 0;
-        }
-    }
 
     pub fn begin(m: *Images, i: *const Interact, composed: bool, tipped: bool) void {
         const drawn: Why = if (i.stale) .layout else if (i.arrival) .paint else .motion;
@@ -240,6 +302,7 @@ pub const Interact = struct {
     press: ?Ref = null,
     released: ?Ref = null,
     waiting: bool = false,
+    known: bool = false,
     hold_ns: u64 = 0,
     focus_ref: ?Ref = null,
     lens: ?Ref = null,
@@ -254,9 +317,14 @@ pub const Interact = struct {
     title_h: f32 = 0,
     drag: ptr.Drag = .{},
     passing: bool = false,
+    wanting: bool = false,
     hopped: bool = false,
+    leapt: bool = false,
     owed: bool = false,
+    scaled: [2]f32 = @splat(0),
     waited_ns: u64 = 0,
+    lack_ns: u64 = 0,
+    bare: bool = false,
     touch: tch.State = .{},
     ed: ted.Edit = .{},
     sel: selection.Selection = .{},
@@ -302,6 +370,7 @@ pub const Interact = struct {
     }
 
     pub fn retry(i: *Interact) void {
+        i.bare = false;
         const known = i.asked.count();
         while (true) {
             var it = i.asked.iterator();
@@ -340,7 +409,7 @@ pub const Interact = struct {
             const typing = ted.current(i) != null;
             if (!typing and !ptr.within(o, sc.list[o.n].end, at)) i.focus(sc.id, kb.query);
         };
-        i.passing = false;
+        i.passing, i.wanting = .{ false, false };
         while (i.pendingRows()) |r| {
             var arena = std.heap.ArenaAllocator.init(i.gpa);
             defer arena.deinit();
@@ -354,7 +423,15 @@ pub const Interact = struct {
         if (i.rows.count() != before) i.rows.rehash(units.Hashed{});
     }
 
+    fn rolls(i: *const Interact, scene: u32, id: []const u8) bool {
+        const e = i.layout.find(scene, id) orelse return false;
+        const sc = i.layout.scenes.getPtr(scene) orelse return false;
+        const by = sc.map.getPtr(e.under) orelse return false;
+        return by.glide[1].active and by.paused;
+    }
+
     fn pendingRows(i: *Interact) ?struct { s: usize, n: u32, rows: [3]u64 } {
+        const now_ns = units.clock(.MONOTONIC);
         for (i.scenes, 0..) |sc, s| {
             const handler = sc.handler orelse continue;
             for (sc.list, 0..) |*node, n| {
@@ -369,28 +446,43 @@ pub const Interact = struct {
                 else
                     .{ 0, 0 };
                 const old = slot.value_ptr;
-                const was = if (slot.found_existing) old.laid.first else rows.first;
-                const moved = @max(was, rows.first) - @min(was, rows.first);
+                const was = if (slot.found_existing) old.laid else rows;
+                const dragged = i.drag.axis != null;
+                const step: u64 = @max(8, wl.per_row);
+                const plan: Plan = .of(was, rows, step, got[1], dragged);
+                const moved = plan.moved;
                 const lead_ns = i.layout.lead_ns;
                 const fast = !i.first_run and i.gap_ns <= lead_ns + lead_ns / 2;
                 const size = rows.end - rows.first;
-                i.hopped = i.hopped or (fast and 2 * moved >= size);
-                const held = got[0] <= rows.first and rows.end <= got[0] + got[1];
+                i.leapt = i.leapt or (fast and 2 * moved >= size);
+                i.hopped = i.hopped or i.leapt;
+                const has = [2]u64{ got[0], got[0] + got[1] };
+                const held = has[0] <= rows.first and rows.end <= has[1];
                 const hops = moved >= size and i.layout.eyed(sc.id, node.id) != null;
-                const past = !held and (hops or i.drag.axis != null);
-                const near_by: u64 = if (moved < size) 8 else 0;
-                const lead = if (past) near_by else 16 + @min(moved, size / 2);
-                const lo = rows.first -| lead;
+                const past = !held and (hops or dragged);
+                const near_by = if (moved < size) step else 0;
+                const lead: [2]u64 = if (past) @splat(near_by) else plan.lead;
+                const few = !past and wl.total <= whole_rows;
                 const extra: u64 = if (past) 0 else 16 -| rows.first;
-                const hi = @min(wl.total, rows.end +| lead +| extra);
+                const hi = @min(wl.total, rows.end +| lead[1] +| extra);
+                var span: [2]u64 = if (few) .{ 0, wl.total } else .{ rows.first -| lead[0], hi };
                 const built = if (node.end > n + 1) sc.list[node.end - 1].row + 1 else 0;
                 const covered = built != 0 and sc.list[n + 1].row <= rows.first and
                     rows.end <= built;
-                i.passing = i.passing or (i.drag.axis != null and !covered);
-                const resting = slot.found_existing and moved == 0 and old.rows.top != rows.top;
-                const ample = got[0] <= rows.first -| 8 and
-                    @min(wl.total, rows.end +| 8) <= got[0] + got[1];
-                const near = !resting and (if (moved == 0) covered else ample);
+                i.wanting = i.wanting or !covered;
+                i.passing = i.wanting and dragged;
+                const still = plan.shift == 0;
+                const resting = slot.found_existing and still and old.rows.top != rows.top;
+                const next = if (still) 0 else plan.next;
+                const flying = slot.found_existing and !past and !dragged and
+                    now_ns -| old.asked_ns < flight_ns and
+                    plan.holds(old.asked, rows, next, wl.total);
+                if (resting and !few and i.rolls(sc.id, node.id)) {
+                    if (flying) span = old.asked else if (held) span = has;
+                }
+                const kept = if (still) covered else plan.holds(has, rows, next, wl.total);
+                const parked = i.layout.isParked(sc.id, node.id);
+                const near = parked or (!resting and (kept or flying));
                 if (slot.found_existing) {
                     const same = std.meta.eql(old.rows, rows);
                     const laid = if (covered)
@@ -405,9 +497,16 @@ pub const Interact = struct {
                     old.laid = rows;
                     if (near or (same and std.meta.eql(old.got, got))) continue;
                 }
-                old.* = .{ .rows = rows, .got = got, .seen = i.stamp, .laid = rows };
+                old.* = .{
+                    .rows = rows,
+                    .got = got,
+                    .seen = i.stamp,
+                    .laid = rows,
+                    .asked = if (near) .{ 0, 0 } else plan.sent(span, got[1]),
+                    .asked_ns = now_ns,
+                };
                 if (near) continue;
-                return .{ .s = s, .n = @intCast(n), .rows = .{ lo, hi, rows.top } };
+                return .{ .s = s, .n = @intCast(n), .rows = .{ span[0], span[1], rows.top } };
             }
         }
         return null;
@@ -425,13 +524,13 @@ pub const Interact = struct {
             const run = e == .motion or e == .scroll;
             i.gap_ns = if (run) at_ns -| i.input_ns else std.math.maxInt(u64);
             i.first_run = run and i.hold_ns != 0;
-            i.input_ns = at_ns;
+            i.input_ns, i.bare = .{ at_ns, false };
             i.win.draw_now = true;
         }
         const tap = e == .press or e == .release or e == .key;
         if (urgent) i.hold_ns = if (tap) std.math.maxInt(u64) else 0;
         const began = e == .touch and e.touch.phase == .down;
-        if (urgent and (e == .press or e == .key or began)) i.waiting = false;
+        if (urgent and (e == .press or e == .key or began)) i.waiting, i.known = .{ false, false };
         if (i.down and (e == .leave or (e == .press and e.press.button == 1))) {
             i.used = true;
             ptr.release(i, arena, .{ .x = i.point[0], .y = i.point[1], .button = 1 });
@@ -440,7 +539,11 @@ pub const Interact = struct {
         switch (e) {
             .motion => |p| ptr.motion(i, arena, p),
             .press => |p| ptr.press(i, arena, p),
-            .release => |p| ptr.release(i, arena, p),
+            .release => |p| {
+                const tracks = i.hover != null or i.press == null;
+                ptr.release(i, arena, p);
+                if (tracks and p.button == 1) ptr.motion(i, arena, p);
+            },
             .leave => {
                 if (!i.down) i.drag.head = null;
                 i.tip = .{};
@@ -483,7 +586,10 @@ pub const Interact = struct {
 
     pub const arrived = dmg.arrive;
     pub const askLeft = dmg.askLeft;
+    pub const readAhead = dmg.readAhead;
+    pub const heldDown = dmg.heldDown;
     pub const wanted = dmg.missing;
+    pub const keepAsks = dmg.keepAsks;
     pub const shortcut = kbd.shortcut;
     pub const cycle = kbd.cycle;
 
@@ -497,8 +603,36 @@ pub const Interact = struct {
         return i.waiting or (i.down and !i.used and i.press != null);
     }
 
+    pub fn sees(i: *const Interact, urls: []const []const u8) bool {
+        for (i.scenes) |sc| for (sc.list[0..sc.boxes.len], sc.boxes) |*node, *box| {
+            if (!box.shown or box.hidden or box.ahead) continue;
+            var shown = dmg.urlsOf(node);
+            while (shown.next()) |url| for (urls) |got| {
+                if (std.mem.eql(u8, url, got)) return true;
+            };
+        };
+        return false;
+    }
+
     pub fn heldUntil(i: *const Interact) ?u64 {
-        return if (i.holds() and units.clock(.MONOTONIC) < i.hold_ns) i.hold_ns else null;
+        const until_ns =
+            if (i.bare) i.lack_ns +| ptr.bare_ns else if (i.holds()) i.hold_ns else 0;
+        return if (units.clock(.MONOTONIC) < until_ns) until_ns else null;
+    }
+
+    pub fn rouse(i: *Interact) void {
+        if (i.texts.fonts.inked or i.texts.fonts.owed_ns != 0) return;
+        const until_ns = units.clock(.MONOTONIC) +| rouse_ns;
+        for ([_]bool{ true, false }) |listed| for (i.scenes) |sc| {
+            var end: usize = 0;
+            for (sc.list[0..sc.boxes.len], sc.boxes, 0..) |*node, *box, n| {
+                if (node.widget == .window_list) end = @max(end, node.end);
+                if ((n < end) != listed or !box.shown or box.hidden) continue;
+                if (!controls.labelled(node) or node.widget == .text_area) continue;
+                if (units.clock(.MONOTONIC) >= until_ns) return;
+                i.texts.rouse(node.label, &controls.textStyle(node));
+            }
+        };
     }
 
     pub fn redraw(i: *Interact) void {
@@ -516,6 +650,7 @@ pub const Interact = struct {
     pub const paint = dmg.paintAll;
 
     pub fn show(i: *Interact) bool {
+        i.painter.sparse = i.layout.due == std.math.inf(f64);
         i.painter.show();
         dmg.owe(i);
         return i.painter.drawn();
@@ -611,7 +746,7 @@ pub const Interact = struct {
         return q;
     }
 
-    fn framed(i: *const Interact, sc: Scene, frame: u32, p: [2]f32, now: u64) bool {
+    pub fn framed(i: *const Interact, sc: Scene, frame: u32, p: [2]f32, now: u64) bool {
         var at = frame;
         while (at != types.none) : (at = sc.frames[at].parent) {
             const edge = sc.frames[at].clip orelse continue;
@@ -708,7 +843,8 @@ pub const Interact = struct {
             out.event = ev;
             out.input = input;
         }
-        if (ev == .press and out.pending) i.waiting = true;
+        const shuts = out.changed and node.active;
+        if (ev == .press and out.pending and !shuts) i.waiting = true;
         if (out.changed and !i.waiting) i.hold_ns = 0;
         const opens = ev == .press and (node.widget == .choice or node.widget == .menu);
         const quiet = !out.handled and !out.changed and !out.pending;
@@ -716,6 +852,12 @@ pub const Interact = struct {
         i.touchRef(i.released);
         if (sc.handler == null or out.changed) i.redraw();
         i.sink.outcome(i.sink.context, sc.id, node, out);
+    }
+
+    pub fn hoverTo(i: *Interact, h: ?Hit) void {
+        const left = i.hover != null;
+        i.setHover(h);
+        if (left and i.hover == null) i.hover_ns = units.clock(.MONOTONIC);
     }
 
     pub fn setHover(i: *Interact, h: ?Hit) void {
@@ -742,6 +884,27 @@ test "a point on the top left edge is inside and a point on the bottom right edg
     try std.testing.expect(inside(r, .{ 19.5, 19.5 }));
     try std.testing.expect(!inside(r, .{ 20, 15 }));
     try std.testing.expect(!inside(r, .{ 15, 9 }));
+}
+
+test "a wait for an answer shapes shown texts again, one time after each release of the fonts" {
+    const t = try Text.open(std.testing.allocator, undefined);
+    defer t.close();
+    var list = [_]Node{fixtures.button("go")};
+    list[0].label = "Go";
+    const boxes = [_]Box{fixtures.box(0, 0, 40, 20, 0)};
+    var i = fixtures.interact(std.testing.allocator, .{
+        .texts = t,
+        .scenes = &.{.{ .id = 1, .list = &list, .boxes = &boxes }},
+    });
+    for (0..2) |_| {
+        i.rouse();
+        try std.testing.expect(t.fonts.inked and t.layouts.count() == 0);
+        const chains = t.fonts.chains.items.len;
+        i.rouse();
+        try std.testing.expectEqual(chains, t.fonts.chains.items.len);
+        t.fonts.release();
+        try std.testing.expect(!t.fonts.inked and t.fonts.owed_ns == 0);
+    }
 }
 
 test "hit gives the node of the highest layer under the point; on one layer the later node wins" {
@@ -773,6 +936,19 @@ test "hit gives the node of the highest layer under the point; on one layer the 
     try std.testing.expectEqual(@as(u32, 0), i.hit(.{ 85, 85 }).?.n);
     try std.testing.expectEqual(@as(u32, 6), i.hit(.{ 20, 80 }).?.n);
     try std.testing.expect(i.hit(.{ 150, 50 }) == null);
+}
+
+test "only a picture of a node in sight is seen, not one of a row built ahead" {
+    const cover: types.Widget = .{ .image = .{ .url = "/images/a.256" } };
+    const list = [_]Node{fixtures.node("cover", cover, &fixtures.plain)};
+    for ([_]bool{ false, true }) |ahead| {
+        var boxes = [_]Box{fixtures.box(0, 0, 40, 40, 0)};
+        boxes[0].ahead = ahead;
+        const scenes = [_]Scene{.{ .id = 1, .list = &list, .boxes = &boxes }};
+        const i = fixtures.interact(std.testing.allocator, .{ .scenes = &scenes });
+        try std.testing.expectEqual(!ahead, i.sees(&.{"/images/a.256"}));
+        try std.testing.expect(!i.sees(&.{"/images/b.256"}));
+    }
 }
 
 test "hit takes a point in the press area around a small toggle" {
@@ -975,6 +1151,61 @@ test "a point over a sliding list is tested at the place where the row is drawn"
     const i = fixtures.interact(std.testing.allocator, .{ .layout = &l, .scenes = &scenes });
     try std.testing.expectEqual(@as(u32, 1), i.hit(.{ 50, 50 }).?.n);
     try std.testing.expectEqual(@as(u32, 0), i.hit(.{ 50, 10 }).?.n);
+}
+
+test "a release finds the hover again for the place of the pointer" {
+    const gpa = std.testing.allocator;
+    const page = fixtures.node("page", .container, &fixtures.plain);
+    const list = [_]Node{ page, fixtures.button("row"), fixtures.button("next") };
+    const boxes = [_]Box{
+        fixtures.box(0, 0, 100, 100, 0),
+        fixtures.box(0, 0, 100, 20, 0),
+        fixtures.box(0, 40, 100, 20, 0),
+    };
+    const scenes = [_]Scene{.{ .id = 1, .list = &list, .boxes = &boxes }};
+    var events: @import("loop").Loop = try .init(gpa, .{});
+    defer events.deinit();
+    var win = try fixtures.idleWindow(&events);
+    var l: layout.Layout = .{ .gpa = gpa, .texts = undefined };
+    defer for ([_][]u8{ l.hover.id, l.host.id }) |id| gpa.free(id);
+    var probe: kbd.Probe = .{};
+    const i = try Interact.open(gpa, &win, undefined, undefined, &l, .{
+        .context = &probe,
+        .outcome = kbd.Probe.outcome,
+        .key = kbd.Probe.taken,
+        .picture = kbd.Probe.picture,
+    });
+    defer i.close();
+    i.scenes = &scenes;
+    var state = std.heap.ArenaAllocator.init(gpa);
+    defer state.deinit();
+    const arena = state.allocator();
+    const Case = struct { from: f32, to: f32, held: []const u8, want: []const u8 };
+    for ([_]Case{
+        .{ .from = 10, .to = 10, .held = "row", .want = "row" },
+        .{ .from = 10, .to = 80, .held = "row", .want = "" },
+        .{ .from = 10, .to = 50, .held = "row", .want = "next" },
+        .{ .from = 80, .to = 50, .held = "", .want = "next" },
+    }) |case| {
+        const end: window.Pointer = .{ .x = 50, .y = case.to, .button = 1 };
+        i.clicked_ms = 0;
+        i.event(arena, .{ .motion = .{ .x = 50, .y = case.from } });
+        i.event(arena, .{ .press = .{ .x = 50, .y = case.from, .button = 1 } });
+        i.event(arena, .{ .motion = end });
+        try std.testing.expectEqualStrings(case.held, l.hover.id);
+        i.event(arena, .{ .release = end });
+        try std.testing.expectEqualStrings(case.want, l.hover.id);
+        try std.testing.expectEqual(case.want.len != 0, i.hover != null);
+    }
+    i.event(arena, .{ .motion = .{ .x = 50, .y = 10 } });
+    for ([_]bool{ true, false }) |leaves| {
+        i.hover_ns, i.stale = .{ 0, !leaves };
+        win.draw_now, win.frame_wanted = .{ false, false };
+        i.event(arena, .{ .motion = .{ .x = 50, .y = 80 } });
+        try std.testing.expect(i.hover == null);
+        try std.testing.expectEqual(leaves, i.hover_ns != 0);
+        try std.testing.expectEqual(leaves, win.draw_now and win.frame_wanted);
+    }
 }
 
 test "a point is tested at the place where a hover lift draws the tile" {
@@ -1235,9 +1466,146 @@ test "a covered list asks one more frame when its rows move and sends its top ro
     }
 }
 
+test "a wheel notch finds its rows in the answer to the notch before it" {
+    const seen = [_][2]u64{ .{ 120, 208 }, .{ 176, 272 }, .{ 240, 328 }, .{ 296, 392 } };
+    var was: layout.Rows = .{ .first = 8, .end = 88 };
+    var now: layout.Rows = .{ .first = 64, .end = 152 };
+    var room: u64 = 112;
+    for (seen) |next| {
+        const plan: Plan = .of(was, now, 8, room, false);
+        const got = [2]u64{ now.first - plan.lead[0], now.end + plan.lead[1] };
+        try std.testing.expect(got[0] <= next[0] and next[1] <= got[1]);
+        was, now, room = .{ now, .{ .first = next[0], .end = next[1] }, got[1] - got[0] };
+    }
+}
+
+test "a glide of 156 rows asks six times, each time for 24 new rows or more ahead of it" {
+    const total = 4000;
+    const gpa = std.testing.allocator;
+    const id = "list";
+    const key = hash(0, id);
+    for ([_]bool{ false, true }) |up| {
+        var loaded = [_]types.WindowRange{.{ .start = if (up) total - 96 else 0, .len = 96 }};
+        const listed: types.Widget = .{ .window_list = .{
+            .generation = 1,
+            .total = total,
+            .ranges = &loaded,
+            .estimate = 21,
+            .rows = 0,
+            .anchor = null,
+        } };
+        var list = [_]Node{
+            fixtures.node(id, listed, &fixtures.plain),
+            fixtures.node("first", .container, &fixtures.plain),
+            fixtures.node("last", .container, &fixtures.plain),
+        };
+        list[0].end = list.len;
+        for (list[1..], 2..) |*kid, end| {
+            kid.parent = 0;
+            kid.end = @intCast(end);
+        }
+        list[2].row = total - 1;
+        var events: @import("loop").Loop = try .init(gpa, .{});
+        defer events.deinit();
+        var win = try fixtures.idleWindow(&events);
+        var l: layout.Layout = .{ .gpa = gpa, .texts = undefined };
+        defer {
+            l.forget(1);
+            l.scenes.deinit(gpa);
+        }
+        try l.scenes.put(gpa, 1, .{});
+        const map = &l.scenes.getPtr(1).?.map;
+        try map.put(gpa, key, .{});
+        try map.put(gpa, 0, .{ .paused = true });
+        var stub: ptr.Stub = .{ .rules = &.{} };
+        const scenes = [_]Scene{
+            .{ .id = 1, .handler = stub.handler(), .list = &list, .boxes = &.{} },
+        };
+        var i = fixtures.interact(gpa, .{ .win = &win, .layout = &l, .scenes = &scenes });
+        defer i.rows.deinit(gpa);
+        var coming: ?struct { frame: usize, first: u64, end: u64 } = null;
+        var asks: u32 = 0;
+        for (0..42) |frame| {
+            if (coming) |c| if (c.frame == frame and frame < 40) {
+                loaded[0] = .{ .start = c.first, .len = @intCast(c.end - c.first) };
+                coming = null;
+            };
+            const near = 4 * frame;
+            const far = near + 24 + @min(2 * frame, 24);
+            const rows: layout.Rows = if (up)
+                .{ .first = total - far, .end = total - near }
+            else
+                .{ .first = near, .end = far };
+            map.getPtr(key).?.rows = rows;
+            const start, const end = .{ loaded[0].start, loaded[0].start + loaded[0].len };
+            try std.testing.expect(start <= rows.first and rows.end <= end);
+            if (frame == 41) i.rows.getPtr(hash(1, id)).?.asked_ns = 0;
+            const ask = i.pendingRows() orelse {
+                try std.testing.expect(frame != 41);
+                continue;
+            };
+            try std.testing.expectEqual(frame < 40, coming == null);
+            const news = if (up) start - ask.rows[0] else ask.rows[1] - end;
+            try std.testing.expect(news >= 24 and ask.rows[1] - ask.rows[0] == 96);
+            coming = .{ .frame = frame + 2, .first = ask.rows[0], .end = ask.rows[1] };
+            i.rows.getPtr(hash(1, id)).?.asked_ns = std.math.maxInt(u64);
+            asks += @intFromBool(frame < 40);
+            try std.testing.expectEqual(null, i.pendingRows());
+        }
+        try std.testing.expectEqual(6, asks);
+        i.rows.getPtr(hash(1, id)).?.asked_ns = 0;
+        map.getPtr(0).?.glide[1].active = true;
+        map.getPtr(key).?.rows.?.top = 7;
+        const top = i.pendingRows().?.rows;
+        const start = loaded[0].start;
+        try std.testing.expectEqual([3]u64{ start, start + loaded[0].len, 7 }, top);
+    }
+}
+
 test {
     _ = selection;
     _ = history;
+}
+
+test "a held scale makes the icons ahead in its time, and the draw at that scale makes none" {
+    const gpa = std.testing.allocator;
+    const zui = @import("zui");
+    const Textures = @typeInfo(@FieldType(zui.Scene, "textures")).pointer.child;
+    var textures = try Textures.init(gpa);
+    defer textures.deinit();
+    var scene: zui.Scene = .init(gpa, &textures, 0);
+    defer scene.deinit();
+    var painter: Painter = .{
+        .gpa = gpa,
+        .canvas = undefined,
+        .scene = &scene,
+        .arena = .init(gpa),
+        .scale = 2,
+        .trace = false,
+    };
+    defer painter.arena.deinit();
+    var texts: Text = undefined;
+    texts.turn = 3;
+    const mark = @import("../icons.zig").symbol(.search, 1, false);
+    const style: types.Style = .{ .paint = &.{ .symbol = mark } };
+    const list = [_]Node{fixtures.node("find", .{ .button = "" }, &style)};
+    const boxes = [_]Box{fixtures.box(0, 0, 16, 16, 0)};
+    const scenes = [_]Scene{.{ .id = 1, .list = &list, .boxes = &boxes }};
+    var i = fixtures.interact(gpa, .{ .painter = &painter, .texts = &texts, .scenes = &scenes });
+    const forever = std.math.maxInt(u64);
+    try std.testing.expect(!i.heldDown(1.5, forever));
+    i.down = true;
+    try std.testing.expect(i.heldDown(1, forever) and i.heldDown(1.5, 0));
+    try std.testing.expectEqual(@as(usize, 0), textures.paths.count());
+    try std.testing.expect(i.heldDown(1.5, forever));
+    try std.testing.expectEqual(@as(usize, 2), textures.paths.count());
+    try std.testing.expectEqual(@as(f32, 2), painter.scale);
+    painter.scale, scene.scale = .{ 3, 3 };
+    scene.begin();
+    controls.iconOf(&painter, &list[0], boxes[0].rect);
+    scene.end();
+    try std.testing.expect(!scene.failed and scene.now.items.items.len == 2);
+    try std.testing.expectEqual(@as(usize, 2), textures.paths.count());
 }
 
 test "the time of a move with no image counts from the first try, a move with no frame does not" {
@@ -1255,7 +1623,7 @@ test "the time of a move with no image counts from the first try, a move with no
     try std.testing.expectEqual(1, m.bare);
     try std.testing.expectEqual(m.first, m.worst);
     try std.testing.expectEqual(0, m.load[0]);
-    m.shown[0] = 1;
+    m.shown = .{ 1, 1000 };
     m.drew(1, false);
     try std.testing.expect(m.frames == 1 and m.more == 1 and m.load[0] > 0);
 }

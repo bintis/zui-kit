@@ -32,7 +32,8 @@ pub const Use = struct {
 
     pub fn now() Use {
         const cpu_ns = units.clock(.THREAD_CPUTIME_ID);
-        return .{ .cpu_ns = cpu_ns, .read = units.faults(.disk), .turns = units.switches() };
+        const turns = units.ThreadUse.now().turns;
+        return .{ .cpu_ns = cpu_ns, .read = units.faults(.disk), .turns = turns };
     }
 };
 

@@ -49,7 +49,8 @@ pub const Drag = struct {
 pub const rows_ns = 1700 * std.time.ns_per_us;
 pub const covers_ns = 2 * std.time.ns_per_ms;
 pub const answer_ns = 1500 * std.time.ns_per_us;
-const commit_ns = 3200 * std.time.ns_per_us;
+pub const spread_ns = 800 * std.time.ns_per_us;
+pub const bare_ns = 32 * std.time.ns_per_ms;
 const edge_zone = [2]f32{ -1, 8 };
 const move_slop: f32 = 4;
 const widths = [2]f32{ 44, 640 };
@@ -269,7 +270,7 @@ pub fn barAt(i: *Interact, h: Hit, pressed: bool, slack: f32) void {
     i.layout.scrollTo(sc.id, sc.list[h.n].id, to, units.clock(.MONOTONIC));
 }
 
-fn grabBar(i: *Interact, from: Hit) bool {
+fn barUnder(i: *const Interact, from: Hit) ?struct { Hit, ?u1 } {
     var b = from;
     while (true) {
         const sc = i.scenes[b.s];
@@ -277,20 +278,23 @@ fn grabBar(i: *Interact, from: Hit) bool {
         const box = &sc.boxes[b.n];
         const g = [2]f32{ box.rect.x + box.rect.w - 12, box.rect.y + box.rect.h - 12 };
         const p = laid(i, b);
-        if (controls.locateRect(n, box)) |t| if (root.inside(t, p)) {
-            i.layout.locate(sc.id, n.id);
-            i.follow();
-            return true;
-        };
-        for (0..2) |a| if (p[1 - a] >= g[1 - a] and controls.barSpan(n, box, a) != null) {
-            i.drag.axis = @intCast(a);
-            i.assign(&i.press, sc.id, n.id);
-            barAt(i, b, true, 0);
-            i.follow();
-            return true;
-        };
-        b.n = if (n.parent == types.none) return false else n.parent;
+        if (controls.locateRect(n, box)) |t| if (root.inside(t, p)) return .{ b, null };
+        for (0..2) |a| if (p[1 - a] >= g[1 - a] and controls.barSpan(n, box, a) != null)
+            return .{ b, @intCast(a) };
+        b.n = if (n.parent == types.none) return null else n.parent;
     }
+}
+
+fn grabBar(i: *Interact, from: Hit) bool {
+    const b, const axis = barUnder(i, from) orelse return false;
+    const sc = i.scenes[b.s];
+    if (axis) |a| {
+        i.drag.axis, i.waited_ns = .{ a, 0 };
+        i.assign(&i.press, sc.id, sc.list[b.n].id);
+        barAt(i, b, true, 0);
+    } else i.layout.locate(sc.id, sc.list[b.n].id);
+    i.follow();
+    return true;
 }
 
 pub fn openPopup(i: *const Interact) ?Hit {
@@ -590,6 +594,7 @@ pub fn cancel(i: *Interact) void {
     i.assign(&i.drag.drop, 0, null);
     const hold = i.drag.hold;
     i.drag = .{ .hold = hold };
+    i.setHover(null);
 }
 
 fn isSwipe(n: *const root.Node) bool {
@@ -725,12 +730,13 @@ pub fn motion(i: *Interact, arena: Allocator, p: window.Pointer) void {
         i.tip = .{};
         const h = i.hit(i.point) orelse {
             i.drag.head = null;
-            return i.setHover(null);
+            return i.hoverTo(null);
         };
-        const t = i.target(h, &pressable);
         const sc = i.scenes[h.s];
+        const knob = isRange(&sc.list[h.n]) and i.interactive(h, .edit);
+        const t = if (knob) h else i.target(h, &pressable);
         const enters = if (t) |v| !Interact.is(i.hover, sc.id, sc.list[v.n].id) else false;
-        i.setHover(t orelse i.target(h, &.{.drag}) orelse ancestor(i, h, focusable));
+        i.hoverTo(t orelse i.target(h, &.{.drag}) orelse ancestor(i, h, focusable));
         const found = heading(i, h, i.point);
         const head = if (found) |f| f.head else null;
         if (i.hover != null and !std.meta.eql(head, i.drag.head)) i.repaint();
@@ -747,7 +753,10 @@ pub fn motion(i: *Interact, arena: Allocator, p: window.Pointer) void {
             }
             at = if (found == null) n.parent else types.none;
         }
-        if (enters and sc.handler != null) i.send(arena, h.s, t.?.n, .hover, .{});
+        if (sc.handler == null) return;
+        if (enters) i.send(arena, h.s, t.?.n, .hover, .{});
+        const on, const axis = barUnder(i, h) orelse return;
+        if (axis == 1) i.sink.outcome(i.sink.context, sc.id, &sc.list[on.n], .{ .event = .hover });
         return;
     }
     if (follow(i, arena)) return;
@@ -803,18 +812,70 @@ pub fn scrollFrom(i: *Interact, from: Hit, delta: [2]f32, step: ?[2]f32) bool {
 }
 
 pub fn rowsDue(i: *Interact, now_ns: u64) ?u64 {
-    const sent_ns: u64 = if (i.drag.axis != null) commit_ns / 8 * 7 else commit_ns;
-    const until_ns = i.input_ns +| @min(rows_ns, sent_ns -| i.layout.paced[1]);
-    const late = i.drag.axis != null and i.input_ns +| i.waited_ns >= until_ns;
-    if (!i.layout.stale or late or now_ns >= until_ns) return null;
-    if (i.layout.foresee(now_ns)) i.setScenes(i.scenes);
-    for (i.scenes) |sc| for (sc.list) |*node| if (node.widget == .window_list) {
-        const shown = i.layout.eyed(sc.id, node.id) orelse continue;
-        const have = node.widget.window_list.ranges;
-        const got = if (have.len != 0) have[0] else continue;
-        if (shown[0] < got.start or shown[1] > got.start + got.len) return until_ns;
-    };
+    const until_ns = i.input_ns +| rows_ns;
+    const late = now_ns >= until_ns or (i.drag.axis != null and i.waited_ns >= rows_ns);
+    if (i.layout.stale and i.layout.foresee(now_ns)) i.setScenes(i.scenes);
+    if (i.layout.stale) takeRows(i);
+    if (i.layout.stale and !late) {
+        if (lacks(i)) return until_ns;
+        const soon_ns = until_ns - rows_ns / 3;
+        if (i.gap_ns > i.layout.lead_ns / 2 * 3 or now_ns >= soon_ns) return null;
+        for (i.scenes) |sc| if (i.layout.awaitsGoal(sc.id)) return soon_ns;
+        return null;
+    }
+    _ = waitsRows(i);
     return null;
+}
+
+fn takeRows(i: *Interact) void {
+    for (i.scenes) |sc| {
+        const h = sc.handler orelse continue;
+        const held = h.held orelse continue;
+        if (!h.is_dirty(h.context)) continue;
+        for (sc.list) |*node| if (node.widget == .window_list) {
+            const e = i.layout.find(sc.id, node.id) orelse continue;
+            const have = held(h.context, node) orelse continue;
+            if (std.meta.eql(e.have, have)) continue;
+            const since_us = (units.clock(.MONOTONIC) -| i.input_ns) / std.time.ns_per_us;
+            const line = "rows {any} of {s} came before the input and wait for a compose, " ++
+                "{any} composed, {d} us after the input";
+            log.info(line, .{ have, node.id, e.have, since_us });
+            e.have, i.stale = .{ have, true };
+        };
+    }
+}
+
+pub fn waitsRows(i: *Interact) bool {
+    const lacking = (i.lack_ns != 0 or i.layout.paced != 0) and lacks(i);
+    const now_ns = units.clock(.MONOTONIC);
+    if (lacking and i.lack_ns == 0) i.lack_ns = now_ns;
+    i.bare = lacking and now_ns < i.lack_ns +| bare_ns;
+    i.arrival, i.stale = .{ i.arrival or i.bare, i.stale or i.bare };
+    if (lacking or (i.lack_ns != 0 and owes(i))) return i.bare;
+    if (i.lack_ns != 0) log.info("an image waited {d} us for its rows, {d} us after the input", .{
+        (now_ns - i.lack_ns) / std.time.ns_per_us,
+        (now_ns -| i.input_ns) / std.time.ns_per_us,
+    });
+    i.lack_ns = 0;
+    return false;
+}
+
+pub fn lacks(i: *const Interact) bool {
+    for (i.scenes) |sc| if (i.layout.lacksRows(sc.id)) return true;
+    return false;
+}
+
+pub fn owes(i: *const Interact) bool {
+    for (i.scenes) |sc| if (i.layout.owesGoal(sc.id)) return true;
+    return false;
+}
+
+pub fn parks(i: *Interact) bool {
+    if (i.lack_ns == 0 or units.clock(.MONOTONIC) < i.lack_ns +| bare_ns) return false;
+    var stays = false;
+    for (i.scenes) |sc| stays = i.layout.parkView(sc.id) or stays;
+    i.stale = i.stale or stays;
+    return stays;
 }
 
 pub fn files(i: *Interact, arena: Allocator, paths: []const []const u8) void {
@@ -1161,7 +1222,10 @@ test "a range drag follows the pointer, sends each step once, the release sends 
     var state = std.heap.ArenaAllocator.init(gpa);
     defer state.deinit();
     const arena = state.allocator();
-    const rules = [_]Stub.Rule{.{ .id = "level", .event = .edit, .act = .call }};
+    const rules = [_]Stub.Rule{
+        .{ .id = "level", .event = .edit, .act = .call },
+        .{ .id = "level", .event = .hover, .act = .call },
+    };
     var v: Stub = .{ .rules = &rules };
     const knob: types.Widget = .{ .range = .{
         .label = "",
@@ -1193,6 +1257,8 @@ test "a range drag follows the pointer, sends each step once, the release sends 
     const i = try Interact.open(gpa, &win, undefined, undefined, &l, sink);
     defer i.close();
     i.scenes = &scenes;
+    motion(i, arena, .{ .x = 50, .y = 15 });
+    try std.testing.expectEqualStrings("level", probe.sent);
     press(i, arena, .{ .x = 50, .y = 15, .button = 1 });
     i.stale = false;
     i.arrival = false;
@@ -1642,6 +1708,10 @@ test "a press and a release ask for a frame at once and keep the look while an a
         try std.testing.expect(i.stateOf(1, "go").pressed);
         win.frame_wanted = false;
     }
+    rules[0].act, list[0].active = .{ .both, true };
+    i.event(arena, .{ .press = at });
+    i.event(arena, .{ .release = at });
+    try std.testing.expect(!i.waiting and i.stale and win.frame_wanted and i.heldUntil() == null);
 }
 
 test "a grid scroll that moves the rows under a hovered tile leaves no tile hovered" {
@@ -1797,7 +1867,9 @@ test "a press on a thumb that slid on the GPU holds the list, a drag moves the t
         release(&i, arena, .{ .x = 98, .y = y, .button = 1 });
         try std.testing.expectEqual([2]f32{ 80, 70 }, e.scroll);
     }
+    i.waited_ns = rows_ns;
     press(&i, arena, .{ .x = 98, .y = centre, .button = 1 });
+    try std.testing.expectEqual(0, i.waited_ns);
     for ([_]f32{ 1, 19, -10 }) |by| {
         motion(&i, arena, .{ .x = 98, .y = centre + by, .button = 1 });
         const now = rest.y - 10 - l.drift(1, frames[1], &list[1], 0)[1] * pace;

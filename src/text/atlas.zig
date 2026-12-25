@@ -4,7 +4,8 @@ const std = @import("std");
 const c = @import("text_c");
 const paint = @import("../paint/paint.zig");
 const Fonts = @import("fonts.zig").Fonts;
-const Layout = @import("lines.zig").Layout;
+const lines = @import("lines.zig");
+const Layout = lines.Layout;
 const units = @import("../units.zig");
 const outlines = @import("outline.zig");
 const raster = @import("raster.zig");
@@ -137,19 +138,23 @@ pub const Atlas = struct {
     pub fn post(a: *Atlas, l: *const Layout, size: f32, soon: bool) void {
         const q = a.jobs orelse return;
         const size26 = a.sized(size);
+        if (l.stamp == a.stamp ^ (@as(u64, size26) << 40)) return;
         for (l.glyphs) |g| {
             const key = keyOf(g.face, g.id, size26);
-            if (a.near[@intCast(key >> 54)][0] == key) continue;
+            const spot = &a.near[@intCast(key >> 54)];
+            if (spot[0] == key and spot[1].page != -1) continue;
             const job = a.fonts.faces.items[g.face].job(g.id, size26) orelse continue;
+            if (spot[0] == key and q.glyphs.holds(spot[1].x, job.font.?, g.id, size26)) continue;
             const entry = a.slots.getOrPut(a.gpa, key) catch |err| {
                 log.warn("glyph posts stop early: {t}", .{err});
                 break;
             };
             if (!entry.found_existing) entry.value_ptr.* = .{};
             const held = entry.value_ptr;
-            if (held.page != -1 or q.glyphs.holds(held.x, job.font.?, g.id, size26))
-                continue;
-            held.x = q.glyphs.post(q.gpa, job) orelse break;
+            if (held.page != -1) continue;
+            if (!q.glyphs.holds(held.x, job.font.?, g.id, size26))
+                held.x = q.glyphs.post(q.gpa, job) orelse break;
+            spot.* = .{ key, .{ .x = held.x } };
         }
         q.glyphs.kick(q.data.?, soon);
     }
@@ -168,25 +173,29 @@ pub const Atlas = struct {
         a.fonts.inked = true;
         const face = &a.fonts.faces.items[at];
         face.used = true;
-        const job = face.job(id, size);
-        if (job) |w| if (a.jobs) |q| if (q.glyphs.take(hint, w.font.?, id, size, own)) |j| {
-            if (j) |done| {
+        if (face.job(id, size)) |w| if (a.jobs) |q| {
+            const held = q.glyphs.take(hint, w.font.?, id, size, own) catch return .{};
+            if (held) |done| {
                 units.note("new_glyphs");
                 defer q.glyphs.finish(q.gpa, hint);
                 if (done.box.w == 0) return .{ .page = -2 };
                 return a.store(done.box, false, done.pixels.?, done.box.w);
             }
-        } else |_| return .{};
+        };
         if (!own) return .{};
         units.note("new_glyphs");
         units.note("own");
-        const begun = units.clock(.MONOTONIC);
-        defer {
-            const own_ns = units.clock(.MONOTONIC) -| begun;
-            a.spent += own_ns;
-            paint.Painter.work[2] += own_ns;
-            if (units.meter.on) units.work.own_ns += own_ns;
-        }
+        const from_ns = units.clock(.MONOTONIC);
+        const slot = a.render(at, id, size);
+        const own_ns = units.clock(.MONOTONIC) -| from_ns;
+        a.spent += own_ns;
+        paint.Painter.work[2] += own_ns;
+        if (units.meter.on) units.work.own_ns += own_ns;
+        return slot;
+    }
+
+    fn render(a: *Atlas, at: usize, id: u32, size: u32) Slot {
+        const face = &a.fonts.faces.items[at];
         if (face.outline) |font| {
             const library = a.fonts.library;
             const box = a.outline.raster(a.gpa, library, font, id, size, &a.pixels) orelse
@@ -297,27 +306,39 @@ pub const Atlas = struct {
         };
     }
 
-    pub fn draw(a: *Atlas, l: *Layout, origin: [2]f32, size: f32, color: Color, ahead: bool) void {
+    pub fn draw(
+        a: *Atlas,
+        l: *Layout,
+        cut: ?lines.Cut,
+        origin: [2]f32,
+        size: f32,
+        color: Color,
+        ahead: bool,
+    ) void {
         const scale = a.painter.scale;
         const build = a.painter.scene.textures.builds[a.painter.scene.index];
         if (build != a.build) a.spent = 0;
         a.build = build;
         const size26 = a.sized(size);
-        const glyphs = l.glyphs;
-        const stamp = a.stamp ^ (@as(u64, size26) << 40);
-        if (l.stamp != stamp or l.slots.len != glyphs.len) {
-            if (l.slots.len != glyphs.len) l.slots = a.gpa.alloc(Slot, glyphs.len) catch return;
+        const end = if (cut) |part| part.glyphs else l.glyphs.len;
+        const tail = if (cut) |part| part.tail else null;
+        const count = end + @intFromBool(tail != null);
+        const drawn_as: u64 = if (tail != null) count else 0;
+        const mark = (@as(u64, size26) << 40) ^ (drawn_as << 20);
+        const stamp = a.stamp ^ mark;
+        if (l.stamp != stamp or l.slots.len == 0) {
+            if (l.slots.len == 0) l.slots = a.gpa.alloc(Slot, l.glyphs.len + 1) catch return;
             var open: usize = 0;
             const spare = !ahead or a.spent < glyph_budget_ns;
-            for (0..3) |pass| if (pass == 0 or (open != 0 and spare)) for (0..glyphs.len) |step| {
+            for (0..3) |pass| if (pass == 0 or (open != 0 and spare)) for (0..count) |step| {
                 if (step == 0) open = 0;
-                const at = if (pass == 1) glyphs.len - 1 - step else step;
-                const g = &glyphs[at];
+                const at = if (pass == 1) count - 1 - step else step;
+                const g = if (at < end) &l.glyphs[at] else &tail.?;
                 const held = &l.slots[at];
                 if (pass != 0 and held.page != -1) continue;
                 const key = keyOf(g.face, g.id, size26);
                 const spot = &a.near[@intCast(key >> 54)];
-                held.* = if (spot[0] == key) spot[1] else blk: {
+                held.* = if (spot[0] == key and spot[1].page != -1) spot[1] else blk: {
                     const entry = a.slots.getOrPut(a.gpa, key) catch break :blk .{ .page = -2 };
                     if (!entry.found_existing) entry.value_ptr.* = .{};
                     const old = entry.value_ptr;
@@ -335,25 +356,26 @@ pub const Atlas = struct {
                 open += @intFromBool(held.page == -1);
                 if (held.page >= 0) a.pages.items[@intCast(held.page)].drawn = a.build;
             };
-            const kept = a.stamp ^ (@as(u64, size26) << 40) == stamp and open == 0;
+            const kept = a.stamp ^ mark == stamp and open == 0;
             a.torn = a.torn or !kept;
             l.stamp = if (kept) stamp else 0;
             if (open != 0 and !spare) return a.post(l, size, false);
         }
         var home: i16 = -1;
         var mixed = false;
-        for (l.slots) |slot| {
+        for (l.slots[0..count]) |slot| {
             if (slot.page < 0) continue;
             mixed = mixed or (home != -1 and home != slot.page);
             home = slot.page;
         }
         if (home < 0) return;
-        a.quads.ensureTotalCapacity(a.gpa, glyphs.len) catch return;
+        a.quads.ensureTotalCapacity(a.gpa, count) catch return;
         for (a.pages.items, 0..) |*page, index| {
             if (!page.live or (!mixed and index != home)) continue;
             a.quads.clearRetainingCapacity();
-            for (glyphs, l.slots) |g, slot| {
+            for (l.slots[0..count], 0..) |slot, at| {
                 if (slot.page != index) continue;
+                const g = if (at < end) &l.glyphs[at] else &tail.?;
                 const gx = @round((origin[0] + g.x) * scale);
                 const gy = @round((origin[1] + g.y) * scale);
                 a.quads.appendAssumeCapacity(.{
@@ -444,7 +466,7 @@ test "the render thread leaves a glyph to its waiting or running job and rasters
     q.glyphs.close(gpa);
 }
 
-test "a draw takes each glyph from the job of its text, makes none itself and keeps the look" {
+test "a draw takes each glyph from the job of its text, also after a rest, and keeps the look" {
     const testing = std.testing;
     const gpa = testing.allocator;
     const loop = @import("loop");
@@ -472,11 +494,18 @@ test "a draw takes each glyph from the job of its text, makes none itself and ke
         defer t.close();
         var q: paint.decoder.Queue = .{ .gpa = gpa, .data = loop.WakerRef.from(waker) };
         if (helped) t.atlas.jobs = &q;
-        for ([_][]const u8{ "B", "l", "u", "e" }, &looks) |letter, *look| {
-            if (t.measure(letter, 500, &.{})[0] == 0) return error.SkipZigTest;
+        for ([_][]const u8{ "B", "l", "u", "e" }, &looks, 0..) |letter, *look, at| {
+            const style: @import("text.zig").Style = .{ .wrap = at % 2 == 1 };
+            const room: units.Rect = .{ .w = 500, .h = 40 };
+            if (t.measure(letter, 500, &style)[0] == 0) return error.SkipZigTest;
+            t.trim(false);
+            t.foreseen = t.turn;
+            t.postAs(0, letter, room, &style);
+            const held = t.layouts.count();
             _ = q.glyphs.serve(gpa, null, &q);
             _ = units.takeWork();
-            t.draw(letter, .{ .w = 500, .h = 40 }, &.{});
+            t.draw(letter, room, &style);
+            try testing.expectEqual(held, t.layouts.count());
             const work = units.takeWork();
             const own: u64 = @intFromBool(!helped);
             try testing.expectEqual([2]u64{ 1, own }, [2]u64{ work.new_glyphs, work.own });

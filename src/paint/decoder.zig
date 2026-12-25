@@ -92,6 +92,25 @@ pub const Queue = struct {
         unreachable;
     }
 
+    pub fn renew(q: *Queue, to: loop.WakerRef, hash: u64) void {
+        while (!q.lock.tryLock()) std.atomic.spinLoopHint();
+        defer q.lock.unlock();
+        const next = q.paint +% 1;
+        if (q.turning[0] == hash) q.turning[1] = next;
+        const ask = &q.items.items[q.indexOf(to, hash) orelse return];
+        ask.paint, ask.left = .{ next, false };
+    }
+
+    pub fn drop(q: *Queue, to: loop.WakerRef, all: bool) ?Ask {
+        while (!q.lock.tryLock()) std.atomic.spinLoopHint();
+        defer q.lock.unlock();
+        for (q.items.items, 0..) |ask, at| {
+            const renewed = ask.paint == q.paint +% 1;
+            if (ask.to.same(to) and (all or !renewed)) return q.items.orderedRemove(at);
+        }
+        return null;
+    }
+
     fn tellAbsent(q: *Queue, to: loop.WakerRef, now: []const u64) void {
         const now_ns = units.clock(.MONOTONIC);
         var longest_ns: u64 = 0;
@@ -118,7 +137,7 @@ pub const Queue = struct {
     }
 
     pub fn follow(q: *Queue, to: loop.WakerRef, was: []const u64, now: []const u64) void {
-        if (was.len == 0 and now.len != 0) q.tellAbsent(to, now);
+        if (now.len > was.len) q.tellAbsent(to, now);
         while (!q.lock.tryLock()) std.atomic.spinLoopHint();
         defer q.lock.unlock();
         var back = false;
@@ -158,9 +177,18 @@ pub const Queue = struct {
     pub fn tell(q: *Queue, held: *usize, bytes: usize) void {
         const was = held.*;
         held.* = bytes;
-        pictures.drawn_ns.store(units.clock(.MONOTONIC), .monotonic);
         _ = q.uploading.fetchAdd(bytes -% was, .monotonic);
         if (bytes < was) if (q.data) |waker| waker.wake();
+    }
+
+    pub fn nextBytes(q: *Queue, to: loop.WakerRef) usize {
+        while (!q.lock.tryLock()) std.atomic.spinLoopHint();
+        defer q.lock.unlock();
+        for (q.done.items) |ask| if (ask.to.same(to)) {
+            const image = ask.image orelse return 0;
+            return if (isCoded(image)) 0 else image.data.len;
+        };
+        return 0;
     }
 
     pub fn take(q: *Queue, list: *std.ArrayList(Ask), to: ?loop.WakerRef) ?Ask {
@@ -395,6 +423,13 @@ test "a paint waits only for its own covers, and only when all of them fit in th
     q.paint = 3;
     for ([_][]const u8{ "/a", "/b" }) |url| try std.testing.expect(!q.isNear(hashOf(url), 200));
     try std.testing.expect(q.claim(me, "/a", 0) == null);
+    for ([_][]const u8{ "/a", "/b", "/absent" }) |url| q.renew(me, hashOf(url));
+    q.free(q.drop(me, false).?);
+    try std.testing.expect(q.drop(me, false) == null);
+    q.paint = 4;
+    for ([_][]const u8{ "/a", "/b" }) |url| try std.testing.expect(q.isNear(hashOf(url), 200));
+    q.free(q.drop(me, true).?);
+    try std.testing.expectEqual(@as(usize, 0), q.items.items.len);
 }
 
 test "a cover that left the view waits until its card is shown again" {
@@ -587,6 +622,7 @@ test "two decoded pictures of 512 px leave no room for a third" {
         me.retain();
     }
     try std.testing.expect(!q.hasRoom(null));
+    try std.testing.expectEqual(pixels.len, q.nextBytes(me));
     try std.testing.expect(q.claim(me, "/b", 0) == null);
     q.free(q.claim(me, "/a", 0).?);
     try std.testing.expect(q.hasRoom(null));
@@ -600,6 +636,7 @@ test "two decoded pictures of 512 px leave no room for a third" {
         me.retain();
     }
     try std.testing.expect(q.hasRoom(null));
+    try std.testing.expectEqual(0, q.nextBytes(me));
 }
 
 test {

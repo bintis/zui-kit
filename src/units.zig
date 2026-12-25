@@ -38,9 +38,6 @@ pub const FramePacer = struct {
         return null;
     }
 };
-pub const fade_step_ns: u64 = 17 * std.time.ns_per_ms;
-pub const shift_step_ns: u64 = 13 * std.time.ns_per_ms;
-const fade_lead_ns = 3 * std.time.ns_per_ms;
 
 pub const FrameGate = struct {
     wanted: bool = false,
@@ -84,12 +81,6 @@ pub const FrameGate = struct {
 
     pub fn presented(g: *FrameGate, drawn: bool) void {
         if (drawn) g.shown_ns = g.begun_ns;
-    }
-
-    pub fn spareNs(g: FrameGate, now_ns: u64, period_ns: u64, step_ns: u64) u64 {
-        const shown_ns = @max(now_ns, (g.vsync_ns orelse 0) + period_ns);
-        const slots = @max(1, step_ns / @max(period_ns, 1));
-        return shown_ns + slots * period_ns -| fade_lead_ns;
     }
 
     pub fn wait(g: FrameGate, bound_ms: u64) u64 {
@@ -191,6 +182,7 @@ pub fn MeterOf(comptime Part: type) type {
     };
 }
 pub threadlocal var meter: Meter = .{};
+const read_least_ns = 50 * std.time.ns_per_us;
 pub const Parts = struct {
     due_ns: u64 = 0,
     at_ns: u64 = 0,
@@ -208,7 +200,7 @@ pub const Parts = struct {
 
     fn enter(p: *Parts, phase: Phase) Phase {
         p.leave();
-        if (p.at_ns > p.due_ns) _ = faults(.disk);
+        if (p.at_ns > p.due_ns and p.longest_ns >= read_least_ns) _ = faults(.disk);
         defer p.phase = phase;
         return p.phase;
     }
@@ -319,12 +311,26 @@ pub fn faults(scope: enum { process, thread, disk }) u64 {
     if (scope != .process) parts.saw(@intCast(usage.majflt));
     return @intCast(usage.majflt + if (scope == .disk) 0 else usage.minflt);
 }
-pub fn switches() [2]u64 {
-    if (builtin.os.tag != .linux) return @splat(0);
-    var usage: linux.rusage = undefined;
-    if (linux.errno(linux.getrusage(linux.rusage.THREAD, &usage)) != .SUCCESS) return @splat(0);
-    return .{ @intCast(usage.nvcsw), @intCast(usage.nivcsw) };
-}
+pub const ThreadUse = struct {
+    cpu_us: u64 = 0,
+    pages: u64 = 0,
+    read: u64 = 0,
+    turns: [2]u64 = @splat(0),
+
+    pub fn now() ThreadUse {
+        if (builtin.os.tag != .linux) return .{};
+        var usage: linux.rusage = undefined;
+        const rc = linux.getrusage(linux.rusage.THREAD, &usage);
+        if (linux.errno(rc) != .SUCCESS) return .{};
+        const seconds: i64 = usage.utime.sec + usage.stime.sec;
+        return .{
+            .cpu_us = @intCast(seconds * std.time.us_per_s + usage.utime.usec + usage.stime.usec),
+            .pages = @intCast(usage.minflt + usage.majflt),
+            .read = @intCast(usage.majflt),
+            .turns = .{ @intCast(usage.nvcsw), @intCast(usage.nivcsw) },
+        };
+    }
+};
 pub fn shortTurns() void {
     if (builtin.os.tag != .linux or builtin.abi.isAndroid()) return;
     var turn: linux.sched_attr = .{};
@@ -508,24 +514,6 @@ test "FramePacer paces frames, locks phase on late ticks, and yields to urgent i
     try std.testing.expectEqual(@as(?u64, p.gap_ns - period), p.due(tick + period, 0));
     try std.testing.expectEqual(tick, p.at_ns);
     try std.testing.expectEqual(@as(?u64, null), p.due(tick + 2 * period, 0));
-}
-
-test "a fade frame starts three milliseconds before the refresh of the next sixtieth second" {
-    var g: FrameGate = .{};
-    for ([_][3]u64{
-        .{ 4_000_000, fade_step_ns, 13_000_000 },
-        .{ 8_000_000, fade_step_ns, 13_000_000 },
-        .{ 16_000_000, fade_step_ns, 13_000_000 },
-        .{ 4_000_000, shift_step_ns, 9_000_000 },
-    }) |case| {
-        const period_ns, const step_ns, const wait_ns = case;
-        g.vsync_ns = null;
-        const now_ns = 3 * period_ns;
-        try std.testing.expectEqual(now_ns + wait_ns, g.spareNs(now_ns, period_ns, step_ns));
-        g.vsync_ns = now_ns - period_ns / 2;
-        const late_ns = now_ns + period_ns / 2 + wait_ns;
-        try std.testing.expectEqual(late_ns, g.spareNs(now_ns, period_ns, step_ns));
-    }
 }
 
 test "FrameGate draws the first frame at once and at most one frame per display refresh" {

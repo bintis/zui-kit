@@ -5,8 +5,9 @@ const c = @import("text_c");
 const stacks = @import("../tokens.zig").font;
 const units = @import("../units.zig");
 const zui = @import("zui");
-const packTag = @import("shape.zig").packTag;
 const Job = @import("raster.zig").Job;
+const Place = @import("raster.zig").Place;
+const tableOf = @import("raster.zig").tableOf;
 pub const windows = @import("builtin").os.tag == .windows;
 const page_advice = if (@import("builtin").abi.isAndroid())
     .{std.posix.MADV.RANDOM}
@@ -17,7 +18,7 @@ const recall_ns = 200 * std.time.ns_per_us;
 const recall_period_ns = 8 * std.time.ns_per_s;
 const recall_pages = 64;
 const note_pages = 16;
-const keeps = @import("builtin").os.tag == .linux and !@import("builtin").abi.isAndroid();
+pub const keeps = @import("builtin").os.tag == .linux and !@import("builtin").abi.isAndroid();
 const lookup = switch (@import("builtin").os.tag) {
     .windows => @import("directwrite.zig"),
     .macos, .ios => @import("coretext.zig"),
@@ -65,9 +66,11 @@ pub const Face = struct {
     strike: i32 = -1,
     fallback: bool = false,
     used: bool = false,
+    place: Place = .{},
 
     pub fn job(f: *const Face, id: u32, size: u32) ?Job {
-        if (f.outline) |font| return .{ .font = font, .id = id, .size = size };
+        if (f.outline) |font|
+            return .{ .font = font, .id = id, .size = size, .place = f.place };
         if (f.data.len == 0 or f.color or !f.scalable) return null;
         return .{
             .font = f.hb,
@@ -76,6 +79,7 @@ pub const Face = struct {
             .han = f.han,
             .id = id,
             .size = size,
+            .place = f.place,
         };
     }
 };
@@ -209,6 +213,7 @@ pub const Fonts = struct {
     maps: std.ArrayList(Mapping) = .empty,
     recalled: [2]usize = @splat(0),
     recall_due_ns: u64 = 0,
+    opened: [3]u64 = @splat(0),
 
     pub fn init(gpa: Allocator) error{Unavailable}!Fonts {
         var found: lookup.System = try .init();
@@ -272,12 +277,10 @@ pub const Fonts = struct {
                 if (comptime @import("builtin").abi.isAndroid()) continue;
                 const face_hb = c.hb_font_get_face(face.hb);
                 for ([_]*const [4]u8{ "CFF2", "CFF ", "glyf" }) |tag| {
-                    const table = c.hb_face_reference_table(face_hb, packTag(tag.*));
-                    defer c.hb_blob_destroy(table);
-                    var length: c_uint = 0;
-                    const at = @intFromPtr(c.hb_blob_get_data(table, &length) orelse continue);
+                    const table = tableOf(face_hb, tag);
+                    const at = @intFromPtr(table.ptr);
                     const first = std.mem.alignForward(usize, at, std.heap.pageSize());
-                    const end = std.mem.alignBackward(usize, at + length, std.heap.pageSize());
+                    const end = std.mem.alignBackward(usize, at + table.len, std.heap.pageSize());
                     const base = @intFromPtr(start);
                     if (first < base or end > base + face.data.len) continue;
                     const size = if (end > first) end - first else continue;
@@ -858,6 +861,9 @@ pub const Fonts = struct {
         _ = c.FT_Done_Face(face.ft);
         c.hb_font_destroy(face.hb);
         c.hb_font_destroy(face.outline);
+        if (comptime keeps) if (face.place.file >= 0) {
+            _ = std.os.linux.close(face.place.file);
+        };
         f.gpa.free(face.path);
     }
 
@@ -882,6 +888,9 @@ pub const Fonts = struct {
         if (entry.face >= 0) return @intCast(entry.face);
         if (entry.face == -2) return null;
         entry.face = -2;
+        const from_ns = units.clock(.MONOTONIC);
+        defer f.opened[1] += units.clock(.MONOTONIC) -| from_ns;
+        f.opened[0] += 1;
         var same: ?*c.hb_face_t = null;
         var twin: ?*c.hb_face_t = null;
         for (f.faces.items, 0..) |*held, index| {
@@ -898,6 +907,7 @@ pub const Fonts = struct {
         const before = if (f.counted) units.heapInUse() else 0;
         const shared = if (same) |owner| c.hb_face_reference_blob(owner) else null;
         const ready = if (f.ring) |r| r.mapped(entry.path) else null;
+        f.opened[2] += units.clock(.MONOTONIC) -| from_ns;
         if (shared != null) if (ready) |unused| c.hb_blob_destroy(unused);
         const blob = shared orelse ready orelse
             c.hb_blob_create_from_file_or_fail(path) orelse return null;
@@ -937,6 +947,7 @@ pub const Fonts = struct {
             .scalable = ft == null or ft.*.face_flags & 1 != 0,
             .han = han,
             .fallback = position > 0,
+            .place = if (comptime keeps) .of(c.hb_font_get_face(font), bytes, path) else .{},
         };
         face.path = f.gpa.dupe(u8, entry.path) catch {
             f.closeFace(face);
@@ -961,9 +972,7 @@ fn instanced(face: ?*c.hb_face_t, index: c_int) *c.hb_font_t {
 fn drawable(face: ?*const c.hb_face_t) bool {
     var cff = false;
     for ([_]*const [4]u8{ "COLR", "SVG ", "CBDT", "sbix", "CFF ", "CFF2" }, 0..) |tag, at| {
-        const table = c.hb_face_reference_table(face, packTag(tag.*));
-        defer c.hb_blob_destroy(table);
-        if (c.hb_blob_get_length(table) == 0) continue;
+        if (tableOf(face, tag).len == 0) continue;
         if (at < 4) return false;
         cff = true;
     }

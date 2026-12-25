@@ -14,6 +14,7 @@ const layout = @import("../layout/layout.zig");
 const paint = @import("paint.zig");
 const fixtures = @import("../fixtures.zig");
 const pictures = @import("pictures");
+const fades = @import("fades.zig");
 const Stage = if (features.active.glass) @import("../glass/stage.zig").Stage else struct {};
 
 const Allocator = std.mem.Allocator;
@@ -33,6 +34,7 @@ const cover_wait_ns = 1500 * std.time.ns_per_us;
 const cover_late_ns = std.time.ns_per_ms;
 const slow_us = 3500;
 const run_gap_ns = 100 * std.time.ns_per_ms;
+const slot_ns = 5 * std.time.ns_per_ms;
 
 const Push = struct { tag: zui.Tag = 0, group: zui.Group };
 const Op = union(enum) { item: struct { tag: zui.Tag, value: zui.Item }, push: Push, pop };
@@ -53,6 +55,8 @@ const Run = struct {
     cpu: @Vector(7, u64) = @splat(0),
     counts: @Vector(2, u64) = @splat(0),
     unseen: @Vector(2, u64) = @splat(0),
+    slot: @Vector(3, u64) = @splat(0),
+    worst: @Vector(3, u64) = @splat(0),
 };
 
 pub const Painter = struct {
@@ -94,16 +98,19 @@ pub const Painter = struct {
     left_ns: u64 = 0,
     answers: bool = false,
     ahead: bool = false,
+    sparse: bool = false,
+    fade: ?fades.Wait = null,
+    icon_scale: f32 = 0,
+    beyond: bool = false,
     begun_ns: u64 = 0,
     paint_cpu: u64 = 0,
     image: [3]u64 = @splat(0),
     run: Run = .{},
     held: zui.Memory = .{},
     parked: u64 = 0,
-    adopted: usize = 0,
     stage: Stage = .{},
 
-    pub threadlocal var work: [11]u64 = @splat(0);
+    pub threadlocal var work: [16]u64 = @splat(0);
 
     pub fn open(gpa: Allocator, trace: bool, win: *window.Window) paint.Error!*Painter {
         const surface = win.surface();
@@ -200,21 +207,30 @@ pub const Painter = struct {
     }
 
     fn unchanged(p: *const Painter) bool {
+        if (p.shown.more or p.shown.step_ns != std.math.maxInt(u64)) return false;
+        if (p.canvas.atlas.textures.running) return false;
+        for (&p.canvas.scenes) |*s| if (s.moved or s.fresh) return false;
+        return p.settled();
+    }
+
+    fn settled(p: *const Painter) bool {
         const c = p.canvas;
         const t = c.target;
-        if (p.shown.more or p.shown.step_ns != std.math.maxInt(u64)) return false;
         if (t.recording or t.changed() or t.unread > 0) return false;
-        const x = &c.atlas.textures;
-        if (x.running or x.uploads.items.len > 0) return false;
-        for (&c.scenes) |*s| {
-            if (s.moved or s.fresh or s.whole or s.damage.items.len > 0) return false;
-        }
+        if (c.atlas.textures.uploads.items.len > 0) return false;
+        for (&c.scenes) |*s| if (s.whole or s.damage.items.len > 0) return false;
         return std.meta.eql(p.cleared, p.ground());
     }
 
-    pub fn spent(p: *const Painter) bool {
+    fn holds(p: *const Painter, now_ns: u64) bool {
+        const held = p.fade orelse return false;
+        if (now_ns >= held.until_ns or !p.settled()) return false;
+        return held.mark == fades.markOf(p.canvas);
+    }
+
+    pub fn spent(p: *const Painter, next: usize) bool {
         const x = &p.canvas.atlas.textures;
-        return x.running and x.uploaded + p.adopted > paint.decoder.ready_bytes;
+        return x.running and x.uploaded + next > paint.decoder.ready_bytes;
     }
 
     fn ground(p: *const Painter) zui.Color {
@@ -232,7 +248,17 @@ pub const Painter = struct {
         const was = units.meter.enter(.submit);
         defer _ = units.meter.enter(was);
         const sent_cpu = units.clock(.THREAD_CPUTIME_ID);
-        p.shown = p.canvas.frame(units.clock(.MONOTONIC), color);
+        const now_ns = units.clock(.MONOTONIC);
+        if (p.holds(now_ns)) {
+            p.canvas.atlas.textures.running = false;
+            p.shown = .{ .drawn = false, .more = false, .instances = 0, .draws = 0 };
+        } else {
+            p.shown = p.canvas.frame(now_ns, color);
+            const steps = p.sparse and p.shown.more and p.settled();
+            p.fade = if (steps) fades.wait(p.canvas, now_ns, color) else null;
+            if (p.fade) |*held| held.until_ns = @min(held.until_ns, now_ns +| p.shown.step_ns);
+        }
+        if (p.fade) |held| p.shown.more, p.shown.step_ns = .{ false, held.until_ns -| now_ns };
         if (p.shown.drawn) p.tellImage(sent_cpu) else {
             const spent_ns = units.clock(.THREAD_CPUTIME_ID) -| p.paint_cpu;
             p.run.unseen += @as(@Vector(2, u64), .{ 1, spent_ns });
@@ -264,14 +290,19 @@ pub const Painter = struct {
             p.run.counts += @as(@Vector(2, u64), .{ use[9], p.image[2] - faults });
             p.run.most = @max(p.run.most, whole);
             p.run.images += 1;
+            if (p.image[1] - p.run.slot[0] > slot_ns) p.run.slot = .{ ns, 0, 0 };
+            p.run.slot += @as(@Vector(3, u64), .{ 0, whole, 1 });
+            if (p.run.slot[1] > p.run.worst[1]) p.run.worst = p.run.slot;
         }
         if (cpu == 0 or (all_us <= slow_us and paint_us <= slow_us / 3)) return;
         const held = &p.canvas.scene(0).now;
         const line = "image at {d} ns: {d} us of CPU in {d} us, {d} before the paint, " ++
             "{d} in the paint, {d} to send it, pages in {d}, layout {d}, {d} texts shaped, " ++
-            "glyphs {d}, cover reads {d}; the paint: {d} to ask for covers, " ++
+            "text layouts {d}, glyphs {d}, cover reads {d}; the paint: {d} to ask for covers, " ++
             "{d} for {d} pictures, {d} to end the scenes, pages in {d}, " ++
-            "{d} nodes drawn, {d} out of view, {d} groups, {d} items, {d} eased";
+            "{d} nodes drawn, {d} out of view, {d} groups, {d} items, {d} eased, " ++
+            "{d} us for {d} icon parts; of the text layouts {d} us to shape, {d} pages in the " ++
+            "slow ones";
         std.log.scoped(.app).info(line, .{
             p.image[1],
             all_us,
@@ -282,6 +313,7 @@ pub const Painter = struct {
             p.image[2] - faults,
             use[0] / us,
             use[1],
+            use[11] / us,
             use[2] / us,
             use[3] / us,
             use[4] / us,
@@ -294,6 +326,10 @@ pub const Painter = struct {
             held.nodes.items.len,
             held.items.items.len,
             held.eased.items.len,
+            use[12] / us,
+            use[13],
+            use[14] / us,
+            use[15],
         });
     }
 
@@ -303,7 +339,8 @@ pub const Painter = struct {
         if (got.images < 16) return;
         const line = "images from {d} to {d} ns: {d} images, most {d} us of CPU; us of all, " ++
             "before the paint, in the paint, to send it, layout, glyphs, cover reads {any}; " ++
-            "nodes drawn, pages in {any}; {d} paints with no image took {d} us";
+            "nodes drawn, pages in {any}; {d} paints with no image took {d} us; most in 5 ms: " ++
+            "{d} us for {d} images from {d} ns";
         std.log.scoped(.app).info(line, .{
             got.from_ns,
             end_ns,
@@ -313,6 +350,9 @@ pub const Painter = struct {
             @as([2]u64, got.counts),
             got.unseen[0],
             got.unseen[1] / std.time.ns_per_us,
+            got.worst[1] / std.time.ns_per_us,
+            got.worst[2],
+            got.worst[0],
         });
     }
 
@@ -412,7 +452,13 @@ pub const Painter = struct {
         const arena = p.arena.allocator();
         if (p.depth > 0) return p.layers[p.depth - 1].append(arena, op) catch p.fail();
         switch (op) {
-            .item => |one| p.scene.item(one.tag, one.value),
+            .item => |one| {
+                const from_ns = if (one.value == .path) units.clock(.MONOTONIC) else 0;
+                p.scene.item(one.tag, one.value);
+                if (from_ns == 0) return;
+                work[12] += units.clock(.MONOTONIC) -| from_ns;
+                work[13] += 1;
+            },
             .push => |value| p.scene.push(value.tag, value.group),
             .pop => p.scene.pop(),
         }
@@ -627,8 +673,13 @@ pub const Painter = struct {
         const unit = size / value.grid;
         const left = rect.x + (rect.w - size) / 2;
         const upper = rect.y + (rect.h - size) / 2;
-        p.settle();
-        p.put(.{ .push = .{ .group = .{ .transform = .{ unit, 0, 0, unit, left, upper } } } });
+        const early = p.icon_scale;
+        defer p.icon_scale = early;
+        p.icon_scale = early * unit;
+        if (early == 0) {
+            p.settle();
+            p.put(.{ .push = .{ .group = .{ .transform = .{ unit, 0, 0, unit, left, upper } } } });
+        }
         var list: std.ArrayList(Command) = .empty;
         const kind = value.id * 2 + @intFromBool(value.filled);
         var id: u64 = if (value.id != 0) kind * icon_ops + 1 else 0;
@@ -653,7 +704,7 @@ pub const Painter = struct {
             }
         }
         if (broken == 0 or broken != id) p.flush(list.items, 'p', value.filled, color, id, width);
-        p.put(.pop);
+        if (early == 0) p.put(.pop);
     }
 
     fn flush(p: *Painter, cs: []const Command, op: u8, on: bool, col: Color, id: u64, w: f32) void {
@@ -663,7 +714,12 @@ pub const Painter = struct {
         const line: zui.Stroke = .{ .width = w, .color = col, .join = .round, .cap = .round };
         const fill_c: ?zui.Fill = if (painted) .{ .color = col } else null;
         const st: ?zui.Stroke = if (stroked) line else null;
-        p.emit(.{ .path = .{ .id = id, .commands = cs, .fill = fill_c, .stroke = st } });
+        const line_of: zui.Path = .{ .id = id, .commands = cs, .fill = fill_c, .stroke = st };
+        if (p.icon_scale == 0) return p.emit(.{ .path = line_of });
+        const size: [2]f32 = @splat(p.icon_scale);
+        const held = p.scene.textures;
+        if (painted) _ = held.path(line_of, size, .fill, p.scene.index) catch null;
+        if (stroked) _ = held.path(line_of, size, .stroke, p.scene.index) catch null;
     }
 
     pub fn glass(
@@ -829,7 +885,6 @@ pub const Painter = struct {
         const was = units.meter.enter(.picture);
         defer _ = units.meter.enter(was);
         const coded = image.block_levels != 0;
-        p.adopted = if (coded) 0 else image.data.len;
         try p.canvas.atlas.picture(key, .{
             .format = if (coded) .bc7 else .rgba8,
             .width = image.width,
@@ -897,7 +952,7 @@ pub const Painter = struct {
         const was = units.meter.enter(.picture);
         const from_ns = units.clock(.MONOTONIC);
         const ready = while (true) {
-            if (p.canvas.pictureUse(key) != null or p.claim(key)) break true;
+            if (p.canvas.pictureUse(key) != null or p.claim(key, dest)) break true;
             if (p.canvas.atlas.pictureSize(key) != null) p.late(key) else p.miss(key);
             key = rest.next() orelse break false;
         };
@@ -925,11 +980,24 @@ pub const Painter = struct {
         return ready;
     }
 
-    fn claim(p: *Painter, key: []const u8) bool {
+    fn claim(p: *Painter, key: []const u8, dest: Rect) bool {
         const q, const to = p.covers orelse return false;
         const uploads = p.canvas.atlas.textures.uploads.items;
         for (uploads) |u| if (u.key != null and !u.immediate) return false;
-        var ask = q.claim(to, key, p.covers_until_ns) orelse return false;
+        const from_ns = units.clock(.MONOTONIC);
+        const made = q.made.load(.monotonic);
+        const got = q.claim(to, key, if (p.beyond) 0 else p.covers_until_ns);
+        const waited_us = (units.clock(.MONOTONIC) -| from_ns) / std.time.ns_per_us;
+        if (waited_us > 200) {
+            const early: ?bool = if (got) |ask| ask.pushed_ns < p.begun_ns else null;
+            const line = "paint waited {d} us for {d} covers, asked for before the paint {?}, " ++
+                "at {d:.0} {d:.0} with {d:.0} by {d:.0}";
+            const at = seen(p.levels[p.top], dest);
+            const count = q.made.load(.monotonic) -% made;
+            const values = .{ waited_us, count, early, at[0], at[1], dest.w, dest.h };
+            std.log.scoped(.app).info(line, values);
+        }
+        var ask = got orelse return false;
         p.pictureAdopt(key, ask.image.?) catch {};
         ask.image = null;
         q.free(ask);
@@ -1221,14 +1289,20 @@ test "a frame with no change does not reach the canvas" {
     try std.testing.expect(painter.drawn() and !painter.shown.drawn);
     const x = &canvas.atlas.textures;
     try std.testing.expectEqual(0, x.frame);
+    const never = std.math.maxInt(u64);
+    painter.shown.more = true;
+    painter.fade = .{ .until_ns = never, .mark = fades.markOf(canvas) };
+    painter.show();
+    try std.testing.expect(painter.drawn() and !painter.moving() and !painter.shown.drawn);
+    try std.testing.expect(painter.shown.step_ns != never and !painter.holds(never));
+    try std.testing.expectEqual(0, x.frame);
+    painter.fade, painter.shown.step_ns = .{ null, never };
     x.running = true;
     x.uploaded = 1 << 20;
-    painter.adopted = 1 << 20;
-    try std.testing.expect(!painter.spent() and !painter.unchanged());
-    painter.adopted += 1;
-    try std.testing.expect(painter.spent());
+    try std.testing.expect(!painter.spent(1 << 20) and !painter.unchanged());
+    try std.testing.expect(painter.spent((1 << 20) + 1));
     x.running = false;
-    try std.testing.expect(!painter.spent() and painter.unchanged());
+    try std.testing.expect(!painter.spent((1 << 20) + 1) and painter.unchanged());
     canvas.damage(.{ .w = 4, .h = 4 });
     try std.testing.expect(!painter.unchanged());
     painter.ahead = true;
