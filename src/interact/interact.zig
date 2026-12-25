@@ -69,7 +69,59 @@ pub const Shape = struct {
     scale: f32 = 1,
     shade: f32 = 0,
 };
-const Rows = struct { rows: layout.Rows, got: [2]u64, seen: u32, laid: layout.Rows };
+const Rows = struct {
+    rows: layout.Rows,
+    got: [2]u64,
+    seen: u32,
+    laid: layout.Rows,
+    asked: [2]u64,
+    asked_ns: u64,
+};
+const Plan = struct {
+    way: enum { none, up, down },
+    moved: u64,
+    shift: u64,
+    lead: [2]u64,
+    next: u64,
+
+    fn of(was: layout.Rows, now: layout.Rows, step: u64, room: u64, dragged: bool) Plan {
+        const size = now.end - now.first;
+        const moved = @max(was.first, now.first) - @min(was.first, now.first);
+        const grown = if (dragged) 0 else @max(was.end, now.end) - @min(was.end, now.end);
+        const shift = @max(moved, grown);
+        const falls = was.first <= now.first and was.end <= now.end;
+        const climbs = now.first <= was.first and now.end <= was.end;
+        if (dragged or falls == climbs) return .{
+            .way = .none,
+            .moved = moved,
+            .shift = shift,
+            .lead = @splat(2 * step + @min(moved, size / 2)),
+            .next = if (dragged) 8 else @max(8, @min(moved, size / 2)),
+        };
+        const ahead = @max(2 * step, room -| size -| step);
+        return .{
+            .way = if (falls) .down else .up,
+            .moved = moved,
+            .shift = shift,
+            .lead = if (falls) .{ step, ahead } else .{ ahead, step },
+            .next = @max(ahead / 2, @min(shift + step, ahead - 1)),
+        };
+    }
+
+    fn holds(p: Plan, span: [2]u64, now: layout.Rows, need: u64, total: u64) bool {
+        const above = if (p.way == .down) 0 else need;
+        const below = if (p.way == .up) 0 else need;
+        return span[0] <= now.first -| above and @min(total, now.end +| below) <= span[1];
+    }
+
+    fn sent(p: Plan, span: [2]u64, room: u64) [2]u64 {
+        return switch (p.way) {
+            .none => if (span[1] - span[0] <= room) span else .{ 0, 0 },
+            .down => .{ @max(span[0], span[1] -| room), span[1] },
+            .up => .{ span[0], @min(span[1], span[0] +| room) },
+        };
+    }
+};
 pub const Sink = struct {
     context: *anyopaque,
     outcome: *const fn (*anyopaque, scene: u32, node: *const Node, outcome: Outcome) void,
@@ -79,6 +131,7 @@ pub const Sink = struct {
 
 const slow_us = 3000;
 const whole_rows = 128;
+const flight_ns = 16 * std.time.ns_per_ms;
 const rouse_ns = 200 * std.time.ns_per_us;
 pub const Moves = struct {
     at_ns: u64 = 0,
@@ -375,7 +428,15 @@ pub const Interact = struct {
         if (i.rows.count() != before) i.rows.rehash(units.Hashed{});
     }
 
+    fn rolls(i: *const Interact, scene: u32, id: []const u8) bool {
+        const e = i.layout.find(scene, id) orelse return false;
+        const sc = i.layout.scenes.getPtr(scene) orelse return false;
+        const by = sc.map.getPtr(e.under) orelse return false;
+        return by.glide[1].active and by.paused;
+    }
+
     fn pendingRows(i: *Interact) ?struct { s: usize, n: u32, rows: [3]u64 } {
+        const now_ns = units.clock(.MONOTONIC);
         for (i.scenes, 0..) |sc, s| {
             const handler = sc.handler orelse continue;
             for (sc.list, 0..) |*node, n| {
@@ -390,34 +451,43 @@ pub const Interact = struct {
                 else
                     .{ 0, 0 };
                 const old = slot.value_ptr;
-                const was = if (slot.found_existing) old.laid.first else rows.first;
-                const moved = @max(was, rows.first) - @min(was, rows.first);
+                const was = if (slot.found_existing) old.laid else rows;
+                const dragged = i.drag.axis != null;
+                const step: u64 = @max(8, wl.per_row);
+                const plan: Plan = .of(was, rows, step, got[1], dragged);
+                const moved = plan.moved;
                 const lead_ns = i.layout.lead_ns;
                 const fast = !i.first_run and i.gap_ns <= lead_ns + lead_ns / 2;
                 const size = rows.end - rows.first;
                 i.leapt = i.leapt or (fast and 2 * moved >= size);
                 i.hopped = i.hopped or i.leapt;
-                const held = got[0] <= rows.first and rows.end <= got[0] + got[1];
+                const has = [2]u64{ got[0], got[0] + got[1] };
+                const held = has[0] <= rows.first and rows.end <= has[1];
                 const hops = moved >= size and i.layout.eyed(sc.id, node.id) != null;
-                const past = !held and (hops or i.drag.axis != null);
-                const step: u64 = @max(8, wl.per_row);
+                const past = !held and (hops or dragged);
                 const near_by = if (moved < size) step else 0;
-                const lead = if (past) near_by else 2 * step + @min(moved, size / 2);
+                const lead: [2]u64 = if (past) @splat(near_by) else plan.lead;
                 const few = !past and wl.total <= whole_rows;
-                const lo = if (few) 0 else rows.first -| lead;
                 const extra: u64 = if (past) 0 else 16 -| rows.first;
-                const hi = if (few) wl.total else @min(wl.total, rows.end +| lead +| extra);
+                const hi = @min(wl.total, rows.end +| lead[1] +| extra);
+                var span: [2]u64 = if (few) .{ 0, wl.total } else .{ rows.first -| lead[0], hi };
                 const built = if (node.end > n + 1) sc.list[node.end - 1].row + 1 else 0;
                 const covered = built != 0 and sc.list[n + 1].row <= rows.first and
                     rows.end <= built;
                 i.wanting = i.wanting or !covered;
-                i.passing = i.wanting and i.drag.axis != null;
-                const resting = slot.found_existing and moved == 0 and old.rows.top != rows.top;
-                const next: u64 = if (i.drag.axis != null) 8 else @max(8, @min(moved, size / 2));
-                const ample = got[0] <= rows.first -| next and
-                    @min(wl.total, rows.end +| next) <= got[0] + got[1];
+                i.passing = i.wanting and dragged;
+                const still = plan.shift == 0;
+                const resting = slot.found_existing and still and old.rows.top != rows.top;
+                const next = if (still) 0 else plan.next;
+                const flying = slot.found_existing and !past and !dragged and
+                    now_ns -| old.asked_ns < flight_ns and
+                    plan.holds(old.asked, rows, next, wl.total);
+                if (resting and !few and i.rolls(sc.id, node.id)) {
+                    if (flying) span = old.asked else if (held) span = has;
+                }
+                const kept = if (still) covered else plan.holds(has, rows, next, wl.total);
                 const parked = i.layout.isParked(sc.id, node.id);
-                const near = parked or (!resting and (if (moved == 0) covered else ample));
+                const near = parked or (!resting and (kept or flying));
                 if (slot.found_existing) {
                     const same = std.meta.eql(old.rows, rows);
                     const laid = if (covered)
@@ -432,9 +502,20 @@ pub const Interact = struct {
                     old.laid = rows;
                     if (near or (same and std.meta.eql(old.got, got))) continue;
                 }
-                old.* = .{ .rows = rows, .got = got, .seen = i.stamp, .laid = rows };
+                old.* = .{
+                    .rows = rows,
+                    .got = got,
+                    .seen = i.stamp,
+                    .laid = rows,
+                    .asked = if (near) .{ 0, 0 } else plan.sent(span, got[1]),
+                    .asked_ns = now_ns,
+                };
                 if (near) continue;
-                return .{ .s = s, .n = @intCast(n), .rows = .{ lo, hi, rows.top } };
+                if (!still) std.log.scoped(.app).info(
+                    "rows {d} to {d} of {s} asked at {d} ns, {d} to {d} in sight, {d} to {d} held",
+                    .{ span[0], span[1], node.id, now_ns, rows.first, rows.end, has[0], has[1] },
+                );
+                return .{ .s = s, .n = @intCast(n), .rows = .{ span[0], span[1], rows.top } };
             }
         }
         return null;
@@ -1367,6 +1448,89 @@ test "a covered list asks one more frame when its rows move and sends its top ro
         map.getPtr(hash(0, "list")).?.rows = .{ .first = first, .end = first + 13 };
         i.setScenes(&scenes);
         try std.testing.expectEqual(want, mock.rows.?);
+    }
+}
+
+test "a glide of 156 rows asks six times, each time for 24 new rows or more ahead of it" {
+    const total = 4000;
+    const gpa = std.testing.allocator;
+    const id = "list";
+    const key = hash(0, id);
+    for ([_]bool{ false, true }) |up| {
+        var loaded = [_]types.WindowRange{.{ .start = if (up) total - 96 else 0, .len = 96 }};
+        const listed: types.Widget = .{ .window_list = .{
+            .generation = 1,
+            .total = total,
+            .ranges = &loaded,
+            .estimate = 21,
+            .rows = 0,
+            .anchor = null,
+        } };
+        var list = [_]Node{
+            fixtures.node(id, listed, &fixtures.plain),
+            fixtures.node("first", .container, &fixtures.plain),
+            fixtures.node("last", .container, &fixtures.plain),
+        };
+        list[0].end = list.len;
+        for (list[1..], 2..) |*kid, end| {
+            kid.parent = 0;
+            kid.end = @intCast(end);
+        }
+        list[2].row = total - 1;
+        var events: @import("loop").Loop = try .init(gpa, .{});
+        defer events.deinit();
+        var win = try fixtures.idleWindow(&events);
+        var l: layout.Layout = .{ .gpa = gpa, .texts = undefined };
+        defer {
+            l.forget(1);
+            l.scenes.deinit(gpa);
+        }
+        try l.scenes.put(gpa, 1, .{});
+        const map = &l.scenes.getPtr(1).?.map;
+        try map.put(gpa, key, .{});
+        try map.put(gpa, 0, .{ .paused = true });
+        var stub: ptr.Stub = .{ .rules = &.{} };
+        const scenes = [_]Scene{
+            .{ .id = 1, .handler = stub.handler(), .list = &list, .boxes = &.{} },
+        };
+        var i = fixtures.interact(gpa, .{ .win = &win, .layout = &l, .scenes = &scenes });
+        defer i.rows.deinit(gpa);
+        var coming: ?struct { frame: usize, first: u64, end: u64 } = null;
+        var asks: u32 = 0;
+        for (0..42) |frame| {
+            if (coming) |c| if (c.frame == frame and frame < 40) {
+                loaded[0] = .{ .start = c.first, .len = @intCast(c.end - c.first) };
+                coming = null;
+            };
+            const near = 4 * frame;
+            const far = near + 24 + @min(2 * frame, 24);
+            const rows: layout.Rows = if (up)
+                .{ .first = total - far, .end = total - near }
+            else
+                .{ .first = near, .end = far };
+            map.getPtr(key).?.rows = rows;
+            const start, const end = .{ loaded[0].start, loaded[0].start + loaded[0].len };
+            try std.testing.expect(start <= rows.first and rows.end <= end);
+            if (frame == 41) i.rows.getPtr(hash(1, id)).?.asked_ns = 0;
+            const ask = i.pendingRows() orelse {
+                try std.testing.expect(frame != 41);
+                continue;
+            };
+            try std.testing.expectEqual(frame < 40, coming == null);
+            const news = if (up) start - ask.rows[0] else ask.rows[1] - end;
+            try std.testing.expect(news >= 24 and ask.rows[1] - ask.rows[0] == 96);
+            coming = .{ .frame = frame + 2, .first = ask.rows[0], .end = ask.rows[1] };
+            i.rows.getPtr(hash(1, id)).?.asked_ns = std.math.maxInt(u64);
+            asks += @intFromBool(frame < 40);
+            try std.testing.expectEqual(null, i.pendingRows());
+        }
+        try std.testing.expectEqual(6, asks);
+        i.rows.getPtr(hash(1, id)).?.asked_ns = 0;
+        map.getPtr(0).?.glide[1].active = true;
+        map.getPtr(key).?.rows.?.top = 7;
+        const top = i.pendingRows().?.rows;
+        const start = loaded[0].start;
+        try std.testing.expectEqual([3]u64{ start, start + loaded[0].len, 7 }, top);
     }
 }
 
