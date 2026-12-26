@@ -122,7 +122,7 @@ fn lined(shape: *const Shape) bool {
 fn flat(s: *const zui.Scene, e: *const Entry) ?*const Shape {
     const shape = &s.now.instances.items[e.first];
     const n = s.now.node(e.group);
-    if (e.count != 1 or shape.kind != .box or shape.flags != 0 or n.depth != 0) return null;
+    if (shape.kind != .box or shape.flags != 0 or n.depth != 0) return null;
     if (!std.meta.eql(shape.tone, plain_tone) or !std.meta.eql(n.hue, .{ 1, 1 })) return null;
     for (n.delta, identity) |got, still| if (@abs(got - still) > 0.001) return null;
     return shape;
