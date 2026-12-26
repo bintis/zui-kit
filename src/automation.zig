@@ -66,52 +66,84 @@ fn formatCap(arena: Allocator, scene_id: u32, id: []const u8) Allocator.Error![]
     return std.fmt.allocPrint(arena, "{d}|{s}", .{ scene_id, id });
 }
 
-fn placed(
-    ix: *const interact.Interact,
-    sc: interact.Scene,
-    frame: u32,
-    r: units.Rect,
-    now: u64,
-) units.Rect {
-    const off = ix.rest(sc, frame, .{ 0, 0 }, now);
+fn placed(off: [2]f32, r: units.Rect) units.Rect {
     return .{ .x = r.x - off[0], .y = r.y - off[1], .w = r.w, .h = r.h };
 }
 
-fn inSight(ix: *const interact.Interact, sc: interact.Scene, node: usize, now: u64) bool {
-    var row = node;
-    while (sc.list[row].widget != .popup) : (row = sc.list[row].parent) {
-        const up = sc.list[row].parent;
-        if (up == types.none) return true;
-        const held = ix.layout.find(sc.id, sc.list[up].id) orelse continue;
-        if (held.under != 0) break;
-    } else return true;
-    const box = &sc.boxes[row];
-    const rect = placed(ix, sc, box.frame, box.rect, now);
-    var frame = box.frame;
-    while (frame != types.none) : (frame = sc.frames[frame].parent) {
-        const edge = sc.frames[frame].clip orelse continue;
-        if (!rect.meets(placed(ix, sc, sc.frames[frame].parent, edge, now))) return false;
-    }
-    return true;
-}
+const Sight = struct {
+    sc: interact.Scene,
+    drifts: [][2]f32,
+    open: []bool,
 
-pub fn execute(
-    ix: *interact.Interact,
+    fn of(
+        ix: *const interact.Interact,
+        arena: Allocator,
+        sc: interact.Scene,
+        now: u64,
+    ) Allocator.Error!Sight {
+        const s: Sight = .{
+            .sc = sc,
+            .drifts = try arena.alloc([2]f32, sc.frames.len),
+            .open = try arena.alloc(bool, sc.list.len),
+        };
+        for (s.drifts, sc.frames) |*d, f| d.* = ix.layout.drift(sc.id, f, &sc.list[f.node], now);
+        for (s.open, sc.list, sc.boxes) |*open, *node, *box| {
+            open.* = node.widget == .popup or node.parent == types.none;
+            if (open.*) continue;
+            const up = &sc.list[node.parent];
+            const held = if (up.widget == .window_list) ix.layout.find(sc.id, up.id) else null;
+            const built = if (held) |e| e.under != 0 else false;
+            open.* = if (built) s.meets(box) else s.open[node.parent];
+        }
+        return s;
+    }
+
+    fn rest(s: Sight, frame: u32, p: [2]f32) [2]f32 {
+        var q = p;
+        var at = frame;
+        while (at != types.none) : (at = s.sc.frames[at].parent) {
+            q = .{ q[0] - s.drifts[at][0], q[1] - s.drifts[at][1] };
+        }
+        return q;
+    }
+
+    fn meets(s: Sight, box: *const interact.Box) bool {
+        const rect = placed(s.rest(box.frame, .{ 0, 0 }), box.rect);
+        var at = box.frame;
+        while (at != types.none) : (at = s.sc.frames[at].parent) {
+            const edge = s.sc.frames[at].clip orelse continue;
+            const off = s.rest(s.sc.frames[at].parent, .{ 0, 0 });
+            if (!rect.meets(placed(off, edge))) return false;
+        }
+        return true;
+    }
+
+    fn framed(s: Sight, frame: u32, p: [2]f32) bool {
+        var at = frame;
+        while (at != types.none) : (at = s.sc.frames[at].parent) {
+            const edge = s.sc.frames[at].clip orelse continue;
+            if (!interact.inside(edge, s.rest(s.sc.frames[at].parent, p))) return false;
+        }
+        return true;
+    }
+};
+
+fn catalog(
+    ix: *const interact.Interact,
     arena: Allocator,
-    work: Work,
     hints: ?HintFn,
-) Allocator.Error!Result {
-    if (std.mem.eql(u8, work.kind, "catalog")) {
-        var list: std.ArrayList(Control) = .empty;
-        const now = units.clock(.MONOTONIC);
-        for (ix.scenes) |sc| for (sc.list, sc.boxes, 0..) |*n, b, at| {
+) Allocator.Error![]const Control {
+    var list: std.ArrayList(Control) = .empty;
+    const now = units.clock(.MONOTONIC);
+    for (ix.scenes) |sc| {
+        const sight: Sight = try .of(ix, arena, sc, now);
+        for (sc.list, sc.boxes, sight.open, 0..) |*n, *b, open, at| {
+            if (!b.shown or !open or (b.ahead and b.frame == types.none)) continue;
             const kind = kindOf(n, hints);
-            if (kind.len == 0 or !b.shown) continue;
-            if (b.ahead and b.frame == types.none) continue;
-            const spot = placed(ix, sc, b.frame, b.rect, now);
+            if (kind.len == 0) continue;
+            const spot = placed(sight.rest(b.frame, .{ 0, 0 }), b.rect);
             const middle: [2]f32 = .{ spot.x + spot.w / 2, spot.y + spot.h / 2 };
-            if (b.ahead and !ix.framed(sc, b.frame, middle, now)) continue;
-            if (!inSight(ix, sc, at, now)) continue;
+            if (b.ahead and !sight.framed(b.frame, middle)) continue;
             const range = if (n.widget == .range) n.widget.range else null;
             const actions: []const []const u8 = switch (kind[0]) {
                 'n', 't', 'o' => &.{ "press", "edit" },
@@ -147,8 +179,19 @@ pub fn execute(
                 .maximum = if (range) |r| r.max else null,
                 .value = if (range) |r| r.value else if (kind[0] == 's') share else active,
             });
-        };
-        return .{ .catalog = list.items };
+        }
+    }
+    return list.items;
+}
+
+pub fn execute(
+    ix: *interact.Interact,
+    arena: Allocator,
+    work: Work,
+    hints: ?HintFn,
+) Allocator.Error!Result {
+    if (std.mem.eql(u8, work.kind, "catalog")) {
+        return .{ .catalog = try catalog(ix, arena, hints) };
     }
     const id = work.capability;
     const parts = std.mem.cutScalar(u8, id, '|') orelse {
@@ -176,7 +219,7 @@ pub fn execute(
     };
     const amount = std.fmt.parseFloat(f32, work.action.value) catch 0;
     const now = units.clock(.MONOTONIC);
-    const r = placed(ix, ix.scenes[hit.s], box.frame, box.rect, now);
+    const r = placed(ix.rest(ix.scenes[hit.s], box.frame, .{ 0, 0 }, now), box.rect);
     const button: u32 = if (op == .context) 3 else 1;
     const p: window.Pointer = .{ .x = r.x + r.w / 2, .y = r.y + r.h / 2, .button = button };
     const sym: u32 = @intFromFloat(@max(0, amount));

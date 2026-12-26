@@ -154,6 +154,7 @@ pub const Moves = struct {
     worst: [5]u64 = @splat(0),
     shown: [2]u64 = @splat(0),
     load: [2]u64 = @splat(0),
+    led_us: u64 = 0,
     since: [3]u64 = @splat(0),
     whole: [3]u64 = @splat(0),
     parts: [std.enums.values(units.Phase).len]u64 = @splat(0),
@@ -183,7 +184,10 @@ pub const Moves = struct {
         const now = [2]u64{ units.clock(.THREAD_CPUTIME_ID), units.clock(.MONOTONIC) };
         var load: [2]u64 = undefined;
         for (&load, now, m.shown) |*spent, at, was| spent.* = (at -| was) / std.time.ns_per_us;
-        if (m.shown[0] != 0 and load[0] > m.load[0]) m.load = load;
+        if (m.shown[0] != 0 and load[0] > m.load[0]) {
+            const read_ns = if (m.from_ns == 0) now[0] else m.cpu_ns;
+            m.load, m.led_us = .{ load, (read_ns -| m.shown[0]) / std.time.ns_per_us };
+        }
         m.shown = now;
         const ends = [3]u64{ now[0], now[1], units.clock(.PROCESS_CPUTIME_ID) };
         var whole: [3]u64 = undefined;
@@ -231,10 +235,11 @@ pub const Moves = struct {
             "image between them, ms from send to read {any}; the slowest: us from the wake to " ++
             "the read, from the read to its end and to the last compose request {any}; most cpu " ++
             "of the process from the first input or an image to the next image: us of this " ++
-            "thread, us passed, us of all threads {any}", .{
-            m.at_ns, m.inputs, m.frames, m.late, m.missed, m.first,
-            m.worst, m.load,   m.bare,   m.more, m.parts,  m.waits,
-            m.most,  m.steps,  m.whole,
+            "thread, us passed, us of all threads {any}; {d} us of the most cpu between two " ++
+            "images came before the input", .{
+            m.at_ns, m.inputs, m.frames, m.late,   m.missed, m.first,
+            m.worst, m.load,   m.bare,   m.more,   m.parts,  m.waits,
+            m.most,  m.steps,  m.whole,  m.led_us,
         });
         m.* = .{};
     }
