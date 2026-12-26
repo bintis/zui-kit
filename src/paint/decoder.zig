@@ -28,6 +28,8 @@ pub const Ask = struct {
     left: bool = false,
 };
 
+pub const Step = enum { not_asked, waits_for_read, read, uploading, drawn };
+
 pub fn hashOf(url: []const u8) u64 {
     return std.hash.Wyhash.hash(0, url);
 }
@@ -122,18 +124,25 @@ pub const Queue = struct {
                 const at = q.indexOf(to, hash);
                 const pushed_ns = if (at) |index| q.items.items[index].pushed_ns else now_ns;
                 longest_ns = @max(longest_ns, now_ns -| pushed_ns);
-                const read = for (q.done.items) |ask| {
-                    if (ask.hash == hash and ask.to.same(to)) break true;
-                } else false;
-                const queued = at != null or q.turning[0] == hash;
-                counts[if (read) 1 else if (queued) 0 else 2] += 1;
+                counts[@intFromEnum(q.stepAt(at, to, hash))] += 1;
             }
         }
         const line = "paint at {d} ns with {d} covers not drawn: {d} wait for the read, longest " ++
             "{d} us, {d} read, {d} without a request";
         const us = std.time.ns_per_us;
-        const values = .{ now_ns, now.len, counts[0], longest_ns / us, counts[1], counts[2] };
+        const values = .{ now_ns, now.len, counts[1], longest_ns / us, counts[2], counts[0] };
         std.log.scoped(.app).info(line, values);
+    }
+
+    fn stepAt(q: *const Queue, at: ?usize, to: loop.WakerRef, hash: u64) Step {
+        for (q.done.items) |ask| if (ask.hash == hash and ask.to.same(to)) return .read;
+        return if (at != null or q.turning[0] == hash) .waits_for_read else .not_asked;
+    }
+
+    pub fn step(q: *Queue, to: loop.WakerRef, hash: u64) Step {
+        while (!q.lock.tryLock()) std.atomic.spinLoopHint();
+        defer q.lock.unlock();
+        return q.stepAt(q.indexOf(to, hash), to, hash);
     }
 
     pub fn follow(q: *Queue, to: loop.WakerRef, was: []const u64, now: []const u64) void {
@@ -447,6 +456,8 @@ test "a cover that left the view waits until its card is shown again" {
         q.paint += 1;
     }
     const a, const b = .{ hashOf("/a"), hashOf("/b") };
+    try std.testing.expectEqual(.waits_for_read, q.step(me, a));
+    try std.testing.expectEqual(.not_asked, q.step(me, hashOf("/c")));
     try std.testing.expectEqual(2, q.nextAt(0));
     q.follow(me, &.{ a, b }, &.{b});
     try std.testing.expectEqual(2, q.nextAt(0));
