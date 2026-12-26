@@ -10,6 +10,7 @@ const paint = @import("../paint/paint.zig");
 const log = std.log.scoped(.layout);
 const list = @This();
 const slack: f32 = 0.5;
+const crowded: f32 = 2.0 / 3.0;
 
 pub const Geometry = struct {
     cols: u64 = 1,
@@ -211,6 +212,13 @@ pub fn reach(r: units.Rect, e: *const layout.Entry, path: bool) units.Rect {
     return .{ .x = r.x + lo[0], .y = r.y + lo[1], .w = size[0], .h = size[1] };
 }
 
+pub fn tellFollow(id: []const u8, row: f32, view: [2]f32, frames: []const units.Rect) void {
+    var least = row;
+    for (frames) |f| least = if (f.h > 0) @min(least, f.h) else least;
+    const line = "follow {s}: row {d:.1} high, least row {d:.1} of {d}, view {d:.0}x{d:.0}";
+    log.info(line, .{ id, row, least, frames.len, view[0], view[1] });
+}
+
 pub fn followRoom(s: *const types.Style, view: [2]f32) [2][2]f32 {
     var out: [2][2]f32 = .{ .{ 0, 0 }, .{ 0, 0 } };
     const f = s.scroll_follow orelse return out;
@@ -284,13 +292,14 @@ pub fn eyed(l: *const layout.Layout, scene: u32, id: []const u8) ?[2]u64 {
     return visible(e.geo, by.scroll[1] + e.spans[0], by.scroll[1] + e.spans[1]);
 }
 
-pub fn farEnd(l: *const layout.Layout, scene: u32, id: []const u8) ?[2]u64 {
+pub fn barRows(l: *const layout.Layout, scene: u32, id: []const u8, spot: ?f32) ?[2]u64 {
     const sc = l.scenes.getPtr(scene) orelse return null;
     const e = sc.map.getPtr(layout.hash(0, id)) orelse return null;
     const by = sc.map.getPtr(e.under) orelse return null;
     const limit = by.limit[1];
     if (e.rows == null or limit <= 0) return null;
-    const at = if (by.scroll[1] + 1 < limit) limit else 0;
+    const far = if (by.scroll[1] + 1 < limit) limit else 0;
+    const at = if (spot) |to| std.math.clamp(l.snap(to), 0, limit) else far;
     return visible(e.geo, at + e.spans[0], at + e.spans[1]);
 }
 
@@ -535,6 +544,10 @@ pub fn leads(l: *const layout.Layout, e: *const layout.Entry, at_ns: u64) bool {
     return true;
 }
 
+pub fn leadOf(view: f32, dense: f32) f32 {
+    return if (dense > crowded) @min(view / 8 + 1, view / 4) else view / 4;
+}
+
 pub fn widen(l: *layout.Layout, again: bool) bool {
     var short = false;
     var scenes = l.scenes.valueIterator();
@@ -547,7 +560,7 @@ pub fn widen(l: *layout.Layout, again: bool) bool {
             if (fixed or (e.rested and !again)) continue;
             const glide = e.glide[1];
             const at: f32 = if (glide.active) @floatCast(glide.to) else e.scroll[1];
-            const step = 3 * e.view[1] / 16;
+            const step = 3 * leadOf(e.view[1], e.dense) / 4;
             const lo, const hi = e.reach[1];
             if (lo <= @max(0, at - step) and hi >= @min(e.limit[1], at + step)) continue;
             e.rested, e.jumped = .{ true, false };
@@ -937,7 +950,9 @@ test "the rows built for a window list follow the view and not the length of the
         try std.testing.expect(l.eyed(1, "list") == null);
         by.paused = false;
         try std.testing.expect(l.eyed(1, "list") != null);
-        try std.testing.expectEqual(total, farEnd(l, 1, "list").?[1]);
+        try std.testing.expectEqual(total, barRows(l, 1, "list", null).?[1]);
+        const landed = barRows(l, 1, "list", 10_000).?;
+        try std.testing.expectEqual([2]u64{ rows.first, rows.end }, landed);
     }
     try std.testing.expectEqual(built[0], built[1]);
     try std.testing.expect(built[1] <= 3 * 400 / 20 + 4);
@@ -983,6 +998,45 @@ test "a change of the column count gives the rows that the next layout shows" {
             try std.testing.expectEqual([2]u64{ shown.first, shown.end }, told);
         };
     };
+}
+
+test "a crowded grid at rest gets one wheel notch past its view, a sparse grid a quarter view" {
+    const fixtures = @import("../fixtures.zig");
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const wrap: types.Style = .{ .width = 1000, .height = 400, .scroll_y = true };
+    const lines: types.Style = .{ .row = true, .wrap = true, .full_width = true, .gap = 10 };
+    const tile: types.Style = .{ .full_width = true, .height = 100 };
+    for ([_]u32{ 1, 8 }, [_]f32{ 100, 51 }) |per_row, lead| {
+        const l = try layout.Layout.open(std.testing.allocator, undefined);
+        defer l.close();
+        var wl = flat(1000, 0);
+        wl.per_row, wl.estimate = .{ per_row, 110 };
+        var all: [14]types.Node = @splat(fixtures.node("part", .container, &fixtures.plain));
+        all[0] = fixtures.node("wrap", .container, &wrap);
+        all[1] = fixtures.node("list", .{ .window_list = wl }, &lines);
+        all[2] = fixtures.node("tile", .container, &tile);
+        for (all[0..3]) |*node| node.end = all.len;
+        all[1].parent, all[2].parent = .{ 0, 1 };
+        for (all[3..], 4..) |*node, end| {
+            node.parent = 2;
+            node.end = @intCast(end);
+        }
+        const task: layout.Arrange = .{
+            .scene = 1,
+            .list = &all,
+            .area = .{ .x = 0, .y = 0, .w = 1000, .h = 500 },
+            .now_ns = 0,
+        };
+        _ = l.arrange(arena.allocator(), task);
+        try std.testing.expect(l.widen(true));
+        l.stale = false;
+        _ = l.arrange(arena.allocator(), task);
+        const by = l.find(1, "wrap").?;
+        try std.testing.expectApproxEqAbs(lead, by.reach[1][1], 0.01);
+        try std.testing.expect(!l.widen(true) and !l.stale);
+        try std.testing.expect(l.scrollBy(1, "wrap", .{ 0, 0 }, .{ 0, 1 }, 0) and !l.stale);
+    }
 }
 
 test "a tile takes the flow of an equal tile and a tile that differs keeps its own frames" {

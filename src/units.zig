@@ -130,12 +130,17 @@ extern "c" fn pthread_mach_thread_np(thread: std.c.pthread_t) std.c.mach_port_t;
 const k32 = struct {
     extern "kernel32" fn GetCurrentThread() callconv(.winapi) ?*anyopaque;
     extern "kernel32" fn GetThreadTimes(?*anyopaque, *u64, *u64, *u64, *u64) callconv(.winapi) i32;
+    extern "kernel32" fn GetCurrentProcess() callconv(.winapi) ?*anyopaque;
+    extern "kernel32" fn GetProcessTimes(?*anyopaque, *u64, *u64, *u64, *u64) callconv(.winapi) i32;
 };
-pub fn clock(comptime id: enum { MONOTONIC, THREAD_CPUTIME_ID }) u64 {
+pub fn clock(comptime id: enum { MONOTONIC, THREAD_CPUTIME_ID, PROCESS_CPUTIME_ID }) u64 {
     if (builtin.os.tag == .windows) {
         if (id == .MONOTONIC) return @import("loop").monotonicNs();
         var times: [4]u64 = @splat(0);
-        _ = k32.GetThreadTimes(k32.GetCurrentThread(), &times[0], &times[1], &times[2], &times[3]);
+        _ = if (id == .PROCESS_CPUTIME_ID)
+            k32.GetProcessTimes(k32.GetCurrentProcess(), &times[0], &times[1], &times[2], &times[3])
+        else
+            k32.GetThreadTimes(k32.GetCurrentThread(), &times[0], &times[1], &times[2], &times[3]);
         return (times[2] + times[3]) * 100;
     }
     var stamp: std.c.timespec = undefined;
@@ -397,10 +402,33 @@ pub fn bytesOf(held: anytype) usize {
     }
     return sum;
 }
+pub fn fitMap(gpa: std.mem.Allocator, map: anytype) void {
+    const room = map.count() + map.count() / 4;
+    if (room * 2 >= map.capacity()) return;
+    const next = map.cloneContext(gpa, Hashed{}) catch return;
+    map.deinit(gpa);
+    map.* = next;
+    map.ensureTotalCapacityContext(gpa, room, Hashed{}) catch {};
+}
 pub fn writeFields(w: *std.Io.Writer, values: anytype) std.Io.Writer.Error!void {
     inline for (@typeInfo(@TypeOf(values)).@"struct".field_names) |name| {
         try w.print("\t" ++ name ++ "={d}", .{@field(values, name)});
     }
+}
+
+test "fitMap gives back a table that is too large and keeps its entries" {
+    const gpa = std.testing.allocator;
+    var map: std.HashMapUnmanaged(u64, u32, Hashed, 80) = .empty;
+    defer map.deinit(gpa);
+    for (0..3000) |key| try map.put(gpa, key, 7);
+    const large = map.capacity();
+    fitMap(gpa, &map);
+    try std.testing.expectEqual(large, map.capacity());
+    for (40..3000) |key| _ = map.remove(key);
+    fitMap(gpa, &map);
+    try std.testing.expect(map.capacity() * 16 <= large);
+    try std.testing.expectEqual(40, map.count());
+    for (0..40) |key| try std.testing.expectEqual(7, map.get(key));
 }
 
 test "bytesOf adds the lists, the maps and the arenas of a struct and of its optional parts" {

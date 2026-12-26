@@ -1596,6 +1596,27 @@ test "a row in the built reach past the sight is ahead and a row in the sight is
     try std.testing.expect(boxes[26].shown and boxes[26].ahead);
 }
 
+test "a node past the edge is shown while its ring reaches the sight" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const wrap: types.Style = .{ .width = 200, .height = 400, .scroll_y = true };
+    const row: types.Style = .{ .width = 200, .height = 20 };
+    const line: types.Shadow = .{ .color = @splat(1), .offset = @splat(0), .blur = 0, .spread = 1 };
+    var ringed = row;
+    ringed.paint = &.{ .shadow = line };
+    for ([_]bool{ false, true }) |lit| {
+        var l: Layout = .{ .gpa = std.testing.allocator, .texts = undefined };
+        defer dropScenes(&l);
+        var all: [41]Node = @splat(fixtures.node("row", .container, if (lit) &ringed else &row));
+        all[0] = fixtures.node("wrap", .container, &wrap);
+        adopt(&all);
+        const boxes = arranged(&l, arena.allocator(), &all);
+        try std.testing.expect(boxes[20].shown and !boxes[20].ahead);
+        try std.testing.expectEqual(lit, boxes[21].shown);
+        try std.testing.expect(boxes[21].ahead and !boxes[22].shown);
+    }
+}
+
 test "a popup in a popup row of a sheet opens in the flow under its row" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();

@@ -24,11 +24,14 @@ const Allocator = std.mem.Allocator;
 const log = std.log.scoped(.app);
 
 pub const arena_keep: std.heap.ArenaAllocator.ResetMode = .{ .retain_with_limit = 16 * 1024 };
+const scratch_keep: std.heap.ArenaAllocator.ResetMode = .{ .retain_with_limit = 512 * 1024 };
+const paint_keep: std.heap.ArenaAllocator.ResetMode = .{ .retain_with_limit = 224 * 1024 };
 const release_ms = 30;
 const ahead_ms = 2;
+const aside_ns = 250 * std.time.ns_per_ms;
 const blank_frame_ms = 4;
 const retry_ns = 500 * std.time.ns_per_us;
-const quiet_ns = 2 * std.time.ns_per_s;
+pub const quiet_ns = 2 * std.time.ns_per_s;
 const look_ns = 3 * std.time.ns_per_ms;
 const never = std.math.maxInt(u64);
 const fault_step = 256;
@@ -174,6 +177,7 @@ pub const Driver = struct {
     rest_ns: u64 = 0,
     wide_ns: u64 = never,
     widened: bool = false,
+    aside: bool = false,
     tap_ns: u64 = never,
     trail: trace_lines.Trail = .{},
     insets: [4]f32 = @splat(0),
@@ -289,6 +293,7 @@ pub const Driver = struct {
             const i = d.interact;
             if (i.passing and !d.stale) i.waited_ns = units.clock(.MONOTONIC) -| i.input_ns;
             d.stale = true;
+            d.moves.marks[1] = units.clock(.MONOTONIC);
             if (d.hidden) return d.armRelease(ahead_ms);
             const tapped = i.scenes.len != 0 and d.tap_ns == i.input_ns and
                 units.clock(.MONOTONIC) < i.input_ns +| d.layout.lead_ns;
@@ -316,6 +321,7 @@ pub const Driver = struct {
     }
 
     pub fn shapeAhead(d: *Driver, list: []const types.Node) void {
+        if (d.interact.nearsNext()) return;
         const composing = d.interact.scenes.len == 0;
         if (!composing) {
             d.layout.prepare(list);
@@ -501,6 +507,11 @@ pub const Driver = struct {
         );
     }
 
+    fn slim(d: *Driver, all: bool) void {
+        _ = d.layout.scratch.reset(if (all) arena_keep else scratch_keep);
+        _ = d.painter.arena.reset(if (all) arena_keep else paint_keep);
+    }
+
     pub fn rest(d: *Driver) void {
         if (d.interact.input_ns > d.rest_ns or d.interact.down) {
             d.rest_ns, d.rest_step, d.rested = .{ d.interact.input_ns, 0, false };
@@ -517,8 +528,7 @@ pub const Driver = struct {
             1 => {
                 d.moves.tell();
                 _ = d.event_arena.reset(arena_keep);
-                _ = d.painter.arena.reset(arena_keep);
-                _ = d.layout.scratch.reset(arena_keep);
+                d.slim(d.hidden or d.detached or calm_ns >= quiet_ns);
                 d.layout.rest();
                 d.painter.pictureTrim();
                 d.refitting = !d.detached and d.painter.canvas.rest();
@@ -549,7 +559,11 @@ pub const Driver = struct {
         if (resumed or d.rest_step == 4) d.rest_step = 0;
         if (d.rest_step != 0) return d.events.arm(d.rest_timer, release_ms);
         const ms = if (d.refitting) features.active.rest_ms else loop.ceilMs(quiet_ns -| calm_ns);
-        if (ms == 0) d.events.disarm(d.rest_timer) else d.events.arm(d.rest_timer, ms);
+        if (ms == 0) {
+            d.slim(true);
+            if (resumed) if (d.host.rest) |f| f(d.host.context);
+            d.events.disarm(d.rest_timer);
+        } else d.events.arm(d.rest_timer, ms);
         if (d.trace) d.traceMemory(!resumed);
     }
 
@@ -609,13 +623,14 @@ pub const Driver = struct {
         };
     }
 
-    fn owners(d: *Driver) trace_lines.Owners {
+    pub fn owners(d: *Driver) trace_lines.Owners {
         const canvas = d.painter.canvas;
         const textures = &canvas.atlas.textures;
         var sum: trace_lines.Owners = .{
             .layouts = d.text.layouts.count(),
             .scene_lists = units.bytesOf(canvas) + units.bytesOf(textures),
-            .boxes = units.bytesOf(d.layout) + units.bytesOf(&d.interact.rows),
+            .boxes = units.bytesOf(d.layout) -| d.layout.scratch.queryCapacity() +
+                units.bytesOf(&d.interact.rows),
             .glyph_lists = units.bytesOf(&d.text.atlas) + units.bytesOf(&d.text.fonts),
             .vulkan = zui.HostHeap.vulkan.bytes.load(.monotonic),
         };
@@ -643,7 +658,7 @@ pub const Driver = struct {
             var kept = scene.map.valueIterator();
             while (kept.next()) |e| sum.maps += e.heights.heights.len * 4 + e.heights.bit.len * 8;
         }
-        const frames = .{ &d.frame_arena, &d.event_arena, &d.overlay_arena };
+        const frames = .{ &d.frame_arena, &d.event_arena, &d.overlay_arena, &d.layout.scratch };
         inline for (frames ++ .{ &d.painter.arena, &d.text.scratch }) |arena| {
             sum.arenas += arena.queryCapacity();
         }
@@ -670,6 +685,10 @@ pub const Driver = struct {
         if (d.interact.heldDown(d.zoom, never)) return d.armRelease(release_ms);
         const i = d.interact;
         const owed = d.widened;
+        const left_ns = i.input_ns +| aside_ns -| from_ns;
+        const waits = left_ns > 0 and !owed and !d.hidden and !d.detached;
+        d.aside = waits and !i.keyed and !pointer.overView(i);
+        if (d.aside) return d.armRelease(loop.ceilMs(left_ns));
         const calm = !owed and !d.stale and !i.stale and !d.layout.stale;
         const again = d.wide_ns != i.input_ns;
         d.widened = !d.hidden and !d.detached and (owed or d.layout.widen(again));
@@ -686,7 +705,9 @@ pub const Driver = struct {
         if (d.rest_step != 0) d.events.arm(d.rest_timer, release_ms);
         d.text.fonts.release();
         const rested_ms = (from_ns -| d.rest_ns) / std.time.ns_per_ms;
-        if (rested_ms >= features.active.rest_ms) _ = d.layout.scratch.reset(arena_keep);
+        const all = d.hidden or from_ns -| i.input_ns >= quiet_ns;
+        if (rested_ms >= features.active.rest_ms)
+            _ = d.layout.scratch.reset(if (all) arena_keep else scratch_keep);
         if (d.host.rest) |f| f(d.host.context);
     }
 
@@ -722,6 +743,11 @@ pub const Driver = struct {
         for (&d.layout.insets, d.insets) |*to, from| to.* = from / zoom;
         const k = d.keyboard;
         d.layout.keyboard = .{ .x = k.x / zoom, .y = k.y / zoom, .w = k.w / zoom, .h = k.h / zoom };
+    }
+
+    fn releaseMs(d: *const Driver) u64 {
+        const near = d.aside and d.interact.hover_ns == 0 and pointer.overView(d.interact);
+        return if (near) blank_frame_ms else release_ms;
     }
 
     fn armRelease(d: *Driver, ms: u64) void {
@@ -800,6 +826,7 @@ pub const Driver = struct {
             .lifecycle => |phase| {
                 if (d.ready) switch (phase) {
                     .background => {
+                        log.info("window close, reason background", .{});
                         _ = d.hideWindow();
                         d.rest();
                     },
@@ -866,6 +893,9 @@ pub const Driver = struct {
             if (d.stale and d.interact.passing) d.stale, d.interact.stale = .{ false, true };
         }
         d.interact.event(arena, scaled);
+        if (moved) d.moves.marks[0] = units.clock(.MONOTONIC);
+        d.aside = d.aside and event == .motion;
+        if (d.aside) d.armRelease(d.releaseMs());
         const hovered = d.interact.hover_ns != 0;
         const steps = d.painter.moving() or d.painter.shown.step_ns != never;
         if (event == .motion and !d.interact.down and steps and d.images.last != .hover) {
@@ -964,6 +994,7 @@ pub const Driver = struct {
         d.images.begin(d.interact, d.stale, d.tipped);
         d.tipped = false;
         d.painter.shown.drawn = false;
+        d.coverBelow();
         if (!whole) i.askLeft();
         if (!i.takeArrival() and !whole) return d.settle(i.show(), begun, ns);
         if (d.decoder) |q| q.paint +%= 1;
@@ -1059,7 +1090,13 @@ pub const Driver = struct {
         }
         d.painter.theme = style.theme;
         d.painter.look = look;
+        d.coverBelow();
         return true;
+    }
+
+    fn coverBelow(d: *Driver) void {
+        const opaque_ground = d.painter.ground()[3] >= 1;
+        if (@hasDecl(window.Window, "coverBelow")) d.window.coverBelow(opaque_ground);
     }
 
     fn hostTheme(d: *Driver) ?tokens.Theme {
@@ -1188,7 +1225,7 @@ pub const Driver = struct {
         d.interact.hover_ns = 0;
         d.moves.from_ns, d.moves.starved = .{ 0, false };
         if (d.release_timer) |t|
-            if (going) d.events.disarm(t) else d.events.arm(t, release_ms);
+            if (going) d.events.disarm(t) else d.events.arm(t, d.releaseMs());
     }
 
     pub fn callbackNs(d: *const Driver) u64 {
@@ -1774,7 +1811,13 @@ test "a wider area at rest waits for rows not held yet, no answer and a new inpu
         const handler = page.handler();
         var touch = fixtures.interact(a, .{ .win = &win, .layout = &lay });
         const scenes = [_]interact_module.Scene{
-            .{ .id = 1, .handler = handler, .list = &list, .boxes = boxes },
+            .{
+                .id = 1,
+                .handler = handler,
+                .list = &list,
+                .boxes = boxes,
+                .frames = lay.frames(1),
+            },
         };
         touch.setScenes(&scenes);
         const handle = loop.EventLoop.from(&events);
@@ -1793,6 +1836,18 @@ test "a wider area at rest waits for rows not held yet, no answer and a new inpu
             .ready = true,
             .stale = false,
         };
+        for ([_]f32{ 100, 450 }) |x| {
+            touch.point = .{ x, 10 };
+            try std.testing.expectEqual(x == 100, pointer.overView(&touch));
+        }
+        touch.input_ns = units.clock(.MONOTONIC);
+        d.releasePages();
+        try std.testing.expect(!d.widened and !lay.stale and !touch.stale);
+        for ([_]f32{ 100, 450 }, [_]u64{ blank_frame_ms, release_ms }) |x, ms| {
+            touch.point = .{ x, 10 };
+            try std.testing.expectEqual(ms, d.releaseMs());
+        }
+        touch.input_ns = 0;
         d.releasePages();
         try std.testing.expect(d.widened and lay.rows(1, "list").?.end > 20);
         for ([_]bool{ touch.stale, lay.stale, win.frame_wanted }) |asked|

@@ -232,7 +232,9 @@ fn slide(i: *Interact, sc: root.Scene, n: u32, v: f64) void {
     @constCast(&sc.list[n].widget.range).value = v;
     const handler = sc.handler orelse return;
     const live: root.LiveUpdate = .{ .range = .{ .node = &sc.list[n], .value = v } };
-    if (handler.set_live(handler.context, live)) i.redraw();
+    if (handler.set_live(handler.context, live)) return i.redraw();
+    for (i.scenes) |seen| if (seen.handler) |owner| if (owner.context == handler.context)
+        controls.retold(seen.list, seen.boxes);
 }
 
 fn rangeAt(i: *Interact, arena: Allocator, h: Hit) void {
@@ -508,6 +510,7 @@ pub fn release(i: *Interact, arena: Allocator, p: window.Pointer) void {
     ted.release(i);
     settle(i, arena);
     const was_drag = i.drag.active;
+    const settles = i.drag.axis != null and !i.passing;
     const slides = i.drag.axis != null or i.drag.head != null;
     const moves_edge = i.drag.local;
     tellBar(i);
@@ -522,7 +525,9 @@ pub fn release(i: *Interact, arena: Allocator, p: window.Pointer) void {
     const pressed = i.press;
     i.press = null;
     defer if (pressed) |r| i.gpa.free(r.id);
-    if (slides) i.touchRef(pressed) else if (!moves_edge) i.touchPress(pressed);
+    if (settles)
+        i.win.requestFrame(0)
+    else if (slides) i.touchRef(pressed) else if (!moves_edge) i.touchPress(pressed);
     if (was_drag) {
         i.drag.active = false;
         finishDrag(i, arena);
@@ -820,6 +825,18 @@ pub fn scrollFrom(i: *Interact, from: Hit, delta: [2]f32, step: ?[2]f32) bool {
             i.setHover(null);
             return true;
         }
+        if (node.parent == types.none or node.widget == .popup) return false;
+        h.n = node.parent;
+    }
+}
+
+pub fn overView(i: *const Interact) bool {
+    var h = i.hit(i.point) orelse return false;
+    if (barUnder(i, h) != null) return false;
+    while (true) {
+        const sc = i.scenes[h.s];
+        const node = &sc.list[h.n];
+        if (i.layout.find(sc.id, node.id)) |e| if (e.limit[1] > 0) return true;
         if (node.parent == types.none or node.widget == .popup) return false;
         h.n = node.parent;
     }
@@ -1884,8 +1901,10 @@ test "a press on a thumb that slid on the GPU holds the list, a drag moves the t
         press(&i, arena, .{ .x = 98, .y = y, .button = 1 });
         try std.testing.expect(i.used and Interact.is(i.press, 1, "list"));
         try std.testing.expectEqual([2]f32{ 80, 70 }, e.scroll);
+        i.arrival, win.frame_wanted = .{ false, false };
         release(&i, arena, .{ .x = 98, .y = y, .button = 1 });
         try std.testing.expectEqual([2]f32{ 80, 70 }, e.scroll);
+        try std.testing.expect(!i.arrival and win.frame_wanted);
     }
     i.waited_ns = rows_ns;
     press(&i, arena, .{ .x = 98, .y = centre, .button = 1 });

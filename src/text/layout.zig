@@ -39,6 +39,7 @@ pub const Text = struct {
     foreseen: ?u16 = null,
     foreseen_ns: u64 = 0,
     ahead: bool = false,
+    calm: bool = false,
     revision: u32 = 0,
     pub const shaped_most = 96;
 
@@ -261,7 +262,8 @@ pub const Text = struct {
         _ = t.scratch.reset(.retain_capacity);
         const arena = t.scratch.allocator();
         const source = t.shapes.get(base) orelse fresh: {
-            if (t.ahead and t.shaped >= ahead_most) {
+            const most: u16 = if (t.calm) shaped_most else ahead_most;
+            if (t.ahead and t.shaped >= most) {
                 t.shaped = shaped_most + 1;
                 t.atlas.torn = true;
                 return null;
@@ -399,9 +401,8 @@ pub const Text = struct {
     }
 
     pub fn postAs(t: *Text, key: u64, bytes: []const u8, rect: Rect, style: *const Style) void {
-        const count = t.layouts.count();
         const l, _ = t.fittedIn(key, bytes, rect, style) orelse return;
-        t.postNew(l, style.size, count);
+        t.atlas.post(l, style.size, true);
     }
 
     pub fn drawAs(t: *Text, key: u64, bytes: []const u8, rect: Rect, style: *const Style) void {
@@ -634,6 +635,10 @@ test "text in sight is shaped past the cap and text ahead of the sight waits" {
     try std.testing.expect(t.shaped > Text.shaped_most and t.atlas.torn);
     t.shaped = 0;
     try std.testing.expect(t.layout("Ahead", 500, 4, &style) != null);
+    for ([_]bool{ false, true }) |calm| {
+        t.shaped, t.calm = .{ ahead_most, calm };
+        try std.testing.expectEqual(calm, t.layout("Next", 500, 4, &style) != null);
+    }
 }
 
 test "layout cache key distinguishes OpenType features and italic" {

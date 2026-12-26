@@ -202,6 +202,14 @@ pub fn bounded(r: Rect) ?Rect {
     return if (r.w >= unbounded.w) null else r;
 }
 
+fn inked(r: Rect, pt: *const types.Paint) Rect {
+    const v = pt.shadow orelse return r;
+    if (r.w <= 0 or r.h <= 0) return r;
+    const by = v.spread + 1.5 * v.blur;
+    const x, const y = .{ r.x + v.offset[0] - by, r.y + v.offset[1] - by };
+    return r.join(.{ .x = x, .y = y, .w = r.w + 2 * by, .h = r.h + 2 * by });
+}
+
 pub fn tagOf(scene: u32, id: []const u8, kind: u64) u32 {
     const value: u32 = @truncate(hash((@as(u64, scene) << 2) | kind, id));
     return @max(value, 1);
@@ -238,9 +246,10 @@ pub fn aim(e: *Entry, ax: usize, now: f64, dense: ?f32) void {
     const wish = if (ax == 1) list.nearGoal(e) orelse e.base[ax] else e.base[ax];
     const low = @min(e.scroll[ax], e.base[ax], wish);
     const high = @max(e.scroll[ax], e.base[ax], wish);
-    const cap = if ((dense orelse 0) > 0) view / 4 else inf;
+    const lead = list.leadOf(view, dense orelse 0);
+    const cap = if ((dense orelse 0) > 0) lead else inf;
     const wide = @min(@max(0, room - (high - low)) / 2 + 1, cap);
-    const free: f32 = if (e.paused) wide else if (e.rested) @min(wide, view / 4) else 0;
+    const free: f32 = if (e.paused) wide else if (e.rested) @min(wide, lead) else 0;
     const pad: f32 = if (e.pinned or e.jumped or limit <= 0) 0 else free;
     const under, const over = .{ pad * @min(1, 1 - way), pad * @min(1, 1 + way) };
     e.reach[ax] = .{ @max(0, low - under), @min(limit, high + over) };
@@ -1227,6 +1236,7 @@ pub const Ctx = struct {
                 e.resumed = f.@"resume";
                 if (h != 0) e.follow = h;
                 goal = sp[0] - (size - sp[1]) * f.@"align";
+                list.tellFollow(n.id, sp[1], .{ cw, ch }, fl.frames);
             };
         };
         if (goal == null) list.advanceGoal(c.l, c.scene, hash(0, n.id), e, c.now);
@@ -1249,6 +1259,7 @@ pub const Ctx = struct {
             if (d.widget != .window_list) continue;
             break if (c.sc.map.getPtr(hash(0, d.id))) |held| held.dense else 0;
         } else null;
+        e.dense = dense orelse 0;
         for (0..2) |ax| aim(e, ax, now, dense);
         if (e.pinned and (e.glide[0].active or e.glide[1].active)) c.l.busy = true;
         e.away, e.owes, e.target = .{ false, false, span };
@@ -1567,7 +1578,7 @@ pub const Ctx = struct {
             next.cull = pass.cull.overlap(shown);
             next.sight = pass.sight.overlap(shown);
         }
-        const visible = pass.cull.overlap(shown);
+        const visible = pass.cull.overlap(inked(shown, pt));
         const least = c.l.touch.min_press_pt / c.l.zoom;
         const in_sight = pass.sight.overlap(shown);
         c.boxes[i] = .{
@@ -1978,11 +1989,7 @@ pub const Layout = struct {
     pub fn rest(l: *Layout) void {
         l.spare.clearAndFree(l.gpa);
         var scenes = l.scenes.valueIterator();
-        while (scenes.next()) |sc| inline for (.{ &sc.map, &sc.moves, &sc.kept }) |map| {
-            if (map.count() * 4 < map.capacity()) if (map.cloneContext(l.gpa, units.Hashed{})) |m| {
-                map.deinit(l.gpa);
-                map.* = m;
-            } else |_| {};
-        };
+        while (scenes.next()) |sc| inline for (.{ &sc.map, &sc.moves, &sc.kept }) |map|
+            units.fitMap(l.gpa, map);
     }
 };

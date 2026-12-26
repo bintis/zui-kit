@@ -26,6 +26,11 @@ const serving: u8 = 1;
 const closing: u8 = 2;
 const read_limit_ns = 100 * std.time.ns_per_ms;
 const look_ns = 500 * std.time.ns_per_us;
+pub const part_bytes = 128 << 10;
+const part_ns = 50 * std.time.ns_per_us;
+const rest_gap_ns = 4 * std.time.ns_per_s;
+const idle_gap_ns = 30 * std.time.ns_per_s;
+const never = std.math.maxInt(u64);
 const most_bytes = 256 << 10;
 const first_tables = [_]*const [4]u8{
     "head", "maxp", "hhea", "OS/2", "name", "cmap", "cvt ", "fpgm", "prep",
@@ -182,6 +187,13 @@ pub const File = struct {
     state: std.atomic.Value(u32) = .init(free),
 };
 
+const Source = struct {
+    data: ?[*]const u8 = null,
+    file: i32 = -1,
+    left: u32 = 0,
+    parts: std.atomic.Value(u32) = .init(0),
+};
+
 pub const Ring = struct {
     jobs: [capacity]Job = @splat(.{}),
     states: [capacity]std.atomic.Value(u32) = @splat(.init(free)),
@@ -199,6 +211,9 @@ pub const Ring = struct {
     served_ns: std.atomic.Value(u64) = .init(0),
     since: u32 = 0,
     files: [16]File = @splat(.{}),
+    sources: [32]Source = @splat(.{}),
+    rested: std.atomic.Value(bool) = .init(false),
+    passed_ns: u64 = 0,
     system: std.atomic.Value(?*android.System) = .init(null),
     data: ?loop.WakerRef = null,
     waits: std.StaticBitSet(capacity) = .empty,
@@ -294,6 +309,45 @@ pub const Ring = struct {
         return null;
     }
 
+    pub fn readWhole(r: *Ring, data: []const u8, file: i32) void {
+        if (file < 0) return;
+        for (&r.sources) |*source| {
+            if (source.data == data.ptr) return;
+            if (source.data != null) continue;
+            const parts: u32 = @intCast((data.len + part_bytes - 1) / part_bytes);
+            source.data, source.file, source.left = .{ data.ptr, file, parts };
+            source.parts.store(parts, .release);
+            if (r.data) |waker| waker.wake();
+            return;
+        }
+    }
+
+    pub fn readAgain(r: *Ring) void {
+        if (r.data) |waker| if (!r.rested.swap(true, .acq_rel)) waker.wake();
+    }
+
+    fn readFiles(r: *Ring) u64 {
+        if (comptime !keeps) return never;
+        const now_ns = units.clock(.MONOTONIC);
+        const gap_ns: u64 = if (r.rested.swap(false, .acq_rel)) rest_gap_ns else idle_gap_ns;
+        const again = now_ns -| r.passed_ns >= gap_ns;
+        if (again) r.passed_ns = now_ns;
+        var due_ns: u64 = never;
+        for (&r.sources) |*source| {
+            const parts = source.parts.load(.acquire);
+            if (parts == 0) continue;
+            if (again) source.left = parts;
+            while (source.left != 0) : (source.left -= 1) {
+                if (units.clock(.MONOTONIC) -| now_ns >= part_ns) return now_ns + look_ns;
+                const at: i64 = @as(i64, parts - source.left) * part_bytes;
+                const advice = std.os.linux.POSIX_FADV.WILLNEED;
+                _ = std.os.linux.fadvise(source.file, at, part_bytes, advice);
+            }
+            due_ns = r.passed_ns + idle_gap_ns;
+        }
+        return due_ns;
+    }
+
     fn mapNext(r: *Ring) bool {
         for (&r.files) |*file| {
             if (file.state.cmpxchgStrong(posted, running, .acquire, .monotonic) != null) continue;
@@ -345,6 +399,7 @@ pub const Ring = struct {
         while (r.bench.cmpxchgWeak(idle, closing, .acquire, .monotonic) != null)
             std.atomic.spinLoopHint();
         r.shut();
+        r.sources = @splat(.{});
         r.system.store(null, .release);
         r.bench.store(idle, .release);
         for (&r.states) |*state| while (state.load(.acquire) == dropped) std.atomic.spinLoopHint();
@@ -367,7 +422,7 @@ pub const Ring = struct {
             const at = r.next() orelse {
                 const system = r.system.load(.acquire);
                 if (cleared) {
-                    r.endReads(events);
+                    if (events) |e| r.endReads(e);
                     return r.mapNext() or (system != null and system.?.holdNext());
                 }
                 _ = r.awake.swap(false, .acq_rel);
@@ -427,11 +482,14 @@ pub const Ring = struct {
         return place.holds(from, size) and held;
     }
 
-    fn endReads(r: *Ring, events: ?*loop.Loop) void {
-        if (r.waits.count() == 0) return;
+    fn endReads(r: *Ring, events: *loop.Loop) void {
+        const files_ns = r.readFiles();
+        const waits = r.waits.count() != 0;
+        const due_ns = if (waits) units.clock(.MONOTONIC) + look_ns else files_ns;
+        if (due_ns == never) return;
         const q: *Queue = @fieldParentPtr("glyphs", r);
-        if (q.later == null) q.later = events.?.addTimer(.init(r, rouse)) catch return;
-        events.?.armAt(q.later.?, units.clock(.MONOTONIC) + look_ns);
+        if (q.later == null) q.later = events.addTimer(.init(r, rouse)) catch return;
+        events.armAt(q.later.?, due_ns);
     }
 
     fn rouse(r: *Ring) void {
@@ -673,6 +731,40 @@ test "the data thread asks for the file parts of all new glyph jobs before it dr
         try testing.expect(job.asked_ns != 0);
         try testing.expectEqual(posted, state.load(.acquire));
     }
+}
+
+test "the data thread asks for a whole font file in short steps and again at a later rest" {
+    if (!keeps) return error.SkipZigTest;
+    const gpa = testing.allocator;
+    var f = try Fonts.init(gpa);
+    defer f.deinit();
+    var events = try loop.Loop.init(gpa, .{});
+    defer events.deinit();
+    var q: Queue = .{ .gpa = gpa };
+    const r = &q.glyphs;
+    defer r.close(gpa);
+    f.ring = r;
+    const chain = f.chain(&.{}, 400, "") orelse return error.SkipZigTest;
+    const index = f.covering(chain, 'A', false) orelse return error.SkipZigTest;
+    const face = f.faces.items[index];
+    if (face.place.file < 0) return error.SkipZigTest;
+    const source = &r.sources[0];
+    try testing.expectEqual(face.data.ptr, source.data.?);
+    try testing.expect(source.parts.load(.monotonic) * part_bytes >= face.data.len);
+    try testing.expectEqual(source.parts.load(.monotonic), source.left);
+    f.readLetters();
+    try testing.expect(r.sources[f.faces.items.len].data == null);
+    for (0..10_000) |_| if (r.readFiles() == r.passed_ns + idle_gap_ns) break;
+    try testing.expectEqual(@as(u32, 0), source.left);
+    r.endReads(&events);
+    try testing.expect(events.waitMs() > rest_gap_ns / std.time.ns_per_ms);
+    r.passed_ns -= rest_gap_ns;
+    const passed_ns = r.passed_ns;
+    _ = r.readFiles();
+    try testing.expectEqual(passed_ns, r.passed_ns);
+    r.rested.store(true, .release);
+    _ = r.readFiles();
+    try testing.expect(r.passed_ns > passed_ns);
 }
 
 test "a full ring keeps the jobs of this frame and takes back an older waiting job" {

@@ -48,6 +48,14 @@ const Level = struct {
 };
 const Waiting = struct { key: []u8, sent: bool = false };
 const Absent = struct { keys: [256]u64 = undefined, count: usize = 0 };
+const lost_ns = 500 * std.time.ns_per_ms;
+const Lost = struct {
+    keys: [128]u64 = undefined,
+    since_ns: [128]u64 = undefined,
+    count: usize = 0,
+    first_ns: u64 = std.math.maxInt(u64),
+    told: bool = false,
+};
 const Run = struct {
     from_ns: u64 = 0,
     images: u32 = 0,
@@ -92,6 +100,7 @@ pub const Painter = struct {
     depth: usize = 0,
     waiting: std.ArrayList(Waiting) = .empty,
     absent: [2]Absent = @splat(.{}),
+    lost_covers: [2]Lost = @splat(.{}),
     counted: bool = false,
     covers: ?struct { *paint.decoder.Queue, loop.WakerRef } = null,
     covers_until_ns: u64 = 0,
@@ -166,6 +175,8 @@ pub const Painter = struct {
         p.lost = 0;
         p.dirty = false;
         p.absent[0].count = 0;
+        const lost = &p.lost_covers[0];
+        lost.count, lost.first_ns, lost.told = .{ 0, std.math.maxInt(u64), false };
         p.begun_ns = units.clock(.MONOTONIC);
         p.paint_cpu = units.clock(.THREAD_CPUTIME_ID);
         work[8] -%= units.faults(.thread);
@@ -234,7 +245,7 @@ pub const Painter = struct {
         return x.running and x.uploaded + next > paint.decoder.ready_bytes;
     }
 
-    fn ground(p: *const Painter) zui.Color {
+    pub fn ground(p: *const Painter) zui.Color {
         var color = p.theme.background;
         const tint = if (p.theme.veil[3] < 1) p.theme.veil[3] else 0;
         color[3] *= p.backdrop * (1 - tint) / (1 - tint * p.backdrop);
@@ -956,6 +967,7 @@ pub const Painter = struct {
         if (dest.w <= 0 or dest.h <= 0) return p.canvas.atlas.pictureSize(key) != null;
         const ready = p.canvas.pictureUse(key) != null or p.other(&rest, &key, dest);
         if (ready) p.canvas.atlas.textures.keep(key, p.levels[p.top].home);
+        p.watch(keys, dest, ready);
         work[6] += 1;
         if (p.trace) p.tracePicture(key, dest, ready);
         const arena = p.arena.allocator();
@@ -991,6 +1003,7 @@ pub const Painter = struct {
             if (p.canvas.atlas.pictureSize(key.*) != null) p.late(key.*) else p.miss(key.*);
             key.* = rest.next() orelse return false;
             if (p.canvas.pictureUse(key.*) != null) return true;
+            if (!p.beyond and p.pictureRead(key.*, key.*)) return true;
         }
         return true;
     }
@@ -1027,6 +1040,42 @@ pub const Painter = struct {
         list.count += 1;
     }
 
+    fn watch(p: *Painter, keys: []const u8, dest: Rect, ready: bool) void {
+        const now, const was = .{ &p.lost_covers[0], &p.lost_covers[1] };
+        if (p.beyond or p.ahead or (ready and p.begun_ns -| was.first_ns < lost_ns)) return;
+        const shown = seen(p.levels[p.top], dest);
+        if (shown[2] <= shown[0] or shown[3] <= shown[1]) return;
+        const hash = paint.decoder.hashOf(keys);
+        const at = std.mem.findScalar(u64, was.keys[0..was.count], hash);
+        var since_ns = if (at) |index| was.since_ns[index] else p.begun_ns;
+        const open_ns = p.begun_ns -| since_ns;
+        if (open_ns >= lost_ns and !now.told) {
+            const line = "cover {s} in view had no picture for {d} us, step {t}";
+            const name = std.mem.sliceTo(keys, 0);
+            const values = .{ name, open_ns / std.time.ns_per_us, p.stepOf(keys, ready) };
+            std.log.scoped(.app).info(line, values);
+            now.told = true;
+            since_ns = std.math.maxInt(u64);
+        }
+        if (ready or now.count == now.keys.len) return;
+        now.keys[now.count], now.since_ns[now.count] = .{ hash, since_ns };
+        now.first_ns = @min(now.first_ns, since_ns);
+        now.count += 1;
+    }
+
+    fn stepOf(p: *const Painter, keys: []const u8, ready: bool) paint.decoder.Step {
+        var best: paint.decoder.Step = if (ready) .drawn else .not_asked;
+        var each = std.mem.splitScalar(u8, keys, 0);
+        while (each.next()) |key| {
+            const hash = paint.decoder.hashOf(key);
+            const asked = if (p.covers) |held| held[0].step(held[1], hash) else .not_asked;
+            const kept = p.canvas.atlas.pictureSize(key) != null;
+            const found: paint.decoder.Step = if (kept) .uploading else asked;
+            if (@intFromEnum(found) > @intFromEnum(best)) best = found;
+        }
+        return best;
+    }
+
     pub fn follow(p: *Painter, q: *paint.decoder.Queue, to: loop.WakerRef) void {
         p.covers = .{ q, to };
         if (!p.counted) return;
@@ -1035,6 +1084,8 @@ pub const Painter = struct {
         const known = if (now.count == now.keys.len) 0 else was.count;
         if (known + now.count > 0) q.follow(to, was.keys[0..known], now.keys[0..now.count]);
         std.mem.swap(Absent, now, was);
+        const lost = &p.lost_covers;
+        if (lost[0].count + lost[1].count > 0) std.mem.swap(Lost, &lost[0], &lost[1]);
     }
 
     fn late(p: *Painter, key: []const u8) void {
@@ -1118,10 +1169,12 @@ pub const Painter = struct {
 
     pub fn fitScene(s: *zui.Scene, quiet: bool) Allocator.Error!void {
         const least: usize = if (quiet) keep_bytes / 4 else keep_bytes;
+        const share: usize = if (quiet) 4 else 1;
         inline for (@typeInfo(@TypeOf(s.now)).@"struct".field_names) |name| {
             const now = &@field(s.now, name);
             const before = &@field(s.before, name);
-            const room = @max(2 * now.items.len, least / @sizeOf(@TypeOf(now.items[0])));
+            const need = now.items.len + now.items.len / share;
+            const room = @max(need, least / @sizeOf(@TypeOf(now.items[0])));
             try fitList(s.gpa, before, room, false);
             try fitList(s.gpa, now, room, true);
         }
@@ -1356,6 +1409,13 @@ test "a picture belongs to the outermost group that draws it" {
     try std.testing.expect(painter.picture("shell", rect, .cover, square, 1, false));
     try std.testing.expectEqual(7, atlas.textures.pictures.get("page").?.home);
     try std.testing.expectEqual(0, atlas.textures.pictures.get("shell").?.home);
+    for ([_]u64{ 1, lost_ns, lost_ns + 1 }, [_]bool{ false, false, true }) |now_ns, told| {
+        painter.lost_covers[0] = .{};
+        painter.begun_ns = now_ns;
+        try std.testing.expect(!painter.picture("gone", rect, .cover, square, 1, false));
+        try std.testing.expectEqual(told, painter.lost_covers[0].told);
+        std.mem.swap(Lost, &painter.lost_covers[0], &painter.lost_covers[1]);
+    }
 }
 
 test "a rest after one build of a small page frees the blocks of a larger page" {

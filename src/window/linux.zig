@@ -96,6 +96,7 @@ pub const Window = struct {
     effects: ?*c.struct_ext_background_effect_manager_v1 = null,
     effect: ?*c.struct_ext_background_effect_surface_v1 = null,
     blur_offered: bool = false,
+    covers: bool = false,
     base: ?*c.struct_xdg_wm_base = null,
     seat: ?*c.struct_wl_seat = null,
     layer_version: u32 = 0,
@@ -428,16 +429,32 @@ pub const Window = struct {
         if (win.effect) |effect| c.ext_background_effect_surface_v1_destroy(effect);
         win.effect = null;
         if (wanted) {
-            const whole = c.wl_compositor_create_region(win.compositor);
+            const whole = win.endless();
             defer c.wl_region_destroy(whole);
-            const edge = std.math.maxInt(i32);
-            c.wl_region_add(whole, 0, 0, edge, edge);
             win.effect = c.ext_background_effect_manager_v1_get_background_effect(manager, target);
             c.ext_background_effect_surface_v1_set_blur_region(win.effect, whole);
         }
         c.wl_surface_commit(target);
         win.flush();
         return win.blur_offered;
+    }
+
+    fn endless(win: *Window) ?*c.struct_wl_region {
+        const region = c.wl_compositor_create_region(win.compositor);
+        const edge = std.math.maxInt(i32);
+        c.wl_region_add(region, 0, 0, edge, edge);
+        return region;
+    }
+
+    pub fn coverBelow(win: *Window, on: bool) void {
+        if (win.panel_mode or on == win.covers) return;
+        const target = win.wl_surface orelse return;
+        win.covers = on;
+        std.log.scoped(.window).info("opaque region of the window: {}", .{on});
+        if (!on) return c.wl_surface_set_opaque_region(target, null);
+        const whole = win.endless();
+        defer c.wl_region_destroy(whole);
+        c.wl_surface_set_opaque_region(target, whole);
     }
 
     pub fn setIdentity(win: *Window, title: []const u8, app_id: []const u8) void {

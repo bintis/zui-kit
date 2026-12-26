@@ -154,11 +154,19 @@ pub const Moves = struct {
     worst: [5]u64 = @splat(0),
     shown: [2]u64 = @splat(0),
     load: [2]u64 = @splat(0),
+    since: [3]u64 = @splat(0),
+    whole: [3]u64 = @splat(0),
     parts: [std.enums.values(units.Phase).len]u64 = @splat(0),
+    marks: [2]u64 = @splat(0),
+    steps: [3]u64 = @splat(0),
 
     pub fn start(m: *Moves, sent_ms: ?u32) void {
         const now_ns = units.clock(.MONOTONIC);
-        if (m.inputs == 0) m.at_ns = now_ns;
+        if (m.inputs == 0) {
+            m.at_ns = now_ns;
+            const cpu_ns = units.clock(.THREAD_CPUTIME_ID);
+            m.since = .{ cpu_ns, now_ns, units.clock(.PROCESS_CPUTIME_ID) };
+        }
         m.inputs += 1;
         m.held += 1;
         const now_ms: u32 = @truncate(now_ns / std.time.ns_per_ms);
@@ -177,6 +185,11 @@ pub const Moves = struct {
         for (&load, now, m.shown) |*spent, at, was| spent.* = (at -| was) / std.time.ns_per_us;
         if (m.shown[0] != 0 and load[0] > m.load[0]) m.load = load;
         m.shown = now;
+        const ends = [3]u64{ now[0], now[1], units.clock(.PROCESS_CPUTIME_ID) };
+        var whole: [3]u64 = undefined;
+        for (&whole, ends, m.since) |*spent, at, was| spent.* = (at -| was) / std.time.ns_per_us;
+        if (m.since[1] != 0 and whole[2] > m.whole[2]) m.whole = whole;
+        m.since = ends;
         m.held = 0;
         if (m.from_ns == 0) {
             m.more += @intFromBool(m.frames != 0 and load[0] > 1000);
@@ -197,6 +210,9 @@ pub const Moves = struct {
             const from = [3]u64{ m.use.read, m.use.turns[0], m.use.turns[1] };
             for (&m.waits, from) |*count, before| count.* -|= before;
             for (&m.parts, units.parts.took.values) |*us, part| us.* = part / std.time.ns_per_us;
+            const handled, const asked = m.marks;
+            m.steps = .{ m.from_ns -| ns, handled -| m.from_ns, asked -| m.from_ns };
+            for (&m.steps) |*us| us.* /= std.time.ns_per_us;
         }
         m.late += @intFromBool(took[0] > slow_us);
         m.frames += 1;
@@ -212,10 +228,13 @@ pub const Moves = struct {
             "{d} without their rows, {d} more over 1000 us with no new input; the " ++
             "slowest: event, compose, layout, shape, glyph, paint, picture, submit, trace us " ++
             "{any}, pages read, sleeps, times put off the CPU {any}, most inputs with no " ++
-            "image between them, ms from send to read {any}", .{
+            "image between them, ms from send to read {any}; the slowest: us from the wake to " ++
+            "the read, from the read to its end and to the last compose request {any}; most cpu " ++
+            "of the process from the first input or an image to the next image: us of this " ++
+            "thread, us passed, us of all threads {any}", .{
             m.at_ns, m.inputs, m.frames, m.late, m.missed, m.first,
             m.worst, m.load,   m.bare,   m.more, m.parts,  m.waits,
-            m.most,
+            m.most,  m.steps,  m.whole,
         });
         m.* = .{};
     }
@@ -485,6 +504,9 @@ pub const Interact = struct {
                 const built = if (node.end > n + 1) sc.list[node.end - 1].row + 1 else 0;
                 const covered = built != 0 and sc.list[n + 1].row <= rows.first and
                     rows.end <= built;
+                const eye: [2]u64 = i.layout.eyed(sc.id, node.id) orelse .{ rows.first, rows.end };
+                const bare = !slot.found_existing and held and built != 0 and
+                    (eye[0] < sc.list[n + 1].row or built < eye[1]);
                 i.wanting = i.wanting or !covered;
                 i.passing = i.wanting and dragged;
                 const still = plan.shift == 0;
@@ -496,9 +518,13 @@ pub const Interact = struct {
                 if (resting and !few and i.rolls(sc.id, node.id)) {
                     if (flying) span = old.asked else if (held) span = has;
                 }
-                const kept = if (still) covered else plan.holds(has, rows, next, wl.total);
+                const kept = if (still) covered or bare else plan.holds(has, rows, next, wl.total);
                 const parked = i.layout.isParked(sc.id, node.id);
                 const near = parked or (!resting and (kept or flying));
+                if (bare) {
+                    handler.mark_dirty(handler.context);
+                    i.redraw();
+                }
                 if (slot.found_existing) {
                     const same = std.meta.eql(old.rows, rows);
                     const laid = if (covered)
@@ -604,7 +630,6 @@ pub const Interact = struct {
     pub const askLeft = dmg.askLeft;
     pub const readAhead = dmg.readAhead;
     pub const heldDown = dmg.heldDown;
-    pub const wanted = dmg.missing;
     pub const keepAsks = dmg.keepAsks;
     pub const shortcut = kbd.shortcut;
     pub const cycle = kbd.cycle;
@@ -628,6 +653,18 @@ pub const Interact = struct {
             };
         };
         return false;
+    }
+
+    pub fn nearsNext(i: *const Interact) bool {
+        if (i.gap_ns == std.math.maxInt(u64)) return false;
+        const lead_ns = i.layout.lead_ns;
+        const ran_ns = units.clock(.MONOTONIC) -| i.input_ns;
+        const late = ran_ns >= lead_ns / 8 * 5 and ran_ns < lead_ns;
+        return late and i.gap_ns <= lead_ns / 2 * 3;
+    }
+
+    pub fn wanted(i: *Interact, scene: u32, node: *const Node) void {
+        if (!i.nearsNext()) dmg.missing(i, scene, node);
     }
 
     pub fn heldUntil(i: *const Interact) ?u64 {
@@ -1240,6 +1277,18 @@ test "a wheel step with no glide keeps its input gap and a gliding step drops it
     }
 }
 
+test "work ahead rests in the last part of a period of a run, not after a run or a press" {
+    const s = std.time.ns_per_s;
+    var l: layout.Layout = .{ .gpa = std.testing.allocator, .texts = undefined, .lead_ns = 80 * s };
+    var i = fixtures.interact(l.gpa, .{ .layout = &l });
+    const now_ns = units.clock(.MONOTONIC);
+    const press = std.math.maxInt(u64);
+    for ([_][2]u64{ .{ 80, 60 }, .{ 80, 20 }, .{ 80, 90 }, .{ press, 60 } }, 0..) |case, at| {
+        i.gap_ns, i.input_ns = .{ case[0] *| s, now_ns -| case[1] * s };
+        try std.testing.expectEqual(at == 0, i.nearsNext());
+    }
+}
+
 test "a point over a sliding list is tested at the place where the row is drawn" {
     const owner = fixtures.node("list", .container, &fixtures.plain);
     const list = [_]Node{ owner, fixtures.button("row") };
@@ -1577,6 +1626,16 @@ test "a covered list asks one more frame when its rows move and sends its top ro
         i.setScenes(&scenes);
         try std.testing.expectEqual(want, mock.rows.?);
     }
+    i.drag.axis = null;
+    mock.rows = null;
+    mock.dirty = false;
+    list[2].row = 30;
+    try std.testing.expect(i.rows.remove(hash(1, "list")));
+    try map.put(l.gpa, 0, .{ .paused = true });
+    map.getPtr(0).?.glide[1].active = true;
+    map.getPtr(hash(0, "list")).?.rows = .{ .first = 40, .end = 53 };
+    i.setScenes(&scenes);
+    try std.testing.expect(mock.dirty and mock.rows == null);
 }
 
 test "a wheel notch finds its rows in the answer to the notch before it" {
@@ -1731,13 +1790,16 @@ test "the time of a move with no image counts from the first try, a move with no
     m.from_ns = 1;
     m.start(null);
     try std.testing.expectEqual(@as(u64, 1), m.from_ns);
+    m.marks = .{ 2001, 5001 };
     m.drew(1, true);
+    try std.testing.expectEqual([3]u64{ 0, 2, 5 }, m.steps);
     try std.testing.expect(!m.starved and m.frames == 1 and m.inputs == 3 and m.late == 1);
     try std.testing.expect(m.held == 0 and m.most[0] == 3);
     try std.testing.expectEqual(1, m.bare);
     try std.testing.expectEqual(m.first, m.worst);
     try std.testing.expectEqual(0, m.load[0]);
-    m.shown = .{ 1, 1000 };
+    m.shown, m.since = .{ .{ 1, 1000 }, .{ 1, 1000, 1 } };
     m.drew(1, false);
+    try std.testing.expect(m.whole[0] > 0 and m.whole[2] >= m.whole[0]);
     try std.testing.expect(m.frames == 1 and m.more == 1 and m.load[0] > 0);
 }
