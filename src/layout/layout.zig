@@ -1981,11 +1981,7 @@ pub const Layout = struct {
     pub fn rest(l: *Layout) void {
         l.spare.clearAndFree(l.gpa);
         var scenes = l.scenes.valueIterator();
-        while (scenes.next()) |sc| inline for (.{ &sc.map, &sc.moves, &sc.kept }) |map| {
-            if (map.count() * 4 < map.capacity()) if (map.cloneContext(l.gpa, units.Hashed{})) |m| {
-                map.deinit(l.gpa);
-                map.* = m;
-            } else |_| {};
-        };
+        while (scenes.next()) |sc| inline for (.{ &sc.map, &sc.moves, &sc.kept }) |map|
+            units.fitMap(l.gpa, map);
     }
 };

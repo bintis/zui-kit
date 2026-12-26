@@ -623,7 +623,7 @@ pub const Driver = struct {
         };
     }
 
-    fn owners(d: *Driver) trace_lines.Owners {
+    pub fn owners(d: *Driver) trace_lines.Owners {
         const canvas = d.painter.canvas;
         const textures = &canvas.atlas.textures;
         var sum: trace_lines.Owners = .{

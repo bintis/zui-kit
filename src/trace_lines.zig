@@ -159,6 +159,23 @@ pub const Owners = struct {
     xkb: i64 = 0,
     vulkan: u64 = 0,
     maps: u64 = 0,
+
+    pub fn format(o: Owners, w: *std.Io.Writer) std.Io.Writer.Error!void {
+        const told = .{
+            .{ "layout", o.layout_bytes },
+            .{ "scene lists", o.scene_lists },
+            .{ "boxes", o.boxes },
+            .{ "glyph lists", o.glyph_lists },
+            .{ "arenas", o.arenas },
+            .{ "decoded", o.decoded },
+            .{ "freetype", o.freetype },
+            .{ "vulkan", o.vulkan },
+        };
+        inline for (told, 0..) |part, at| {
+            if (at != 0) try w.writeAll(", ");
+            try w.print("{s} {d}", .{ part[0], part[1] / 1024 });
+        }
+    }
 };
 
 pub fn writeOwners(w: *std.Io.Writer, heap: units.Heap, kit: Owners) std.Io.Writer.Error!void {
@@ -253,4 +270,8 @@ test "a memory trace line ends with the heap values, the kit owners and the note
         "\thblkhd=5\tfaces=6\tlayouts=7\tlayout_bytes=8\tscene_lists=9\tboxes=10" ++
         "\tglyph_lists=11\tarenas=12\tdecoded=13\tfreetype=14\tharfbuzz=15\txkb=16" ++
         "\tvulkan=17\tmaps=0\theld=512\tsqlite=64\n", w.buffered());
+    w = .fixed(&buffer);
+    try w.print("{f}", .{Owners{ .layout_bytes = 2048, .boxes = 1023, .vulkan = 5 << 10 }});
+    try std.testing.expectEqualStrings("layout 2, scene lists 0, boxes 0, glyph lists 0, " ++
+        "arenas 0, decoded 0, freetype 0, vulkan 5", w.buffered());
 }

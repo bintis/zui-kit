@@ -1168,10 +1168,12 @@ pub const Painter = struct {
 
     pub fn fitScene(s: *zui.Scene, quiet: bool) Allocator.Error!void {
         const least: usize = if (quiet) keep_bytes / 4 else keep_bytes;
+        const share: usize = if (quiet) 4 else 1;
         inline for (@typeInfo(@TypeOf(s.now)).@"struct".field_names) |name| {
             const now = &@field(s.now, name);
             const before = &@field(s.before, name);
-            const room = @max(2 * now.items.len, least / @sizeOf(@TypeOf(now.items[0])));
+            const need = now.items.len + now.items.len / share;
+            const room = @max(need, least / @sizeOf(@TypeOf(now.items[0])));
             try fitList(s.gpa, before, room, false);
             try fitList(s.gpa, now, room, true);
         }

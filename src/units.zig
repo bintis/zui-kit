@@ -397,10 +397,33 @@ pub fn bytesOf(held: anytype) usize {
     }
     return sum;
 }
+pub fn fitMap(gpa: std.mem.Allocator, map: anytype) void {
+    const room = map.count() + map.count() / 4;
+    if (room * 2 >= map.capacity()) return;
+    const next = map.cloneContext(gpa, Hashed{}) catch return;
+    map.deinit(gpa);
+    map.* = next;
+    map.ensureTotalCapacityContext(gpa, room, Hashed{}) catch {};
+}
 pub fn writeFields(w: *std.Io.Writer, values: anytype) std.Io.Writer.Error!void {
     inline for (@typeInfo(@TypeOf(values)).@"struct".field_names) |name| {
         try w.print("\t" ++ name ++ "={d}", .{@field(values, name)});
     }
+}
+
+test "fitMap gives back a table that is too large and keeps its entries" {
+    const gpa = std.testing.allocator;
+    var map: std.HashMapUnmanaged(u64, u32, Hashed, 80) = .empty;
+    defer map.deinit(gpa);
+    for (0..3000) |key| try map.put(gpa, key, 7);
+    const large = map.capacity();
+    fitMap(gpa, &map);
+    try std.testing.expectEqual(large, map.capacity());
+    for (40..3000) |key| _ = map.remove(key);
+    fitMap(gpa, &map);
+    try std.testing.expect(map.capacity() * 16 <= large);
+    try std.testing.expectEqual(40, map.count());
+    for (0..40) |key| try std.testing.expectEqual(7, map.get(key));
 }
 
 test "bytesOf adds the lists, the maps and the arenas of a struct and of its optional parts" {

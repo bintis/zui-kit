@@ -179,6 +179,7 @@ pub const Atlas = struct {
         q.glyphs.rest(q.gpa);
         var it = a.slots.iterator();
         while (it.next()) |s| if (s.value_ptr.page == -1) a.slots.removeByPtr(s.key_ptr);
+        units.fitMap(a.gpa, &a.slots);
     }
 
     fn rasterize(a: *Atlas, at: usize, id: u32, size: u32, hint: u16, own: bool) Slot {

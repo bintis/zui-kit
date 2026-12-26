@@ -233,7 +233,7 @@ pub const Fonts = struct {
     pub fn init(gpa: Allocator) error{Unavailable}!Fonts {
         var found: lookup.System = try .init();
         var library: c.FT_Library = null;
-        const counted = zui.HostHeap.countable and units.meter.on;
+        const counted = zui.HostHeap.countable;
         if ((if (counted) countedLibrary(&library) else c.FT_Init_FreeType(&library)) != 0) {
             found.deinit();
             return error.Unavailable;
@@ -939,7 +939,7 @@ pub const Fonts = struct {
         }
         var buffer: [1024]u8 = undefined;
         const path = zero(&buffer, entry.path);
-        const before = if (f.counted) units.heapInUse() else 0;
+        const before = if (units.meter.on) units.heapInUse() else 0;
         const shared = if (same) |owner| c.hb_face_reference_blob(owner) else null;
         const ready = if (f.ring) |r| r.mapped(entry.path) else null;
         f.opened[2] += units.clock(.MONOTONIC) -| from_ns;
@@ -962,7 +962,7 @@ pub const Fonts = struct {
         if (outline) |drawn| c.hb_font_make_immutable(drawn);
         c.hb_face_destroy(hb_face);
         c.hb_blob_destroy(blob);
-        if (f.counted) f.harfbuzz += units.heapInUse() - before;
+        if (units.meter.on) f.harfbuzz += units.heapInUse() - before;
         var ft: c.FT_Face = null;
         if (outline == null) {
             units.note("face_opens");
