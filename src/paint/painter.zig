@@ -245,7 +245,7 @@ pub const Painter = struct {
         return x.running and x.uploaded + next > paint.decoder.ready_bytes;
     }
 
-    fn ground(p: *const Painter) zui.Color {
+    pub fn ground(p: *const Painter) zui.Color {
         var color = p.theme.background;
         const tint = if (p.theme.veil[3] < 1) p.theme.veil[3] else 0;
         color[3] *= p.backdrop * (1 - tint) / (1 - tint * p.backdrop);

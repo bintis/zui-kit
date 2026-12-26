@@ -981,6 +981,7 @@ pub const Driver = struct {
         d.images.begin(d.interact, d.stale, d.tipped);
         d.tipped = false;
         d.painter.shown.drawn = false;
+        d.coverBelow();
         if (!whole) i.askLeft();
         if (!i.takeArrival() and !whole) return d.settle(i.show(), begun, ns);
         if (d.decoder) |q| q.paint +%= 1;
@@ -1076,7 +1077,13 @@ pub const Driver = struct {
         }
         d.painter.theme = style.theme;
         d.painter.look = look;
+        d.coverBelow();
         return true;
+    }
+
+    fn coverBelow(d: *Driver) void {
+        const opaque_ground = d.painter.ground()[3] >= 1;
+        if (@hasDecl(window.Window, "coverBelow")) d.window.coverBelow(opaque_ground);
     }
 
     fn hostTheme(d: *Driver) ?tokens.Theme {
