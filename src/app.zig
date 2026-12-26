@@ -24,12 +24,14 @@ const Allocator = std.mem.Allocator;
 const log = std.log.scoped(.app);
 
 pub const arena_keep: std.heap.ArenaAllocator.ResetMode = .{ .retain_with_limit = 16 * 1024 };
+const scratch_keep: std.heap.ArenaAllocator.ResetMode = .{ .retain_with_limit = 512 * 1024 };
+const paint_keep: std.heap.ArenaAllocator.ResetMode = .{ .retain_with_limit = 224 * 1024 };
 const release_ms = 30;
 const ahead_ms = 2;
 const aside_ns = 250 * std.time.ns_per_ms;
 const blank_frame_ms = 4;
 const retry_ns = 500 * std.time.ns_per_us;
-const quiet_ns = 2 * std.time.ns_per_s;
+pub const quiet_ns = 2 * std.time.ns_per_s;
 const look_ns = 3 * std.time.ns_per_ms;
 const never = std.math.maxInt(u64);
 const fault_step = 256;
@@ -505,6 +507,11 @@ pub const Driver = struct {
         );
     }
 
+    fn slim(d: *Driver, all: bool) void {
+        _ = d.layout.scratch.reset(if (all) arena_keep else scratch_keep);
+        _ = d.painter.arena.reset(if (all) arena_keep else paint_keep);
+    }
+
     pub fn rest(d: *Driver) void {
         if (d.interact.input_ns > d.rest_ns or d.interact.down) {
             d.rest_ns, d.rest_step, d.rested = .{ d.interact.input_ns, 0, false };
@@ -521,8 +528,7 @@ pub const Driver = struct {
             1 => {
                 d.moves.tell();
                 _ = d.event_arena.reset(arena_keep);
-                _ = d.painter.arena.reset(arena_keep);
-                _ = d.layout.scratch.reset(arena_keep);
+                d.slim(d.hidden or d.detached or calm_ns >= quiet_ns);
                 d.layout.rest();
                 d.painter.pictureTrim();
                 d.refitting = !d.detached and d.painter.canvas.rest();
@@ -553,7 +559,11 @@ pub const Driver = struct {
         if (resumed or d.rest_step == 4) d.rest_step = 0;
         if (d.rest_step != 0) return d.events.arm(d.rest_timer, release_ms);
         const ms = if (d.refitting) features.active.rest_ms else loop.ceilMs(quiet_ns -| calm_ns);
-        if (ms == 0) d.events.disarm(d.rest_timer) else d.events.arm(d.rest_timer, ms);
+        if (ms == 0) {
+            d.slim(true);
+            if (resumed) if (d.host.rest) |f| f(d.host.context);
+            d.events.disarm(d.rest_timer);
+        } else d.events.arm(d.rest_timer, ms);
         if (d.trace) d.traceMemory(!resumed);
     }
 
@@ -648,7 +658,7 @@ pub const Driver = struct {
             var kept = scene.map.valueIterator();
             while (kept.next()) |e| sum.maps += e.heights.heights.len * 4 + e.heights.bit.len * 8;
         }
-        const frames = .{ &d.frame_arena, &d.event_arena, &d.overlay_arena };
+        const frames = .{ &d.frame_arena, &d.event_arena, &d.overlay_arena, &d.layout.scratch };
         inline for (frames ++ .{ &d.painter.arena, &d.text.scratch }) |arena| {
             sum.arenas += arena.queryCapacity();
         }
@@ -695,7 +705,9 @@ pub const Driver = struct {
         if (d.rest_step != 0) d.events.arm(d.rest_timer, release_ms);
         d.text.fonts.release();
         const rested_ms = (from_ns -| d.rest_ns) / std.time.ns_per_ms;
-        if (rested_ms >= features.active.rest_ms) _ = d.layout.scratch.reset(arena_keep);
+        const all = d.hidden or from_ns -| i.input_ns >= quiet_ns;
+        if (rested_ms >= features.active.rest_ms)
+            _ = d.layout.scratch.reset(if (all) arena_keep else scratch_keep);
         if (d.host.rest) |f| f(d.host.context);
     }
 
