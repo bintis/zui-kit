@@ -832,6 +832,7 @@ pub fn scrollFrom(i: *Interact, from: Hit, delta: [2]f32, step: ?[2]f32) bool {
 
 pub fn overView(i: *const Interact) bool {
     var h = i.hit(i.point) orelse return false;
+    if (barUnder(i, h) != null) return false;
     while (true) {
         const sc = i.scenes[h.s];
         const node = &sc.list[h.n];
