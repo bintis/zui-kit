@@ -365,7 +365,7 @@ pub const Fonts = struct {
                 const from, const size = place.span(id) orelse break;
                 map.mark(from / page, (from + size) / page + 1);
             }
-            if (face.outline != null) map.mark(0, map.read.bit_length);
+            if (face.han) map.mark(0, map.read.bit_length);
         }
     }
 
