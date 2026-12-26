@@ -17,11 +17,6 @@ pub const Control = struct {
     capability: []const u8,
     label: []const u8,
     kind: []const u8,
-    actions: []const []const u8,
-    surface: ?[]const u8 = null,
-    options: []const []const u8 = &.{},
-    minimum: ?f64 = null,
-    maximum: ?f64 = null,
     value: ?f64 = null,
     enabled: bool = true,
     x: f64 = 0,
@@ -58,12 +53,8 @@ pub fn kindOf(n: *const types.Node, hints: ?HintFn) []const u8 {
 
 pub fn labelOf(list: []const types.Node, at: usize) []const u8 {
     const end = @min(list.len, @max(at + 1, list[at].end));
-    for (list[at..end]) |n| if (n.label.len != 0) return n.label;
+    for (list[at..end]) |*n| if (n.label.len != 0) return n.label;
     return "";
-}
-
-fn formatCap(arena: Allocator, scene_id: u32, id: []const u8) Allocator.Error![]const u8 {
-    return std.fmt.allocPrint(arena, "{d}|{s}", .{ scene_id, id });
 }
 
 fn placed(off: [2]f32, r: units.Rect) units.Rect {
@@ -133,7 +124,14 @@ fn catalog(
     arena: Allocator,
     hints: ?HintFn,
 ) Allocator.Error![]const Control {
-    var list: std.ArrayList(Control) = .empty;
+    var room: [2]usize = @splat(0);
+    for (ix.scenes) |sc| {
+        room[0] += sc.list.len;
+        room[1] += sc.list.len * std.fmt.count("{d}|", .{sc.id});
+        for (sc.list) |*n| room[1] += n.id.len;
+    }
+    var list: std.ArrayList(Control) = try .initCapacity(arena, room[0]);
+    var names: std.Io.Writer = .fixed(try arena.alloc(u8, room[1]));
     const now = units.clock(.MONOTONIC);
     for (ix.scenes) |sc| {
         const sight: Sight = try .of(ix, arena, sc, now);
@@ -145,11 +143,6 @@ fn catalog(
             const middle: [2]f32 = .{ spot.x + spot.w / 2, spot.y + spot.h / 2 };
             if (b.ahead and !sight.framed(b.frame, middle)) continue;
             const range = if (n.widget == .range) n.widget.range else null;
-            const actions: []const []const u8 = switch (kind[0]) {
-                'n', 't', 'o' => &.{ "press", "edit" },
-                's', 'e' => &.{ "wheel", "drag", "down", "move", "up" },
-                else => &.{ "press", "activate" },
-            };
             const axis: usize = @intFromBool(n.style.scroll_y);
             const span = b.content[axis] - (if (axis == 1) b.rect.h else b.rect.w);
             const slid = if (kind[0] == 's')
@@ -161,8 +154,10 @@ fn catalog(
                 (if (f(n).report_active) (if (n.active) @as(f64, 1) else 0) else null)
             else
                 null;
-            try list.append(arena, .{
-                .capability = try formatCap(arena, sc.id, n.id),
+            const from = names.end;
+            names.print("{d}|{s}", .{ sc.id, n.id }) catch unreachable;
+            list.appendAssumeCapacity(.{
+                .capability = names.buffered()[from..],
                 .label = switch (kind[0]) {
                     'c', 'i' => "",
                     's' => n.label,
@@ -174,9 +169,6 @@ fn catalog(
                 .h = spot.h,
                 .kind = kind,
                 .enabled = n.enabled,
-                .actions = actions,
-                .minimum = if (range) |r| r.min else null,
-                .maximum = if (range) |r| r.max else null,
                 .value = if (range) |r| r.value else if (kind[0] == 's') share else active,
             });
         }
