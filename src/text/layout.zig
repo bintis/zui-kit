@@ -401,9 +401,8 @@ pub const Text = struct {
     }
 
     pub fn postAs(t: *Text, key: u64, bytes: []const u8, rect: Rect, style: *const Style) void {
-        const count = t.layouts.count();
         const l, _ = t.fittedIn(key, bytes, rect, style) orelse return;
-        t.postNew(l, style.size, count);
+        t.atlas.post(l, style.size, true);
     }
 
     pub fn drawAs(t: *Text, key: u64, bytes: []const u8, rect: Rect, style: *const Style) void {
