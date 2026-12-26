@@ -643,6 +643,7 @@ pub const Interact = struct {
     }
 
     pub fn nearsNext(i: *const Interact) bool {
+        if (i.gap_ns == std.math.maxInt(u64)) return false;
         const lead_ns = i.layout.lead_ns;
         const ran_ns = units.clock(.MONOTONIC) -| i.input_ns;
         const late = ran_ns >= lead_ns / 8 * 5 and ran_ns < lead_ns;
