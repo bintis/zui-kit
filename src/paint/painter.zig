@@ -1003,6 +1003,7 @@ pub const Painter = struct {
             if (p.canvas.atlas.pictureSize(key.*) != null) p.late(key.*) else p.miss(key.*);
             key.* = rest.next() orelse return false;
             if (p.canvas.pictureUse(key.*) != null) return true;
+            if (!p.beyond and p.pictureRead(key.*, key.*)) return true;
         }
         return true;
     }
