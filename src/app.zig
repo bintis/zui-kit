@@ -382,8 +382,10 @@ pub const Driver = struct {
         d.show = .{ units.clock(.MONOTONIC), cpu, units.faults(.thread) };
         if (d.ready) d.painter.canvas.target.fresh = true;
         d.window.show();
-        if (d.ready) d.text.fonts.readLetters();
-        if (d.decoder != null) d.wake.wake();
+        if (d.decoder != null) {
+            d.text.fonts.readLetters();
+            d.wake.wake();
+        }
         d.window.requestFrame(0);
     }
 
