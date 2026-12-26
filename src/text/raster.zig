@@ -311,15 +311,20 @@ pub const Ring = struct {
 
     pub fn readWhole(r: *Ring, data: []const u8, file: i32) void {
         if (file < 0) return;
+        const parts: u32 = @intCast((data.len + part_bytes - 1) / part_bytes);
         for (&r.sources) |*source| {
-            if (source.data == data.ptr) return;
+            if (source.data == data.ptr) return source.parts.store(parts, .release);
             if (source.data != null) continue;
-            const parts: u32 = @intCast((data.len + part_bytes - 1) / part_bytes);
             source.data, source.file, source.left = .{ data.ptr, file, parts };
             source.parts.store(parts, .release);
             if (r.data) |waker| waker.wake();
             return;
         }
+    }
+
+    pub fn leave(r: *Ring, data: []const u8) void {
+        for (&r.sources) |*source|
+            if (source.data == data.ptr) source.parts.store(0, .release);
     }
 
     pub fn readAgain(r: *Ring) void {
@@ -331,12 +336,11 @@ pub const Ring = struct {
         const now_ns = units.clock(.MONOTONIC);
         const gap_ns: u64 = if (r.rested.swap(false, .acq_rel)) rest_gap_ns else idle_gap_ns;
         const again = now_ns -| r.passed_ns >= gap_ns;
-        if (again) r.passed_ns = now_ns;
         var due_ns: u64 = never;
         for (&r.sources) |*source| {
             const parts = source.parts.load(.acquire);
             if (parts == 0) continue;
-            if (again) source.left = parts;
+            if (again) source.left, r.passed_ns = .{ parts, now_ns };
             while (source.left != 0) : (source.left -= 1) {
                 if (units.clock(.MONOTONIC) -| now_ns >= part_ns) return now_ns + look_ns;
                 const at: i64 = @as(i64, parts - source.left) * part_bytes;
@@ -733,7 +737,7 @@ test "the data thread asks for the file parts of all new glyph jobs before it dr
     }
 }
 
-test "the data thread asks for a whole font file in short steps and again at a later rest" {
+test "a whole font file is asked for in short steps, again at a rest, not for a hidden window" {
     if (!keeps) return error.SkipZigTest;
     const gpa = testing.allocator;
     var f = try Fonts.init(gpa);
@@ -765,6 +769,14 @@ test "the data thread asks for a whole font file in short steps and again at a l
     r.rested.store(true, .release);
     _ = r.readFiles();
     try testing.expect(r.passed_ns > passed_ns);
+    f.leaveLetters();
+    r.passed_ns -= idle_gap_ns;
+    const left_ns = r.passed_ns;
+    try testing.expectEqual(never, r.readFiles());
+    try testing.expectEqual(left_ns, r.passed_ns);
+    f.readLetters();
+    try testing.expect(r.readFiles() != never);
+    try testing.expect(r.passed_ns > left_ns);
 }
 
 test "a full ring keeps the jobs of this frame and takes back an older waiting job" {

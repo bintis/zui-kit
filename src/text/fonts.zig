@@ -288,6 +288,12 @@ pub const Fonts = struct {
         r.readAgain();
     }
 
+    pub fn leaveLetters(f: *Fonts) void {
+        if (comptime !keeps) return;
+        const r = f.ring orelse return;
+        for (f.faces.items) |face| r.leave(face.data);
+    }
+
     pub fn hold(f: *Fonts) usize {
         if (comptime !keeps) return 0;
         const linux = std.os.linux;
