@@ -619,7 +619,8 @@ pub const Driver = struct {
         var sum: trace_lines.Owners = .{
             .layouts = d.text.layouts.count(),
             .scene_lists = units.bytesOf(canvas) + units.bytesOf(textures),
-            .boxes = units.bytesOf(d.layout) + units.bytesOf(&d.interact.rows),
+            .boxes = units.bytesOf(d.layout) -| d.layout.scratch.queryCapacity() +
+                units.bytesOf(&d.interact.rows),
             .glyph_lists = units.bytesOf(&d.text.atlas) + units.bytesOf(&d.text.fonts),
             .vulkan = zui.HostHeap.vulkan.bytes.load(.monotonic),
         };

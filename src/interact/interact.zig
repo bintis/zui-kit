@@ -154,13 +154,19 @@ pub const Moves = struct {
     worst: [5]u64 = @splat(0),
     shown: [2]u64 = @splat(0),
     load: [2]u64 = @splat(0),
+    since: [3]u64 = @splat(0),
+    whole: [3]u64 = @splat(0),
     parts: [std.enums.values(units.Phase).len]u64 = @splat(0),
     marks: [2]u64 = @splat(0),
     steps: [3]u64 = @splat(0),
 
     pub fn start(m: *Moves, sent_ms: ?u32) void {
         const now_ns = units.clock(.MONOTONIC);
-        if (m.inputs == 0) m.at_ns = now_ns;
+        if (m.inputs == 0) {
+            m.at_ns = now_ns;
+            const cpu_ns = units.clock(.THREAD_CPUTIME_ID);
+            m.since = .{ cpu_ns, now_ns, units.clock(.PROCESS_CPUTIME_ID) };
+        }
         m.inputs += 1;
         m.held += 1;
         const now_ms: u32 = @truncate(now_ns / std.time.ns_per_ms);
@@ -179,6 +185,11 @@ pub const Moves = struct {
         for (&load, now, m.shown) |*spent, at, was| spent.* = (at -| was) / std.time.ns_per_us;
         if (m.shown[0] != 0 and load[0] > m.load[0]) m.load = load;
         m.shown = now;
+        const ends = [3]u64{ now[0], now[1], units.clock(.PROCESS_CPUTIME_ID) };
+        var whole: [3]u64 = undefined;
+        for (&whole, ends, m.since) |*spent, at, was| spent.* = (at -| was) / std.time.ns_per_us;
+        if (m.since[1] != 0 and whole[2] > m.whole[2]) m.whole = whole;
+        m.since = ends;
         m.held = 0;
         if (m.from_ns == 0) {
             m.more += @intFromBool(m.frames != 0 and load[0] > 1000);
@@ -218,10 +229,12 @@ pub const Moves = struct {
             "slowest: event, compose, layout, shape, glyph, paint, picture, submit, trace us " ++
             "{any}, pages read, sleeps, times put off the CPU {any}, most inputs with no " ++
             "image between them, ms from send to read {any}; the slowest: us from the wake to " ++
-            "the read, from the read to its end and to the last compose request {any}", .{
+            "the read, from the read to its end and to the last compose request {any}; most cpu " ++
+            "of the process from the first input or an image to the next image: us of this " ++
+            "thread, us passed, us of all threads {any}", .{
             m.at_ns, m.inputs, m.frames, m.late, m.missed, m.first,
             m.worst, m.load,   m.bare,   m.more, m.parts,  m.waits,
-            m.most,  m.steps,
+            m.most,  m.steps,  m.whole,
         });
         m.* = .{};
     }
@@ -1785,7 +1798,8 @@ test "the time of a move with no image counts from the first try, a move with no
     try std.testing.expectEqual(1, m.bare);
     try std.testing.expectEqual(m.first, m.worst);
     try std.testing.expectEqual(0, m.load[0]);
-    m.shown = .{ 1, 1000 };
+    m.shown, m.since = .{ .{ 1, 1000 }, .{ 1, 1000, 1 } };
     m.drew(1, false);
+    try std.testing.expect(m.whole[0] > 0 and m.whole[2] >= m.whole[0]);
     try std.testing.expect(m.frames == 1 and m.more == 1 and m.load[0] > 0);
 }

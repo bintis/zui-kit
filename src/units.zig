@@ -130,12 +130,17 @@ extern "c" fn pthread_mach_thread_np(thread: std.c.pthread_t) std.c.mach_port_t;
 const k32 = struct {
     extern "kernel32" fn GetCurrentThread() callconv(.winapi) ?*anyopaque;
     extern "kernel32" fn GetThreadTimes(?*anyopaque, *u64, *u64, *u64, *u64) callconv(.winapi) i32;
+    extern "kernel32" fn GetCurrentProcess() callconv(.winapi) ?*anyopaque;
+    extern "kernel32" fn GetProcessTimes(?*anyopaque, *u64, *u64, *u64, *u64) callconv(.winapi) i32;
 };
-pub fn clock(comptime id: enum { MONOTONIC, THREAD_CPUTIME_ID }) u64 {
+pub fn clock(comptime id: enum { MONOTONIC, THREAD_CPUTIME_ID, PROCESS_CPUTIME_ID }) u64 {
     if (builtin.os.tag == .windows) {
         if (id == .MONOTONIC) return @import("loop").monotonicNs();
         var times: [4]u64 = @splat(0);
-        _ = k32.GetThreadTimes(k32.GetCurrentThread(), &times[0], &times[1], &times[2], &times[3]);
+        _ = if (id == .PROCESS_CPUTIME_ID)
+            k32.GetProcessTimes(k32.GetCurrentProcess(), &times[0], &times[1], &times[2], &times[3])
+        else
+            k32.GetThreadTimes(k32.GetCurrentThread(), &times[0], &times[1], &times[2], &times[3]);
         return (times[2] + times[3]) * 100;
     }
     var stamp: std.c.timespec = undefined;
