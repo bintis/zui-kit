@@ -158,6 +158,7 @@ pub const Moves = struct {
     since: [3]u64 = @splat(0),
     whole: [3]u64 = @splat(0),
     parts: [std.enums.values(units.Phase).len]u64 = @splat(0),
+    event: [2]u64 = @splat(0),
     marks: [2]u64 = @splat(0),
     steps: [3]u64 = @splat(0),
 
@@ -214,6 +215,8 @@ pub const Moves = struct {
             const from = [3]u64{ m.use.read, m.use.turns[0], m.use.turns[1] };
             for (&m.waits, from) |*count, before| count.* -|= before;
             for (&m.parts, units.parts.took.values) |*us, part| us.* = part / std.time.ns_per_us;
+            const ran_us = units.parts.ran_ns / std.time.ns_per_us;
+            m.event = .{ ran_us, m.parts[0] -| ran_us };
             const handled, const asked = m.marks;
             m.steps = .{ m.from_ns -| ns, handled -| m.from_ns, asked -| m.from_ns };
             for (&m.steps) |*us| us.* /= std.time.ns_per_us;
@@ -236,10 +239,11 @@ pub const Moves = struct {
             "the read, from the read to its end and to the last compose request {any}; most cpu " ++
             "of the process from the first input or an image to the next image: us of this " ++
             "thread, us passed, us of all threads {any}; {d} us of the most cpu between two " ++
-            "images came before the input", .{
+            "images came before the input; the event part of the slowest, us on the CPU and " ++
+            "us off it {any}", .{
             m.at_ns, m.inputs, m.frames, m.late,   m.missed, m.first,
             m.worst, m.load,   m.bare,   m.more,   m.parts,  m.waits,
-            m.most,  m.steps,  m.whole,  m.led_us,
+            m.most,  m.steps,  m.whole,  m.led_us, m.event,
         });
         m.* = .{};
     }
@@ -412,14 +416,12 @@ pub const Interact = struct {
     pub fn retry(i: *Interact) void {
         i.bare = false;
         const known = i.asked.count();
-        while (true) {
-            var it = i.asked.iterator();
-            const key = while (it.next()) |e| {
-                if (e.value_ptr.*) break e.key_ptr.*;
-            } else break;
-            _ = i.asked.remove(key);
+        var it = i.asked.iterator();
+        while (it.next()) |e| if (e.value_ptr.*) {
+            const key = e.key_ptr.*;
+            i.asked.removeByPtr(e.key_ptr);
             i.gpa.free(key);
-        }
+        };
         if (i.asked.count() != known and !i.stale) dmg.again(i);
     }
 

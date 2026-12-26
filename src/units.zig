@@ -193,6 +193,8 @@ pub const Parts = struct {
     at_ns: u64 = 0,
     seen: u64 = 0,
     longest_ns: u64 = 0,
+    cpu_ns: u64 = 0,
+    ran_ns: u64 = 0,
     phase: Phase = .event,
     longest: Phase = .event,
     took: Meter.Spent = .initFill(0),
@@ -201,11 +203,13 @@ pub const Parts = struct {
     pub fn start(p: *Parts, at_ns: u64, due_ns: u64) void {
         const seen = p.seen;
         p.* = .{ .due_ns = due_ns, .at_ns = at_ns, .seen = seen };
+        p.cpu_ns = clock(.THREAD_CPUTIME_ID);
     }
 
     fn enter(p: *Parts, phase: Phase) Phase {
         p.leave();
         if (p.at_ns > p.due_ns and p.longest_ns >= read_least_ns) _ = faults(.disk);
+        if (phase == .event and p.phase != .event) p.cpu_ns = clock(.THREAD_CPUTIME_ID);
         defer p.phase = phase;
         return p.phase;
     }
@@ -214,6 +218,11 @@ pub const Parts = struct {
         const now_ns = clock(.MONOTONIC);
         const stay_ns = now_ns -| p.at_ns;
         p.took.getPtr(p.phase).* += stay_ns;
+        if (p.phase == .event) {
+            const was_ns = p.cpu_ns;
+            p.cpu_ns = clock(.THREAD_CPUTIME_ID);
+            p.ran_ns += p.cpu_ns -| was_ns;
+        }
         p.at_ns = now_ns;
         if (stay_ns > p.longest_ns) p.longest_ns, p.longest = .{ stay_ns, p.phase };
     }
