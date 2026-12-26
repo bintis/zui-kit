@@ -14,11 +14,6 @@ const page_advice = if (@import("builtin").abi.isAndroid())
 else
     .{std.posix.MADV.DONTNEED};
 const calm_ns = 100 * std.time.ns_per_ms;
-const recall_ns = 200 * std.time.ns_per_us;
-const recall_period_ns = 8 * std.time.ns_per_s;
-const recall_pages = 64;
-const note_pages = 16;
-const last_letter = '~';
 pub const keeps = @import("builtin").os.tag == .linux and !@import("builtin").abi.isAndroid();
 const lookup = switch (@import("builtin").os.tag) {
     .windows => @import("directwrite.zig"),
@@ -68,7 +63,6 @@ pub const Face = struct {
     fallback: bool = false,
     used: bool = false,
     place: Place = .{},
-    letter: u8 = '!',
 
     pub fn job(f: *const Face, id: u32, size: u32) ?Job {
         if (f.outline) |font|
@@ -124,21 +118,6 @@ const Chain = struct {
 };
 
 const Want = struct { weight: u16, italic: bool, lang: []const u8 };
-
-const Mapping = struct {
-    data: []const u8,
-    read: std.bit_set.Dynamic,
-    given: [2]u64 = @splat(0),
-
-    fn mark(map: *Mapping, first: usize, past: usize) void {
-        const count = map.read.bit_length;
-        const range: std.bit_set.Range = .{
-            .start = @min(std.mem.alignBackward(usize, first, note_pages), count),
-            .end = @min(std.mem.alignForward(usize, past, note_pages), count),
-        };
-        map.read.setRangeValue(range, true);
-    }
-};
 
 const Scan = struct {
     fd: i32,
@@ -225,9 +204,6 @@ pub const Fonts = struct {
     harfbuzz: i64 = 0,
     swept: std.AutoHashMapUnmanaged(u21, void) = .empty,
     ring: ?*@import("raster.zig").Ring = null,
-    maps: std.ArrayList(Mapping) = .empty,
-    recalled: [2]usize = @splat(0),
-    recall_due_ns: u64 = 0,
     opened: [3]u64 = @splat(0),
 
     pub fn init(gpa: Allocator) error{Unavailable}!Fonts {
@@ -252,8 +228,6 @@ pub const Fonts = struct {
         f.chains.deinit(f.gpa);
         for (f.faces.items) |face| f.closeFace(face);
         f.faces.deinit(f.gpa);
-        for (f.maps.items) |*map| map.read.deinit(f.gpa);
-        f.maps.deinit(f.gpa);
         for (f.bundled.items) |entry| {
             f.gpa.free(entry.family);
             if (entry.owned_bytes) |buf| f.gpa.free(buf);
@@ -269,7 +243,6 @@ pub const Fonts = struct {
         if (windows) return;
         f.inked, f.owed_ns = .{ false, 1 };
         f.releaseInked(false);
-        if (comptime keeps) f.recall();
         if (@import("builtin").os.tag == .linux)
             if (lookup.config != .freed or !f.rested) releaseCaches();
         f.rested = true;
@@ -283,8 +256,6 @@ pub const Fonts = struct {
         if (fresh) f.owed_ns = now_ns + calm_ns;
         const whole = !fresh and (!going or now_ns >= f.owed_ns);
         if (whole) f.owed_ns = 0 else if (!fresh) return;
-        var scan: Scan = if (comptime keeps) .begin() else undefined;
-        defer if (comptime keeps) scan.end();
         for (f.faces.items) |face| {
             const start = @constCast(face.data.ptr);
             if (face.data.len == 0 or @intFromPtr(start) % std.heap.pageSize() != 0) continue;
@@ -299,13 +270,10 @@ pub const Fonts = struct {
                     const base = @intFromPtr(start);
                     if (first < base or end > base + face.data.len) continue;
                     const size = if (end > first) end - first else continue;
-                    if (!f.note(&scan, face.data, first, end, now_ns)) continue;
                     std.posix.madvise(@ptrFromInt(first), size, std.posix.MADV.DONTNEED) catch {};
                 }
                 continue;
             }
-            const from = @intFromPtr(start);
-            if (!f.note(&scan, face.data, from, from + face.data.len, now_ns)) continue;
             inline for (page_advice) |advice| {
                 std.posix.madvise(@alignCast(start), face.data.len, advice) catch |err|
                     std.log.scoped(.fonts).warn("font pages stay resident: {t}", .{err});
@@ -313,90 +281,11 @@ pub const Fonts = struct {
         }
     }
 
-    fn note(
-        f: *Fonts,
-        scan: *Scan,
-        data: []const u8,
-        first: usize,
-        end: usize,
-        now_ns: u64,
-    ) bool {
-        if (comptime !keeps) return true;
-        const page = std.heap.pageSize();
-        const map = for (f.maps.items) |*held| {
-            if (held.data.ptr == data.ptr) break held;
-        } else made: {
-            const count = std.math.divCeil(usize, data.len, page) catch unreachable;
-            var read = std.bit_set.Dynamic.initEmpty(f.gpa, count) catch return true;
-            f.maps.append(f.gpa, .{ .data = data, .read = read }) catch {
-                read.deinit(f.gpa);
-                return true;
-            };
-            break :made &f.maps.items[f.maps.items.len - 1];
-        };
-        if (map.given[0] == now_ns and map.given[1] == first) return false;
-        map.given = .{ now_ns, first };
-        const base = @intFromPtr(data.ptr) / page;
-        var at = first;
-        while (at < end) for (scan.next(&at, end)) |span|
-            map.mark(span[0] / page - base, span[1] / page - base);
-        return true;
-    }
-
     pub fn readLetters(f: *Fonts) void {
         if (comptime !keeps) return;
-        const page = std.heap.pageSize();
-        const until_ns = units.clock(.MONOTONIC) + recall_ns;
-        for (f.faces.items) |*face| {
-            const place = face.place;
-            if (place.step == 0 or face.letter > last_letter) continue;
-            const at = for (f.maps.items, 0..) |map, at| {
-                if (map.data.ptr == face.data.ptr) break at;
-            } else continue;
-            const map = &f.maps.items[at];
-            if (at <= f.recalled[0]) f.recalled = .{ at, 0 };
-            f.recall_due_ns = 0;
-            while (face.letter <= last_letter) : (face.letter += 1) {
-                if (units.clock(.MONOTONIC) >= until_ns) return;
-                var id: c.hb_codepoint_t = 0;
-                if (c.hb_font_get_nominal_glyph(face.hb, face.letter, &id) == 0) continue;
-                const entry = (place.offsets + @as(usize, id) * place.step) / page;
-                map.mark(entry, entry + 1);
-                const from, const size = place.span(id) orelse break;
-                map.mark(from / page, (from + size) / page + 1);
-            }
-            if (face.han) map.mark(0, map.read.bit_length);
-        }
-    }
-
-    fn recall(f: *Fonts) void {
-        const page = std.heap.pageSize();
-        const began_ns = units.clock(.MONOTONIC);
-        if (began_ns < f.recall_due_ns) return;
-        const until_ns = began_ns + recall_ns;
-        for (0..f.maps.items.len) |_| {
-            const map = &f.maps.items[f.recalled[0] % f.maps.items.len];
-            const count = map.read.bit_length;
-            var at = f.recalled[1];
-            while (at < count) {
-                const first = at;
-                while (at < count and at - first < recall_pages and map.read.isSet(at)) at += 1;
-                if (at == first) {
-                    at += 1;
-                    continue;
-                }
-                const from = @constCast(map.data.ptr) + first * page;
-                const advice = std.os.linux.MADV.WILLNEED;
-                _ = std.os.linux.madvise(from, (at - first) * page, advice);
-                if (units.clock(.MONOTONIC) < until_ns) continue;
-                f.recalled[1] = at;
-                return;
-            }
-            f.recalled = .{ (f.recalled[0] + 1) % f.maps.items.len, 0 };
-            if (f.recalled[0] != 0) continue;
-            f.recall_due_ns = began_ns + recall_period_ns;
-            return;
-        }
+        const r = f.ring orelse return;
+        for (f.faces.items) |face| r.readWhole(face.data, face.place.file);
+        r.readAgain();
     }
 
     pub fn hold(f: *Fonts) usize {
@@ -993,6 +882,7 @@ pub const Fonts = struct {
             return null;
         };
         entry.face = @intCast(f.faces.items.len - 1);
+        if (comptime keeps) if (f.ring) |r| r.readWhole(face.data, face.place.file);
         return f.faces.items.len - 1;
     }
 };
@@ -1105,43 +995,6 @@ test "a frame uses the base chain for a new chain and the rest makes it" {
     try std.testing.expectEqual(before + 1, f.chains.items.len);
     try std.testing.expectEqual(@as(?usize, before), f.chainStyled(&.{}, 700, true, "ko"));
     try std.testing.expect(!f.makeWanted());
-}
-
-test "a release notes the font pages in use before it gives them back" {
-    if (comptime !keeps) return error.SkipZigTest;
-    var f = try Fonts.init(std.testing.allocator);
-    defer f.deinit();
-    const chain = f.chain(&.{}, 400, "") orelse return error.SkipZigTest;
-    const face = f.faces.items[f.open(chain, 0) orelse return error.SkipZigTest];
-    f.release();
-    try std.testing.expectEqual(@as(usize, 1), f.maps.items.len);
-    try std.testing.expectEqual(face.data.ptr, f.maps.items[0].data.ptr);
-    const used = f.maps.items[0].read.count();
-    try std.testing.expect(used > 0);
-    f.release();
-    try std.testing.expectEqual(used, f.maps.items[0].read.count());
-}
-
-test "a rest asks for the letters of an open font before a text needs them" {
-    if (comptime !keeps) return error.SkipZigTest;
-    var f = try Fonts.init(std.testing.allocator);
-    defer f.deinit();
-    const chain = f.chain(&.{}, 400, "") orelse return error.SkipZigTest;
-    const face = &f.faces.items[f.open(chain, 0) orelse return error.SkipZigTest];
-    if (face.place.step == 0) return error.SkipZigTest;
-    f.release();
-    for (0..1000) |_| {
-        if (face.letter > last_letter) break;
-        f.readLetters();
-        f.release();
-    }
-    try std.testing.expect(face.letter > last_letter);
-    var id: c.hb_codepoint_t = 0;
-    for ("Qg~") |letter| {
-        try std.testing.expect(c.hb_font_get_nominal_glyph(face.hb, letter, &id) != 0);
-        const from, _ = face.place.span(id) orelse return error.SkipZigTest;
-        try std.testing.expect(f.maps.items[0].read.isSet(from / std.heap.pageSize()));
-    }
 }
 
 test "a traced start counts the FreeType heap and the HarfBuzz heap of a face open" {

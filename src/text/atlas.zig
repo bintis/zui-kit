@@ -210,6 +210,7 @@ pub const Atlas = struct {
         if (!own) return .{};
         units.note("new_glyphs");
         units.note("own");
+        const use: units.ThreadUse = .now();
         const from_ns = units.clock(.MONOTONIC);
         const slot = a.render(at, id, size);
         const own_ns = units.clock(.MONOTONIC) -| from_ns;
@@ -217,9 +218,12 @@ pub const Atlas = struct {
         a.own.count += 1;
         a.own.last_ns = from_ns + own_ns;
         paint.Painter.work[2] += own_ns;
-        const line = "an own glyph took {d} us: glyph {d}, size {d}, letters read to {d}, {s}";
-        if (own_ns > std.time.ns_per_ms)
-            log.info(line, .{ own_ns / std.time.ns_per_us, id, size, face.letter, face.path });
+        const line = "an own glyph took {d} us, cpu {d}, {d} read: glyph {d}, size {d}, {s}";
+        if (own_ns > std.time.ns_per_ms) {
+            const now: units.ThreadUse = .now();
+            const spent = .{ own_ns / std.time.ns_per_us, now.cpu_us -| use.cpu_us };
+            log.info(line, spent ++ .{ now.read -| use.read, id, size, face.path });
+        }
         if (units.meter.on) units.work.own_ns += own_ns;
         return slot;
     }
@@ -405,7 +409,7 @@ pub const Atlas = struct {
             const kept = a.stamp ^ mark == stamp and open == 0;
             a.torn = a.torn or !kept;
             l.stamp = if (kept) stamp else 0;
-            if (open != 0 and !spare) return a.post(l, size, false);
+            if (open != 0 and !spare) return a.post(l, size, true);
         }
         var home: i16 = -1;
         var mixed = false;

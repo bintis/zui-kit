@@ -409,8 +409,13 @@ test "shaping after a rest opens no FreeType face and reads at most half of the 
     try std.testing.expectEqualSlices(Run, first.runs, again.runs);
     try std.testing.expect(resumed * 2 <= opening);
     try std.testing.expect(kept <= 300_000);
-    if (held.place.step == 0) return;
-    for (0..1000) |_| f.readLetters();
-    for (f.maps.items) |noted| if (noted.data.ptr == held.data.ptr)
-        try std.testing.expectEqual(noted.read.bit_length, noted.read.count());
+    if (held.place.file < 0) return;
+    const raster = @import("raster.zig");
+    var ring: raster.Ring = .{};
+    f.ring = &ring;
+    f.readLetters();
+    const parts = for (&ring.sources) |*source| {
+        if (source.data == held.data.ptr) break source.parts.load(.monotonic);
+    } else 0;
+    try std.testing.expect(parts * raster.part_bytes >= held.data.len);
 }
