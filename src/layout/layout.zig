@@ -202,6 +202,14 @@ pub fn bounded(r: Rect) ?Rect {
     return if (r.w >= unbounded.w) null else r;
 }
 
+fn inked(r: Rect, pt: *const types.Paint) Rect {
+    const v = pt.shadow orelse return r;
+    if (r.w <= 0 or r.h <= 0) return r;
+    const by = v.spread + 1.5 * v.blur;
+    const x, const y = .{ r.x + v.offset[0] - by, r.y + v.offset[1] - by };
+    return r.join(.{ .x = x, .y = y, .w = r.w + 2 * by, .h = r.h + 2 * by });
+}
+
 pub fn tagOf(scene: u32, id: []const u8, kind: u64) u32 {
     const value: u32 = @truncate(hash((@as(u64, scene) << 2) | kind, id));
     return @max(value, 1);
@@ -1570,7 +1578,7 @@ pub const Ctx = struct {
             next.cull = pass.cull.overlap(shown);
             next.sight = pass.sight.overlap(shown);
         }
-        const visible = pass.cull.overlap(shown);
+        const visible = pass.cull.overlap(inked(shown, pt));
         const least = c.l.touch.min_press_pt / c.l.zoom;
         const in_sight = pass.sight.overlap(shown);
         c.boxes[i] = .{
