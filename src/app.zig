@@ -319,6 +319,7 @@ pub const Driver = struct {
     }
 
     pub fn shapeAhead(d: *Driver, list: []const types.Node) void {
+        if (d.interact.nearsNext()) return;
         const composing = d.interact.scenes.len == 0;
         if (!composing) {
             d.layout.prepare(list);

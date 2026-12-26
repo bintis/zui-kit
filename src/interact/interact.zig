@@ -617,7 +617,6 @@ pub const Interact = struct {
     pub const askLeft = dmg.askLeft;
     pub const readAhead = dmg.readAhead;
     pub const heldDown = dmg.heldDown;
-    pub const wanted = dmg.missing;
     pub const keepAsks = dmg.keepAsks;
     pub const shortcut = kbd.shortcut;
     pub const cycle = kbd.cycle;
@@ -641,6 +640,17 @@ pub const Interact = struct {
             };
         };
         return false;
+    }
+
+    pub fn nearsNext(i: *const Interact) bool {
+        const lead_ns = i.layout.lead_ns;
+        const ran_ns = units.clock(.MONOTONIC) -| i.input_ns;
+        const late = ran_ns >= lead_ns / 8 * 5 and ran_ns < lead_ns;
+        return late and i.gap_ns <= lead_ns / 2 * 3;
+    }
+
+    pub fn wanted(i: *Interact, scene: u32, node: *const Node) void {
+        if (!i.nearsNext()) dmg.missing(i, scene, node);
     }
 
     pub fn heldUntil(i: *const Interact) ?u64 {
@@ -1250,6 +1260,18 @@ test "a wheel step with no glide keeps its input gap and a gliding step drops it
     for ([_]bool{ true, false }) |first| {
         i.event(l.gpa, .{ .scroll = step });
         try std.testing.expectEqual(first, i.first_run);
+    }
+}
+
+test "work ahead rests in the last part of a period of a run, not after a run or a press" {
+    const s = std.time.ns_per_s;
+    var l: layout.Layout = .{ .gpa = std.testing.allocator, .texts = undefined, .lead_ns = 80 * s };
+    var i = fixtures.interact(l.gpa, .{ .layout = &l });
+    const now_ns = units.clock(.MONOTONIC);
+    const press = std.math.maxInt(u64);
+    for ([_][2]u64{ .{ 80, 60 }, .{ 80, 20 }, .{ 80, 90 }, .{ press, 60 } }, 0..) |case, at| {
+        i.gap_ns, i.input_ns = .{ case[0] *| s, now_ns -| case[1] * s };
+        try std.testing.expectEqual(at == 0, i.nearsNext());
     }
 }
 
