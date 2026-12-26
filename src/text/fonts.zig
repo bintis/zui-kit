@@ -192,6 +192,7 @@ pub const Fonts = struct {
     ui: stacks.Families = stacks.ui,
     jp: stacks.Families = stacks.jp,
     rested: bool = false,
+    away: bool = false,
     inked: bool = false,
     owed_ns: u64 = 0,
     framing: bool = false,
@@ -283,6 +284,7 @@ pub const Fonts = struct {
 
     pub fn readLetters(f: *Fonts) void {
         if (comptime !keeps) return;
+        f.away = false;
         const r = f.ring orelse return;
         for (f.faces.items) |face| r.readWhole(face.data, face.place.file);
         r.readAgain();
@@ -290,6 +292,7 @@ pub const Fonts = struct {
 
     pub fn leaveLetters(f: *Fonts) void {
         if (comptime !keeps) return;
+        f.away = true;
         const r = f.ring orelse return;
         for (f.faces.items) |face| r.leave(face.data);
     }
@@ -888,7 +891,7 @@ pub const Fonts = struct {
             return null;
         };
         entry.face = @intCast(f.faces.items.len - 1);
-        if (comptime keeps) if (f.ring) |r| r.readWhole(face.data, face.place.file);
+        if (comptime keeps) if (!f.away) if (f.ring) |r| r.readWhole(face.data, face.place.file);
         return f.faces.items.len - 1;
     }
 };

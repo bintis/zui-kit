@@ -212,7 +212,7 @@ pub const Ring = struct {
     since: u32 = 0,
     files: [16]File = @splat(.{}),
     sources: [32]Source = @splat(.{}),
-    rested: std.atomic.Value(bool) = .init(false),
+    soon: std.atomic.Value(bool) = .init(false),
     passed_ns: u64 = 0,
     system: std.atomic.Value(?*android.System) = .init(null),
     data: ?loop.WakerRef = null,
@@ -328,19 +328,21 @@ pub const Ring = struct {
     }
 
     pub fn readAgain(r: *Ring) void {
-        if (r.data) |waker| if (!r.rested.swap(true, .acq_rel)) waker.wake();
+        if (r.data) |waker| if (!r.soon.swap(true, .acq_rel)) waker.wake();
     }
 
     fn readFiles(r: *Ring) u64 {
         if (comptime !keeps) return never;
         const now_ns = units.clock(.MONOTONIC);
-        const gap_ns: u64 = if (r.rested.swap(false, .acq_rel)) rest_gap_ns else idle_gap_ns;
-        const again = now_ns -| r.passed_ns >= gap_ns;
+        const gap_ns: u64 = if (r.soon.swap(false, .acq_rel)) rest_gap_ns else idle_gap_ns;
+        if (now_ns -| r.passed_ns >= gap_ns) for (&r.sources) |*source| {
+            const parts = source.parts.load(.acquire);
+            if (parts != 0) source.left, r.passed_ns = .{ parts, now_ns };
+        };
         var due_ns: u64 = never;
         for (&r.sources) |*source| {
             const parts = source.parts.load(.acquire);
             if (parts == 0) continue;
-            if (again) source.left, r.passed_ns = .{ parts, now_ns };
             while (source.left != 0) : (source.left -= 1) {
                 if (units.clock(.MONOTONIC) -| now_ns >= part_ns) return now_ns + look_ns;
                 const at: i64 = @as(i64, parts - source.left) * part_bytes;
@@ -433,6 +435,7 @@ pub const Ring = struct {
                 cleared = true;
                 continue;
             };
+            r.soon.store(true, .release);
             if (events) |e| if (e.pending(own)) return true;
             if (r.states[at].cmpxchgStrong(posted, running, .acquire, .monotonic) != null) continue;
             if (events == null or r.isRead(&r.jobs[at])) {
@@ -766,10 +769,16 @@ test "a whole font file is asked for in short steps, again at a rest, not for a 
     const passed_ns = r.passed_ns;
     _ = r.readFiles();
     try testing.expectEqual(passed_ns, r.passed_ns);
-    r.rested.store(true, .release);
+    r.soon.store(true, .release);
     _ = r.readFiles();
     try testing.expect(r.passed_ns > passed_ns);
+    _ = r.post(gpa, face.job(1, size26) orelse return error.SkipZigTest).?;
+    r.passed_ns -= rest_gap_ns;
+    const posted_ns = r.passed_ns;
+    _ = r.serve(gpa, &events, r);
+    try testing.expect(r.passed_ns > posted_ns);
     f.leaveLetters();
+    if (f.chain(&.{}, 400, "zh-CN")) |other| _ = f.covering(other, 0x97f3, false);
     r.passed_ns -= idle_gap_ns;
     const left_ns = r.passed_ns;
     try testing.expectEqual(never, r.readFiles());
@@ -777,6 +786,21 @@ test "a whole font file is asked for in short steps, again at a rest, not for a 
     f.readLetters();
     try testing.expect(r.readFiles() != never);
     try testing.expect(r.passed_ns > left_ns);
+}
+
+test "a step that ends in the first font file leaves the later files to the next steps" {
+    if (!keeps) return error.SkipZigTest;
+    const gpa = testing.allocator;
+    const r = try gpa.create(Ring);
+    defer gpa.destroy(r);
+    r.* = .{};
+    const parts: u32 = 1 << 14;
+    for (r.sources[0..2]) |*source| source.parts.store(parts, .release);
+    try testing.expect(r.readFiles() < r.passed_ns + idle_gap_ns);
+    try testing.expect(r.sources[0].left != 0);
+    try testing.expectEqual(parts, r.sources[1].left);
+    while (r.readFiles() != r.passed_ns + idle_gap_ns) {}
+    for (r.sources[0..2]) |*source| try testing.expectEqual(@as(u32, 0), source.left);
 }
 
 test "a full ring keeps the jobs of this frame and takes back an older waiting job" {
