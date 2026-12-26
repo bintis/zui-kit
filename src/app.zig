@@ -302,6 +302,7 @@ pub const Driver = struct {
             if (i.passing and !d.stale) i.waited_ns = units.clock(.MONOTONIC) -| i.input_ns;
             if (!d.stale) d.tellAsked();
             d.stale = true;
+            d.moves.marks[1] = units.clock(.MONOTONIC);
             if (d.hidden) return d.armRelease(ahead_ms);
             const tapped = i.scenes.len != 0 and d.tap_ns == i.input_ns and
                 units.clock(.MONOTONIC) < i.input_ns +| d.layout.lead_ns;
@@ -891,6 +892,7 @@ pub const Driver = struct {
             if (d.stale and d.interact.passing) d.stale, d.interact.stale = .{ false, true };
         }
         d.interact.event(arena, scaled);
+        if (moved) d.moves.marks[0] = units.clock(.MONOTONIC);
         d.aside = d.aside and event == .motion;
         if (d.aside) d.armRelease(d.releaseMs());
         const hovered = d.interact.hover_ns != 0;

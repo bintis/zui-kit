@@ -155,6 +155,8 @@ pub const Moves = struct {
     shown: [2]u64 = @splat(0),
     load: [2]u64 = @splat(0),
     parts: [std.enums.values(units.Phase).len]u64 = @splat(0),
+    marks: [2]u64 = @splat(0),
+    steps: [3]u64 = @splat(0),
 
     pub fn start(m: *Moves, sent_ms: ?u32) void {
         const now_ns = units.clock(.MONOTONIC);
@@ -197,6 +199,9 @@ pub const Moves = struct {
             const from = [3]u64{ m.use.read, m.use.turns[0], m.use.turns[1] };
             for (&m.waits, from) |*count, before| count.* -|= before;
             for (&m.parts, units.parts.took.values) |*us, part| us.* = part / std.time.ns_per_us;
+            const handled, const asked = m.marks;
+            m.steps = .{ m.from_ns -| ns, handled -| m.from_ns, asked -| m.from_ns };
+            for (&m.steps) |*us| us.* /= std.time.ns_per_us;
         }
         m.late += @intFromBool(took[0] > slow_us);
         m.frames += 1;
@@ -212,10 +217,11 @@ pub const Moves = struct {
             "{d} without their rows, {d} more over 1000 us with no new input; the " ++
             "slowest: event, compose, layout, shape, glyph, paint, picture, submit, trace us " ++
             "{any}, pages read, sleeps, times put off the CPU {any}, most inputs with no " ++
-            "image between them, ms from send to read {any}", .{
+            "image between them, ms from send to read {any}; the slowest: us from the wake to " ++
+            "the read, from the read to its end and to the last compose request {any}", .{
             m.at_ns, m.inputs, m.frames, m.late, m.missed, m.first,
             m.worst, m.load,   m.bare,   m.more, m.parts,  m.waits,
-            m.most,
+            m.most,  m.steps,
         });
         m.* = .{};
     }
@@ -1748,7 +1754,9 @@ test "the time of a move with no image counts from the first try, a move with no
     m.from_ns = 1;
     m.start(null);
     try std.testing.expectEqual(@as(u64, 1), m.from_ns);
+    m.marks = .{ 2001, 5001 };
     m.drew(1, true);
+    try std.testing.expectEqual([3]u64{ 0, 2, 5 }, m.steps);
     try std.testing.expect(!m.starved and m.frames == 1 and m.inputs == 3 and m.late == 1);
     try std.testing.expect(m.held == 0 and m.most[0] == 3);
     try std.testing.expectEqual(1, m.bare);

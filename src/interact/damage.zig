@@ -684,7 +684,8 @@ pub fn paintAll(i: *root.Interact) bool {
     const pages = i.scenes[0..root.pagesOf(i.scenes)];
     i.owed = false;
     const tapped = i.gap_ns == std.math.maxInt(u64) and i.glided_ns != i.input_ns;
-    if (tapped and p.answers and !alone) for (pages) |sc| shapeAll(i, sc);
+    const fresh = tapped or i.drag.axis != null;
+    if (fresh and p.answers and !alone) for (pages) |sc| shapeAll(i, sc);
     askAll(i, if (alone) i.scenes[pages.len..] else i.scenes);
     for (i.scenes[pages.len..]) |sc| for (tiers) |tier| walk(i, sc, tier[0], tier[1]);
     if (alone) {
