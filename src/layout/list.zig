@@ -211,6 +211,13 @@ pub fn reach(r: units.Rect, e: *const layout.Entry, path: bool) units.Rect {
     return .{ .x = r.x + lo[0], .y = r.y + lo[1], .w = size[0], .h = size[1] };
 }
 
+pub fn tellFollow(id: []const u8, row: f32, view: [2]f32, frames: []const units.Rect) void {
+    var least = row;
+    for (frames) |f| least = if (f.h > 0) @min(least, f.h) else least;
+    const line = "follow {s}: row {d:.1} high, least row {d:.1} of {d}, view {d:.0}x{d:.0}";
+    log.info(line, .{ id, row, least, frames.len, view[0], view[1] });
+}
+
 pub fn followRoom(s: *const types.Style, view: [2]f32) [2][2]f32 {
     var out: [2][2]f32 = .{ .{ 0, 0 }, .{ 0, 0 } };
     const f = s.scroll_follow orelse return out;

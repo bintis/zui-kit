@@ -1227,6 +1227,7 @@ pub const Ctx = struct {
                 e.resumed = f.@"resume";
                 if (h != 0) e.follow = h;
                 goal = sp[0] - (size - sp[1]) * f.@"align";
+                list.tellFollow(n.id, sp[1], .{ cw, ch }, fl.frames);
             };
         };
         if (goal == null) list.advanceGoal(c.l, c.scene, hash(0, n.id), e, c.now);
