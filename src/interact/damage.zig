@@ -673,6 +673,7 @@ pub fn paintAll(i: *root.Interact) bool {
     const b: usize = a + @intFromBool(dirty[0].w > 0) + @intFromBool(dirty[1].w > 0);
     const p = i.painter;
     const alone = i.turn == .tip;
+    i.texts.calm = !p.answers;
     i.turn = if (alone) .owed else .whole;
     p.sparse, p.scene = .{ i.layout.due == std.math.inf(f64), p.canvas.scene(1) };
     defer p.scene = p.canvas.scene(0);

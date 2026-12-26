@@ -238,9 +238,10 @@ pub fn aim(e: *Entry, ax: usize, now: f64, dense: ?f32) void {
     const wish = if (ax == 1) list.nearGoal(e) orelse e.base[ax] else e.base[ax];
     const low = @min(e.scroll[ax], e.base[ax], wish);
     const high = @max(e.scroll[ax], e.base[ax], wish);
-    const cap = if ((dense orelse 0) > 0) view / 4 else inf;
+    const lead = list.leadOf(view, dense orelse 0);
+    const cap = if ((dense orelse 0) > 0) lead else inf;
     const wide = @min(@max(0, room - (high - low)) / 2 + 1, cap);
-    const free: f32 = if (e.paused) wide else if (e.rested) @min(wide, view / 4) else 0;
+    const free: f32 = if (e.paused) wide else if (e.rested) @min(wide, lead) else 0;
     const pad: f32 = if (e.pinned or e.jumped or limit <= 0) 0 else free;
     const under, const over = .{ pad * @min(1, 1 - way), pad * @min(1, 1 + way) };
     e.reach[ax] = .{ @max(0, low - under), @min(limit, high + over) };
@@ -1250,6 +1251,7 @@ pub const Ctx = struct {
             if (d.widget != .window_list) continue;
             break if (c.sc.map.getPtr(hash(0, d.id))) |held| held.dense else 0;
         } else null;
+        e.dense = dense orelse 0;
         for (0..2) |ax| aim(e, ax, now, dense);
         if (e.pinned and (e.glide[0].active or e.glide[1].active)) c.l.busy = true;
         e.away, e.owes, e.target = .{ false, false, span };
