@@ -187,7 +187,6 @@ pub const Driver = struct {
     idle: [2]u64 = @splat(0),
     moves: interact_module.Moves = .{},
     images: interact_module.Images = .{},
-    clocked: bool = false,
     faults: u64 = 0,
     refitting: bool = false,
     rest_step: u8 = 0,
@@ -287,20 +286,10 @@ pub const Driver = struct {
         d.overlay_arena.deinit();
     }
 
-    fn tellAsked(d: *const Driver) void {
-        const moved_ns = d.images.unseen_ns;
-        const since_us = (units.clock(.MONOTONIC) -| moved_ns) / std.time.ns_per_us;
-        if (d.interact.input_ns > moved_ns or since_us <= 3000 or since_us >= 20_000) return;
-        const line = "a page asked for an image {d} us after the move at {d} ns, which had none " ++
-            "of its own; by the page clock {}";
-        log.info(line, .{ since_us, moved_ns, d.clocked });
-    }
-
     pub fn requestFrame(d: *Driver) void {
         if (d.ready and !d.detached) {
             const i = d.interact;
             if (i.passing and !d.stale) i.waited_ns = units.clock(.MONOTONIC) -| i.input_ns;
-            if (!d.stale) d.tellAsked();
             d.stale = true;
             d.moves.marks[1] = units.clock(.MONOTONIC);
             if (d.hidden) return d.armRelease(ahead_ms);
@@ -765,9 +754,7 @@ pub const Driver = struct {
 
     pub fn timed(d: *Driver) void {
         const now = wallMs();
-        d.clocked = true;
         var next: ?i64 = if (d.host.timed) |f| f(d.host.context, now) else null;
-        d.clocked = false;
         const woken = d.waken(now);
         if (woken) |at| next = @min(next orelse at, at);
         const due = d.tip_tracker.due_ms != 0 and now >= d.tip_tracker.due_ms;
