@@ -215,18 +215,24 @@ pub fn lead(c: *zui.Canvas, now_ns: u64) void {
     };
 }
 
-pub fn turning(c: *const zui.Canvas) bool {
+pub fn turning(c: *const zui.Canvas, now_ns: u64) ?u64 {
+    var due_ns: u64 = never;
+    var turns = false;
     for (&c.scenes) |*s| for (s.owned.items) |*o| {
-        if (o.track.repeat != 0 or (o.property != .scale and o.property != .translation)) continue;
+        if (o.track.repeat != 0 and !o.track.rested())
+            due_ns = @min(due_ns, o.track.dueNs(now_ns));
+        const moves = o.property == .scale or o.property == .translation;
+        if (turns or o.track.repeat != 0 or !moves) continue;
         const nodes = s.now.nodes.items;
         for (nodes, 0..) |*n, at| {
             if (n.tag != o.tag) continue;
             const b = n.bounds orelse continue;
             const rest = s.now.node(n.parent).delta;
-            if (s.shown(nodes, @intCast(at), rest, n.mask, b) != null) return true;
+            turns = s.shown(nodes, @intCast(at), rest, n.mask, b) != null;
+            if (turns) break;
         }
     };
-    return false;
+    return if (turns) due_ns else null;
 }
 
 pub fn wait(c: *const zui.Canvas, now_ns: u64, ground: zui.Color) ?Wait {
@@ -395,7 +401,7 @@ test "a fade over an unknown ground, of two plates or with a shift takes each re
     }
 }
 
-test "a loop that moves or scales a shape in sight turns at each refresh" {
+test "a loop that moves or scales a shape in sight turns, and the end of a fade comes first" {
     var heap: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer heap.deinit();
     const c = try fixtures.canvas(heap.allocator(), .{ .width = 100, .height = 50, .scale = 1 });
@@ -425,8 +431,16 @@ test "a loop that moves or scales a shape in sight turns at each refresh" {
             .repeat = case.repeat,
             .alternate = true,
         }, 1);
+        try s.animate(@intCast(tag), .{
+            .property = .opacity,
+            .from = .{ 0.5, 0.5 },
+            .to = .{ 1, 1 },
+            .duration_ms = 200,
+            .curve = css,
+        }, 1);
         _ = s.advance(1);
-        try std.testing.expectEqual(case.turns, turning(c));
+        const due_ns: ?u64 = if (case.turns) 200 * std.time.ns_per_ms else null;
+        try std.testing.expectEqual(due_ns, turning(c, 1));
     }
 }
 

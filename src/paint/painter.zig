@@ -108,6 +108,7 @@ pub const Painter = struct {
     answers: bool = false,
     ahead: bool = false,
     sparse: bool = false,
+    turns: bool = false,
     fade: ?fades.Wait = null,
     icon_scale: f32 = 0,
     beyond: bool = false,
@@ -219,7 +220,7 @@ pub const Painter = struct {
     }
 
     fn unchanged(p: *const Painter) bool {
-        if (p.shown.more or p.shown.step_ns != std.math.maxInt(u64)) return false;
+        if (p.shown.more or p.turns or p.shown.step_ns != std.math.maxInt(u64)) return false;
         if (p.canvas.atlas.textures.running) return false;
         for (&p.canvas.scenes) |*s| if (s.moved or s.fresh) return false;
         return p.settled();
@@ -271,9 +272,10 @@ pub const Painter = struct {
             p.changed = .{ parts.len, if (parts.len > 0) parts[0] else .{} };
             for (parts) |r| p.changed[1] = p.changed[1].join(r);
             p.shown = p.canvas.frame(now_ns, color);
-            const turns = fades.turning(p.canvas);
-            if (turns) p.shown.step_ns = 0;
-            const steps = !turns and p.sparse and p.shown.more and p.settled();
+            const due_ns = fades.turning(p.canvas, now_ns);
+            p.turns = due_ns != null;
+            p.shown.step_ns = due_ns orelse p.shown.step_ns;
+            const steps = !p.turns and p.sparse and p.shown.more and p.settled();
             p.fade = if (steps) fades.wait(p.canvas, now_ns, color) else null;
         }
         if (p.fade) |held| p.shown.more, p.shown.step_ns = .{ false, held.until_ns -| now_ns };
@@ -1373,6 +1375,9 @@ test "a frame with no change does not reach the canvas" {
     try std.testing.expect(painter.spent((1 << 20) + 1));
     x.running = false;
     try std.testing.expect(!painter.spent((1 << 20) + 1) and painter.unchanged());
+    painter.turns = true;
+    try std.testing.expect(!painter.unchanged());
+    painter.turns = false;
     canvas.damage(.{ .w = 4, .h = 4 });
     try std.testing.expect(!painter.unchanged());
     painter.ahead = true;

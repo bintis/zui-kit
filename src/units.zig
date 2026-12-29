@@ -20,9 +20,13 @@ pub fn snapClamp(val: f64, lo: f64, hi: f64, step: f64) f64 {
     return std.math.clamp(lo + steps * step, lo, hi);
 }
 
+const turn_gap_ns = std.time.ns_per_s / 25;
+
 pub const FramePacer = struct {
     gap_ns: u64 = 0,
     at_ns: u64 = 0,
+    beat_ns: u64 = 0,
+    seen_ns: u64 = 0,
 
     pub fn setRate(p: *FramePacer, fps: ?u32) void {
         p.gap_ns = if (fps) |r| if (r > 0) std.time.ns_per_s / r else 0 else 0;
@@ -36,6 +40,16 @@ pub const FramePacer = struct {
         if (!urgent and gap_left_ns > std.time.ns_per_ms / 2) return gap_left_ns;
         p.at_ns = @max(now_ns -| @min(late_ns, p.gap_ns), @min(input_ns, now_ns));
         return null;
+    }
+
+    pub fn turnNs(p: *FramePacer, now_ns: u64, callback_ns: u64, period_ns: u64) u64 {
+        const period = if (period_ns > 0) period_ns else turn_gap_ns;
+        const apart = callback_ns -| p.seen_ns;
+        if (apart -% (period - period / 8) < period / 4) p.beat_ns = callback_ns;
+        p.seen_ns = callback_ns;
+        const since = now_ns +| period / 4 -| p.beat_ns;
+        p.beat_ns += since / period * period;
+        return p.beat_ns + @max(1, (turn_gap_ns + period / 2) / period) * period;
     }
 };
 
@@ -542,6 +556,23 @@ test "FramePacer paces frames, locks phase on late ticks, and yields to urgent i
     try std.testing.expectEqual(@as(?u64, p.gap_ns - period), p.due(tick + period, 0));
     try std.testing.expectEqual(tick, p.at_ns);
     try std.testing.expectEqual(@as(?u64, null), p.due(tick + 2 * period, 0));
+}
+
+test "the images of a loop keep one gap of whole display periods from the last callback run" {
+    for ([_]u64{ 240, 144, 60 }, [_]u64{ 10, 6, 2 }) |rate, count| {
+        const period = std.time.ns_per_s / rate;
+        const first = std.time.ns_per_s;
+        var p: FramePacer = .{};
+        _ = p.turnNs(first + 200, first, period);
+        var due = p.turnNs(first + period + 200, first + period, period);
+        try std.testing.expectEqual(first + period + count * period, due);
+        for ([_]u64{ 0, 900_000, 300_000 }) |late| {
+            const callback_ns = due - count * period + std.time.ns_per_ms / 2;
+            const next = p.turnNs(due + late, callback_ns, period);
+            try std.testing.expectEqual(due + count * period, next);
+            due = next;
+        }
+    }
 }
 
 test "FrameGate draws the first frame at once and at most one frame per display refresh" {
