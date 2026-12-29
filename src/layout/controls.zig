@@ -390,10 +390,11 @@ pub fn locateRect(n: *const Node, box: *const Box) ?Rect {
     const v = box.clip.overlap(box.rect);
     const end = v.x + v.w;
     if (n.label.len != 0) return .{ .x = end - 148, .y = v.y + v.h - 28, .w = 120, .h = 20 };
-    const side, const room = .{ tokens.space.s8, tokens.space.s2 };
+    const side, const room = .{ tokens.space.s8, tokens.space.s4 };
     const strip = box.clip.x + box.clip.w - end;
     const out = if (strip < room) -room else @min(strip, side);
-    return .{ .x = end - side + out, .y = v.y + v.h - side - room, .w = side, .h = side };
+    const low = v.y + v.h - tokens.space.s2;
+    return .{ .x = end - side + out, .y = low - side, .w = side, .h = side };
 }
 
 pub const Bar = struct { tag: u32, ink: units.Color };
@@ -891,7 +892,7 @@ test "the locate button is a 32 px square beside the rows and clear of the scrol
     try std.testing.expect(locateRect(&node, &box) == null);
     box.away = true;
     const inner = locateRect(&node, &box).?;
-    try fixtures.expectRect(.{ .x = 370, .y = 280, .w = 32, .h = 32 }, inner);
+    try fixtures.expectRect(.{ .x = 362, .y = 280, .w = 32, .h = 32 }, inner);
     try std.testing.expect(inner.x + inner.w <= barThumb(&node, &box, 1).?.x);
     box.rect.w = 370;
     const beside = locateRect(&node, &box).?;
