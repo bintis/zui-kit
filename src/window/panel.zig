@@ -1,8 +1,8 @@
 // Copyright (c) 2026 Bintis@Xiryn
 // SPDX-License-Identifier: MIT
 const std = @import("std");
-const linux = std.os.linux;
 const c = @import("wayland");
+const cursors = @import("cursor.zig");
 const L = @import("linux.zig");
 
 const Surface = ?*c.struct_wl_surface;
@@ -45,17 +45,6 @@ const output_listener = L.listener(c.struct_zxdg_output_v1_listener, .{
     .logical_position = &outputPosition,
     .logical_size = &outputSize,
 });
-
-fn pixel(win: *L.Window) ?*c.struct_wl_buffer {
-    const rc = linux.memfd_create("zui-pixel", linux.MFD.CLOEXEC);
-    if (linux.errno(rc) != .SUCCESS) return null;
-    const fd: i32 = @intCast(rc);
-    defer _ = linux.close(fd);
-    if (linux.errno(linux.ftruncate(fd, 4)) != .SUCCESS) return null;
-    const pool = c.wl_shm_create_pool(win.shm, fd, 4) orelse return null;
-    defer c.wl_shm_pool_destroy(pool);
-    return c.wl_shm_pool_create_buffer(pool, 0, 1, 1, 4, 0);
-}
 
 fn roleName(
     buf: *[128]u8,
@@ -109,7 +98,9 @@ pub fn create(win: *L.Window, output: ?usize) error{Unavailable}!void {
         .listener = &popup_listener,
         .cover = false,
     };
-    if (p.buffer == null) p.buffer = pixel(win) orelse return error.Unavailable;
+    if (p.buffer == null) {
+        p.buffer = cursors.share(win, 1, 1, &.{ 0, 0, 0, 0 }) orelse return error.Unavailable;
+    }
     for (win.outputs, 0..) |o, index| {
         if (o.proxy == null) continue;
         const d = &p.dismiss[p.count];

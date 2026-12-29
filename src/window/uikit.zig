@@ -428,6 +428,16 @@ pub const Window = struct {
 
     pub fn setCursor(_: *Window, _: api.CursorShape) void {}
 
+    pub const Cursor = void;
+
+    pub fn makeCursor(_: *Window, _: *const api.CursorImage) ?Cursor {
+        return null;
+    }
+
+    pub fn setCursorImage(_: *Window, _: Cursor) void {}
+
+    pub fn freeCursor(_: *Window, _: Cursor) void {}
+
     pub fn applyCursor(_: *Window) void {}
 
     pub fn setMinSize(_: *Window, _: u32, _: u32) void {}

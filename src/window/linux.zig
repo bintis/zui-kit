@@ -11,6 +11,7 @@ const w = @import("window.zig");
 const appearance_mod = @import("appearance.zig");
 const keyboard = @import("keyboard.zig");
 const clipboard = @import("clipboard.zig");
+const cursors = @import("cursor.zig");
 const input_method = @import("input_method.zig");
 const panel = @import("panel.zig");
 
@@ -90,6 +91,7 @@ pub const Window = struct {
     cursor_manager: ?*c.struct_wp_cursor_shape_manager_v1 = null,
     cursor_device: ?*c.struct_wp_cursor_shape_device_v1 = null,
     cursor_shape: w.CursorShape = .default,
+    cursor: cursors.State = .{},
     constraints: ?*c.struct_zwp_pointer_constraints_v1 = null,
     confined: ?*c.struct_zwp_confined_pointer_v1 = null,
     confine_wanted: bool = false,
@@ -156,6 +158,8 @@ pub const Window = struct {
     commits: [4]Commit = @splat(.{}),
     commit_at: usize = 0,
     first_ns: u64 = 0,
+
+    pub const Cursor = cursors.Cursor;
 
     pub fn open(
         gpa: std.mem.Allocator,
@@ -243,6 +247,7 @@ pub const Window = struct {
         clipboard.deinit(win);
         input_method.deinit(win);
         panel.deinit(win);
+        cursors.deinit(win);
         if (win.token) |t| c.xdg_activation_token_v1_destroy(t);
         if (win.confined) |held| c.zwp_confined_pointer_v1_destroy(held);
         if (win.constraints) |m| c.zwp_pointer_constraints_v1_destroy(m);
@@ -541,7 +546,24 @@ pub const Window = struct {
 
     pub fn setCursor(win: *Window, shape: w.CursorShape) void {
         win.cursor_shape = shape;
+        win.cursor.image = null;
         win.applyCursor();
+    }
+
+    pub fn makeCursor(win: *Window, image: *const w.CursorImage) ?Cursor {
+        return cursors.make(win, image);
+    }
+
+    pub fn setCursorImage(win: *Window, cursor: Cursor) void {
+        win.cursor.image = cursor;
+        win.applyCursor();
+    }
+
+    pub fn freeCursor(win: *Window, cursor: Cursor) void {
+        const shown = if (win.cursor.image) |*image| image.buffer == cursor.buffer else false;
+        if (shown) win.setCursor(win.cursor_shape);
+        c.wl_buffer_destroy(cursor.buffer);
+        win.flush();
     }
 
     pub fn confine(win: *Window, on: bool) void {
@@ -603,9 +625,10 @@ pub const Window = struct {
     }
 
     fn applyCursor(win: *Window) void {
+        if (win.pointer_serial == 0) return;
+        if (win.cursor.image) |*image| return cursors.show(win, image);
         win.ensureCursorDevice();
         const dev = win.cursor_device orelse return;
-        if (win.pointer_serial == 0) return;
         const shape = waylandShape(win.cursor_shape);
         c.wp_cursor_shape_device_v1_set_shape(dev, win.pointer_serial, shape);
         win.flush();

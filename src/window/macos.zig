@@ -382,6 +382,16 @@ pub const Window = struct {
         w.applyCursor();
     }
 
+    pub const Cursor = void;
+
+    pub fn makeCursor(_: *Window, _: *const api.CursorImage) ?Cursor {
+        return null;
+    }
+
+    pub fn setCursorImage(_: *Window, _: Cursor) void {}
+
+    pub fn freeCursor(_: *Window, _: Cursor) void {}
+
     pub fn applyCursor(w: *Window) void {
         const cls = classOf("NSCursor") orelse return;
         const sel: [*:0]const u8 = switch (w.cursor_shape) {

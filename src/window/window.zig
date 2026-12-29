@@ -17,6 +17,13 @@ pub const CursorShape = enum(u8) {
     nesw_resize,
     not_allowed,
 };
+pub const CursorImage = struct {
+    premultiplied_rgba: []const u8,
+    width: u32,
+    height: u32,
+    hot: [2]u32,
+    scale: f32,
+};
 pub const Appearance = @import("appearance.zig").Appearance;
 pub const ClipboardImage = struct {
     png: []const u8 = &.{},
@@ -132,6 +139,8 @@ pub const Window = switch (builtin.os.tag) {
     else
         @import("linux.zig").Window,
 };
+
+pub const Cursor = Window.Cursor;
 
 pub const app_buttons = !(builtin.abi.isAndroid() or builtin.os.tag == .ios);
 

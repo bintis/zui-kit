@@ -523,6 +523,16 @@ pub const Window = struct {
         win.cursor_shape = shape;
     }
 
+    pub const Cursor = void;
+
+    pub fn makeCursor(_: *Window, _: *const api.CursorImage) ?Cursor {
+        return null;
+    }
+
+    pub fn setCursorImage(_: *Window, _: Cursor) void {}
+
+    pub fn freeCursor(_: *Window, _: Cursor) void {}
+
     pub fn setMinSize(_: *Window, _: u32, _: u32) void {}
 
     pub fn confine(_: *Window, _: bool) void {}

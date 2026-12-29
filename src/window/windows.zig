@@ -4,6 +4,7 @@ const std = @import("std");
 const loop = @import("loop");
 const api = @import("window.zig");
 const appearance_mod = @import("appearance.zig");
+const icons = @import("icon_windows.zig");
 const win = @import("win");
 
 const Allocator = std.mem.Allocator;
@@ -236,6 +237,8 @@ pub const Window = struct {
     maximize_rect: ?[4]f32 = null,
     maximize_modal_disabled: bool = false,
     current_appearance: api.Appearance = .{},
+
+    pub const Cursor = H;
 
     pub fn open(
         gpa: Allocator,
@@ -509,6 +512,25 @@ pub const Window = struct {
         w.cursor_shape = shape;
         w.cursor_handle = u32x.LoadCursorW(null, cursorId(shape));
         _ = u32x.SetCursor(w.cursor_handle);
+    }
+
+    pub fn makeCursor(_: *Window, image: *const api.CursorImage) ?Cursor {
+        var hot: [2]u32 = undefined;
+        for (&hot, image.hot) |*pixel, at| {
+            pixel.* = @intFromFloat(@round(@as(f32, @floatFromInt(at)) * image.scale));
+        }
+        const straight: icons.Straight = .{ .premultiplied = image.premultiplied_rgba };
+        return icons.make(.{ image.width, image.height }, hot, &straight);
+    }
+
+    pub fn setCursorImage(w: *Window, cursor: Cursor) void {
+        w.cursor_handle = cursor;
+        if (w.tracking) _ = u32x.SetCursor(cursor);
+    }
+
+    pub fn freeCursor(w: *Window, cursor: Cursor) void {
+        if (w.cursor_handle == cursor) w.setCursor(w.cursor_shape);
+        icons.free(cursor);
     }
 
     pub fn confine(w: *Window, on: bool) void {

@@ -2,11 +2,11 @@
 // SPDX-License-Identifier: MIT
 const std = @import("std");
 const loop = @import("loop");
+const icons = @import("icon_windows.zig");
 const tray_zig = @import("tray.zig");
 
 const Allocator = std.mem.Allocator;
 const H = ?*anyopaque;
-const Pixels = ?[*]u8;
 const Proc = *const fn (H, u32, usize, isize) callconv(.winapi) isize;
 const wide = std.unicode.utf8ToUtf16LeStringLiteral;
 
@@ -66,22 +66,6 @@ const NotifyIcon = extern struct {
     balloon_icon: H = null,
 };
 
-const DibHeader = extern struct {
-    size: u32 = @sizeOf(DibHeader),
-    width: i32,
-    height: i32,
-    planes: u16 = 1,
-    bits: u16 = 32,
-    compression: u32 = 0,
-    image_size: u32 = 0,
-    x_density: i32 = 0,
-    y_density: i32 = 0,
-    colors: u32 = 0,
-    important: u32 = 0,
-};
-
-const IconInfo = extern struct { icon: i32 = 1, x: u32 = 0, y: u32 = 0, mask: H, color: H };
-
 extern "kernel32" fn GetModuleHandleW(?[*:0]const u16) callconv(.winapi) H;
 extern "user32" fn RegisterClassExW(*const Class) callconv(.winapi) u16;
 extern "user32" fn SetProcessDpiAwarenessContext(H) callconv(.winapi) i32;
@@ -111,11 +95,6 @@ extern "user32" fn TrackPopupMenuEx(H, u32, i32, i32, H, ?*anyopaque) callconv(.
 extern "user32" fn SetForegroundWindow(H) callconv(.winapi) i32;
 extern "user32" fn PostMessageW(H, u32, usize, isize) callconv(.winapi) i32;
 extern "user32" fn GetSystemMetrics(i32) callconv(.winapi) i32;
-extern "user32" fn CreateIconIndirect(*const IconInfo) callconv(.winapi) H;
-extern "user32" fn DestroyIcon(H) callconv(.winapi) i32;
-extern "gdi32" fn CreateDIBSection(H, *const DibHeader, u32, *Pixels, H, u32) callconv(.winapi) H;
-extern "gdi32" fn CreateBitmap(i32, i32, u32, u32, ?*const anyopaque) callconv(.winapi) H;
-extern "gdi32" fn DeleteObject(H) callconv(.winapi) i32;
 extern "shell32" fn Shell_NotifyIconW(u32, *const NotifyIcon) callconv(.winapi) i32;
 
 pub const Tray = struct {
@@ -154,7 +133,7 @@ pub const Tray = struct {
             _ = DestroyWindow(tray.window);
         }
         if (tray.icon != null) {
-            _ = DestroyIcon(tray.icon);
+            icons.free(tray.icon);
         }
     }
 
@@ -273,20 +252,20 @@ fn createWindow() H {
 }
 
 fn drawIcon(render: tray_zig.IconRender) H {
-    const side = GetSystemMetrics(small_icon_metric);
-    if (side <= 0) return null;
-    const header: DibHeader = .{ .width = side, .height = -side };
-    var bits: Pixels = null;
-    const color = CreateDIBSection(null, &header, 0, &bits, null, 0) orelse return null;
-    defer _ = DeleteObject(color);
-    const mask = CreateBitmap(side, side, 1, 1, null) orelse return null;
-    defer _ = DeleteObject(mask);
-    const length: u32 = @intCast(side);
-    const pixels = (bits orelse return null)[0 .. length * length * 4];
-    render(length, length, pixels);
-    for (0..length * length) |at| std.mem.swap(u8, &pixels[at * 4], &pixels[at * 4 + 2]);
-    return CreateIconIndirect(&.{ .mask = mask, .color = color });
+    const metric = GetSystemMetrics(small_icon_metric);
+    if (metric <= 0) return null;
+    const side: u32 = @intCast(metric);
+    return icons.make(.{ side, side }, null, &Painter{ .render = render, .side = side });
 }
+
+const Painter = struct {
+    render: tray_zig.IconRender,
+    side: u32,
+
+    pub fn paint(p: *const Painter, rgba: []u8) void {
+        p.render(p.side, p.side, rgba);
+    }
+};
 
 fn fillTip(tip: *[128]u16, parts: []const []const u8) void {
     var at: usize = 0;
@@ -324,7 +303,7 @@ const start_tip: tray_zig.Tip = .{ .title = "Zui", .detail = "No session selecte
 
 test "the notify icon data has the Windows size" {
     try testing.expectEqual(976, @sizeOf(NotifyIcon));
-    try testing.expectEqual(40, @sizeOf(DibHeader));
+    try testing.expectEqual(40, @sizeOf(icons.Header));
 }
 
 test "the notify icon window turns callback messages into tray events" {
