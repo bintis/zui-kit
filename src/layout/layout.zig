@@ -96,6 +96,7 @@ pub const Entry = struct {
     view: [2]f32 = .{ 0, 0 },
     glide: [2]motion.Track = .{ .{}, .{} },
     paused: bool = false,
+    margin: [2]f32 = .{ 0, 0 },
     jumped: bool = false,
     away: bool = false,
     locate: bool = false,
@@ -246,11 +247,10 @@ pub fn aim(e: *Entry, ax: usize, now: f64, dense: ?f32) void {
     const held = !e.pinned and !glide.active and @abs(e.base[ax] - to) <= view and
         to >= 2 * view and lo <= to and to <= hi;
     if (!held) e.base[ax] = if (e.pinned) e.scroll[ax] else to;
-    const low = @min(e.scroll[ax], e.base[ax]);
-    const high = @max(e.scroll[ax], e.base[ax]);
+    const low, const high = .{ @min(e.scroll[ax], e.base[ax]), @max(e.scroll[ax], e.base[ax]) };
     const full = dense orelse 0;
-    const most = if (full > 0) @max(view / 4, room_nodes / full) else inf;
-    const wide = @min(@max(0, room - (high - low)) / 2 + 1, most);
+    e.margin[ax] = @min(room / 2 + 1, if (full > 0) @max(view / 4, room_nodes / full) else inf);
+    const wide = @min(@max(0, room - (high - low)) / 2 + 1, e.margin[ax]);
     const pad: f32 = if (e.pinned or e.jumped or !e.paused or limit <= 0) 0 else wide;
     e.reach[ax] = .{ @max(0, low - pad), @min(limit, high + pad) };
 }
@@ -1781,7 +1781,7 @@ pub const Layout = struct {
         for (0..2) |a| {
             if (e.glide[a].active) target[a] = @floatCast(e.glide[a].to);
             inside = inside and target[a] >= e.reach[a][0] and target[a] <= e.reach[a][1];
-            far = far or 4 * @abs(target[a] - before[a]) > e.view[a];
+            far = far or @abs(target[a] - before[a]) > e.margin[a];
         }
         if (e.target) |span| {
             const at = span[0] - target[e.axis];
