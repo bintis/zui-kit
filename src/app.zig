@@ -424,6 +424,7 @@ pub const Driver = struct {
             if (d.ready and d.interact.down) {
                 _ = d.interact.heldDown(zoom, d.interact.input_ns +| std.time.ns_per_ms);
             } else if (d.ready and zoom != d.painter.zoom) {
+                for (&d.interact.point) |*at| at.* *= d.painter.zoom / zoom;
                 d.painter.zoom = zoom;
                 d.onEvent(.{ .resize = d.window.size() });
             }
@@ -1013,6 +1014,7 @@ pub const Driver = struct {
             units.meter.submit_ns = 0;
         }
         d.settle(d.interact.paint(), begun, ns);
+        if (d.fit_content and composes) i.rehover(d.event_arena.allocator());
         d.widened = d.widened and !composes;
         const end_ns = units.clock(.MONOTONIC);
         if (d.painter.shown.drawn) i.readAhead() else d.idle = .{ ns, end_ns };

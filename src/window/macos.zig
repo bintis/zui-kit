@@ -536,6 +536,8 @@ pub const Window = struct {
         return switch (send(isize, event, "buttonNumber", .{})) {
             0 => 1,
             1 => 3,
+            3 => 4,
+            4 => 5,
             else => 2,
         };
     }

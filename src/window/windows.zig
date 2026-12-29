@@ -160,6 +160,8 @@ const wm_rbuttonup = 0x0205;
 const wm_mbuttondown = 0x0207;
 const wm_mbuttonup = 0x0208;
 const wm_mousewheel = 0x020a;
+const wm_xbuttondown = 0x020b;
+const wm_xbuttonup = 0x020c;
 const wm_mousehwheel = 0x020e;
 const wm_dropfiles = 0x0233;
 const wm_mouseleave = 0x02a3;
@@ -722,11 +724,15 @@ pub const Window = struct {
         return .{ .x = w.x, .y = w.y, .button = which, .modifiers = w.modifiers() };
     }
 
-    fn click(w: *Window, id: u32, lparam: isize) void {
-        const down = id == wm_lbuttondown or id == wm_rbuttondown or id == wm_mbuttondown;
+    fn click(w: *Window, id: u32, wparam: usize, lparam: isize) void {
+        const down = switch (id) {
+            wm_lbuttondown, wm_rbuttondown, wm_mbuttondown, wm_xbuttondown => true,
+            else => false,
+        };
         const which: u32 = switch (id) {
             wm_lbuttondown, wm_lbuttonup => 1,
             wm_mbuttondown, wm_mbuttonup => 2,
+            wm_xbuttondown, wm_xbuttonup => if (((wparam >> 16) & 0xffff) == 2) 5 else 4,
             else => 3,
         };
         const event = w.pointer(lparam, which);
@@ -932,7 +938,11 @@ pub const Window = struct {
             wm_lbuttonup,
             wm_rbuttonup,
             wm_mbuttonup,
-            => w.click(id, lparam),
+            => w.click(id, wparam, lparam),
+            wm_xbuttondown, wm_xbuttonup => {
+                w.click(id, wparam, lparam);
+                return 1;
+            },
             wm_mousewheel, wm_mousehwheel => w.wheel(id, wparam),
             wm_keydown, wm_syskeydown, wm_keyup, wm_syskeyup => {
                 w.key(id == wm_keydown or id == wm_syskeydown, @intCast(wparam), lparam);

@@ -215,6 +215,17 @@ pub fn lead(c: *zui.Canvas, now_ns: u64) void {
     };
 }
 
+pub fn turning(c: *const zui.Canvas) bool {
+    for (&c.scenes) |*s| for (s.owned.items) |*o| {
+        if (o.track.repeat != 0 or (o.property != .scale and o.property != .translation)) continue;
+        for (s.now.nodes.items) |*n| {
+            if (n.tag != o.tag) continue;
+            if (o.track.stepNs(o.property, n.mask, n.box(), s.scale) != never) return true;
+        }
+    };
+    return false;
+}
+
 pub fn wait(c: *const zui.Canvas, now_ns: u64, ground: zui.Color) ?Wait {
     var held: Wait = .{ .mark = markOf(c) };
     var step_ns: u64 = never;
@@ -378,6 +389,41 @@ test "a fade over an unknown ground, of two plates or with a shift takes each re
         _ = s.advance(1);
         const held = wait(c, 1, .{ 0, 0, 0, case.alpha });
         try std.testing.expectEqual(index == 0, held != null);
+    }
+}
+
+test "a loop that moves or scales a shape in sight turns at each refresh" {
+    var heap: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer heap.deinit();
+    const c = try fixtures.canvas(heap.allocator(), .{ .width = 100, .height = 50, .scale = 1 });
+    const s = c.scene(0);
+    const Case = struct { property: zui.Property, repeat: u16, x: f32 = 10, turns: bool };
+    for ([_]Case{
+        .{ .property = .scale, .repeat = 0, .turns = true },
+        .{ .property = .translation, .repeat = 0, .turns = true },
+        .{ .property = .opacity, .repeat = 0, .turns = false },
+        .{ .property = .scale, .repeat = 1, .turns = false },
+        .{ .property = .scale, .repeat = 0, .x = 400, .turns = false },
+    }, 1..) |case, tag| {
+        s.begin();
+        s.push(9, .{ .clip = .{ .rect = .{ .w = 100, .h = 50 }, .radius = 0 } });
+        s.push(@intCast(tag), .{});
+        s.item(0, filled(.{ .x = case.x, .y = 10, .w = 2, .h = 14 }, 200, 1));
+        s.pop();
+        s.pop();
+        s.end();
+        s.owned.clearRetainingCapacity();
+        try s.animate(@intCast(tag), .{
+            .property = case.property,
+            .from = .{ 1, 0.3 },
+            .to = .{ 1, 1 },
+            .duration_ms = 400,
+            .curve = css,
+            .repeat = case.repeat,
+            .alternate = true,
+        }, 1);
+        _ = s.advance(1);
+        try std.testing.expectEqual(case.turns, turning(c));
     }
 }
 

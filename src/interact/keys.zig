@@ -141,6 +141,12 @@ fn pageKey(i: *Interact, sym: u32) void {
     };
 }
 
+fn focusedIn(i: *const Interact, top: Hit) ?Hit {
+    const at = i.findRef(i.focus_ref) orelse top;
+    const inside = ptr.within(top, i.scenes[top.s].list[top.n].end, at);
+    return i.target(if (inside) at else top, &.{.edit});
+}
+
 pub fn shortcut(i: *Interact, arena: Allocator, scene: u32, bind: Shortcut, k: window.Key) bool {
     var want: window.Modifiers = .{};
     for (bind.modifiers) |modifier| switch (modifier) {
@@ -164,7 +170,9 @@ pub fn shortcut(i: *Interact, arena: Allocator, scene: u32, bind: Shortcut, k: w
     const top = i.find(scene, bind.node[0..split]) orelse return false;
     const sc = i.scenes[top.s];
     const end = if (split == bind.node.len) top.n + 1 else sc.list[top.n].end;
-    const h: Hit = for (top.n..end) |n| {
+    const row = split + 1 == bind.node.len;
+    if (row and typing != null) return false;
+    const h: Hit = if (row) (focusedIn(i, top) orelse return false) else for (top.n..end) |n| {
         const node = &sc.list[n];
         const named = std.mem.endsWith(u8, node.id, bind.node[split..]);
         if (named and sc.boxes[n].shown and node.enabled) break .{ .s = top.s, .n = @intCast(n) };
@@ -254,6 +262,19 @@ test "keys which no popup, field or focus takes go to the sink" {
     for (syms) |sym| key(&i, std.testing.allocator, stroke(sym, true));
     try std.testing.expectEqual(@as(u32, syms.len), probe.seen);
     try std.testing.expectEqual(@as(u32, down), probe.last);
+}
+
+test "a press of a side button of the mouse gives its key to the sink one time" {
+    var probe: Probe = .{};
+    var i: Interact = undefined;
+    arm(&i, &probe);
+    for ([_]u32{ 4, 5 }, window.side_keys, 1..) |button, sym, count| {
+        const at: window.Pointer = .{ .x = 4, .y = 4, .button = button };
+        ptr.press(&i, std.testing.allocator, at);
+        ptr.release(&i, std.testing.allocator, at);
+        try std.testing.expectEqual(count, probe.seen);
+        try std.testing.expectEqual(sym, probe.last);
+    }
 }
 
 test "a key that no part uses is left to the window and a used key is not" {
@@ -409,6 +430,48 @@ test "a shortcut presses its button or the row with its key and edits its field"
     bind.node = "bar@stop";
     bind.action = .{ .kind = .press };
     try std.testing.expect(!shortcut(&i, gpa, 1, bind, ctrl_k));
+}
+
+test "a shortcut with an open row key goes to the row with the focus, else to the part itself" {
+    var list = [_]root.Node{
+        fixtures.button("side"),  fixtures.button("row@a"),
+        fixtures.button("row@b"), fixtures.button("out"),
+    };
+    list[0].end = 3;
+    list[1].parent = 0;
+    list[2].parent = 0;
+    const boxes = [_]root.Box{
+        fixtures.box(0, 0, 9, 27, 0), fixtures.box(0, 0, 9, 9, 0),
+        fixtures.box(0, 9, 9, 9, 0),  fixtures.box(9, 0, 9, 9, 0),
+    };
+    const scenes = [_]root.Scene{.{ .id = 1, .handler = null, .list = &list, .boxes = &boxes }};
+    var events: @import("loop").Loop = try .init(std.testing.allocator, .{});
+    defer events.deinit();
+    var win = try fixtures.idleWindow(&events);
+    var probe: Probe = .{};
+    var i: Interact = undefined;
+    arm(&i, &probe);
+    i.win = &win;
+    i.scenes = &scenes;
+    defer i.assign(&i.focus_ref, 0, null);
+    const bind: Shortcut = .{
+        .key = "F2",
+        .node = "side@",
+        .action = .{ .kind = .edit, .value = "rename" },
+    };
+    const f2 = stroke(function_base + 2, true);
+    const gpa = std.testing.allocator;
+    try std.testing.expect(shortcut(&i, gpa, 1, bind, f2));
+    try std.testing.expectEqualStrings("side", probe.sent);
+    for ([_][2][]const u8{ .{ "row@b", "row@b" }, .{ "out", "side" } }) |case| {
+        probe.sent = "";
+        i.assign(&i.focus_ref, 1, case[0]);
+        try std.testing.expect(shortcut(&i, gpa, 1, bind, f2));
+        try std.testing.expectEqualStrings(case[1], probe.sent);
+    }
+    list[1].widget = fixtures.input("Night");
+    i.assign(&i.focus_ref, 1, "row@a");
+    try std.testing.expect(!shortcut(&i, gpa, 1, bind, f2));
 }
 
 test "Escape empties and leaves the search box and closes the palette; other fields keep text" {
