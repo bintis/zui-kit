@@ -24,6 +24,14 @@ pub const CursorImage = struct {
     hot: [2]u32,
     scale: f32,
 };
+
+/// The scale to draw a cursor image at. A Wayland compositor takes a whole scale only, so a
+/// display with a fractional scale gets an image finer than its pixels, never a coarser one.
+pub fn cursorScale(scale: f32) f32 {
+    const whole = builtin.os.tag != .linux or scale == @round(scale);
+    return if (whole) scale else @ceil(scale * 1.5);
+}
+
 pub const Appearance = @import("appearance.zig").Appearance;
 pub const ClipboardImage = struct {
     png: []const u8 = &.{},
