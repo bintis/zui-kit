@@ -356,7 +356,8 @@ fn drawBar(i: *root.Interact, sc: root.Scene, stack: *Stack, n: usize) void {
     i.painter.save();
     if (box.local.w < layout.unbounded.w) i.painter.clip(box.local, 0);
     if (node.widget == .popup) i.painter.clip(box.rect, tokens.radius.xl);
-    controls.bars(i.painter, i.texts, node, box, root.rails.shown(i, sc.id, node));
+    const lit = box.away and i.bars.lit == layout.tagOf(sc.id, node.id, 3);
+    controls.bars(i.painter, i.texts, node, box, root.rails.shown(i, sc.id, node), lit);
     i.painter.restore();
 }
 

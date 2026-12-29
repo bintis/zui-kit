@@ -856,13 +856,15 @@ pub const Interact = struct {
                 const near = [2]f32{ area.w + 2 * sway, area.h + 2 * sway };
                 const wide: Rect =
                     .{ .x = area.x - sway, .y = area.y - sway, .w = near[0], .h = near[1] };
-                if (!inside(wide, spot.at)) continue;
+                const pin = controls.locateRect(node, b);
+                const pinned = if (pin) |r| inside(r, spot.at) else false;
+                if (!pinned and !inside(wide, spot.at)) continue;
                 const passive = sc.handler != null and node.widget == .container and
                     !node.interactive and node.style.background[3] == 0 and
                     !node.style.scroll_x and !node.style.scroll_y and !(n == 0 and b.sheet);
                 if (passive) continue;
                 const q = if (sway == 0) spot.at else i.rest(sc, b.frame, p, now);
-                if (!inside(area, q)) continue;
+                if (!pinned and !inside(area, q)) continue;
                 const slid = b.frame != types.none and sc.frames[b.frame].scroll;
                 const kept = if (slid)
                     inside(b.local, q) and i.framed(sc, b.frame, p, now)

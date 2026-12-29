@@ -388,13 +388,24 @@ pub fn barThumb(n: *const Node, box: *const Box, a: usize) ?Rect {
 pub fn locateRect(n: *const Node, box: *const Box) ?Rect {
     if (!box.away) return null;
     const v = box.clip.overlap(box.rect);
-    if (n.label.len == 0) return .{ .x = v.x + v.w - 76, .y = v.y + v.h - 48, .w = 40, .h = 40 };
-    return .{ .x = v.x + v.w - 148, .y = v.y + v.h - 28, .w = 120, .h = 20 };
+    const end = v.x + v.w;
+    if (n.label.len != 0) return .{ .x = end - 148, .y = v.y + v.h - 28, .w = 120, .h = 20 };
+    const side, const room = .{ tokens.space.s8, tokens.space.s2 };
+    const strip = box.clip.x + box.clip.w - end;
+    const out = if (strip < room) -room else @min(strip, side);
+    return .{ .x = end - side + out, .y = v.y + v.h - side - room, .w = side, .h = side };
 }
 
 pub const Bar = struct { tag: u32, ink: units.Color };
 
-pub fn bars(p: *Painter, texts: *text.Text, n: *const Node, box: *const Box, shown: ?Bar) void {
+pub fn bars(
+    p: *Painter,
+    texts: *text.Text,
+    n: *const Node,
+    box: *const Box,
+    shown: ?Bar,
+    lit: bool,
+) void {
     if (shown) |bar| {
         p.group(bar.tag, null, 0, .{ 1, 0, 0, 1, 0, 0 }, null);
         for (0..2) |a| if (barThumb(n, box, a)) |t| p.fill(t, @splat(2), bar.ink);
@@ -403,8 +414,12 @@ pub fn bars(p: *Painter, texts: *text.Text, n: *const Node, box: *const Box, sho
     const r = locateRect(n, box) orelse return;
     if (n.label.len == 0) {
         const icon = icons.symbol(.locate, 1, false);
-        p.fill(r, @splat(20), p.theme.card);
-        p.symbol(icon, .{ .x = r.x + 9, .y = r.y + 9, .w = 22, .h = 22 }, p.theme.muted);
+        const round: @Vector(4, f32) = @splat(tokens.radius.md);
+        p.shadow(r, round, tokens.shadow.knob);
+        p.fill(r, round, p.theme.popover);
+        p.outline(r, round, p.theme.border, 1);
+        const spot: Rect = .{ .x = r.x + 8, .y = r.y + 8, .w = 16, .h = 16 };
+        p.symbol(icon, spot, if (lit) p.theme.accent else p.theme.muted);
         return;
     }
     var ts = textStyle(n);
@@ -866,6 +881,26 @@ test "a scroll bar thumb follows the scroll offset 3 px inside the edge, hides w
     const hidden: types.Style = .{ .scroll_y = true, .hide_scroll_bar = true };
     box.content = .{ 50, 400 };
     try std.testing.expect(barThumb(&fixtures.node("", .container, &hidden), &box, 1) == null);
+}
+
+test "the locate button is a 32 px square beside the rows and clear of the scroll bar" {
+    const style: types.Style = .{ .scroll_y = true };
+    const node = fixtures.node("", .container, &style);
+    const clip: Rect = .{ .x = 10, .y = 20, .w = 400, .h = 300 };
+    var box: Box = .{ .rect = clip, .clip = clip, .content = .{ 400, 900 } };
+    try std.testing.expect(locateRect(&node, &box) == null);
+    box.away = true;
+    const inner = locateRect(&node, &box).?;
+    try fixtures.expectRect(.{ .x = 370, .y = 280, .w = 32, .h = 32 }, inner);
+    try std.testing.expect(inner.x + inner.w <= barThumb(&node, &box, 1).?.x);
+    box.rect.w = 370;
+    const beside = locateRect(&node, &box).?;
+    try fixtures.expectRect(.{ .x = 378, .y = 280, .w = 32, .h = 32 }, beside);
+    const thumb = barThumb(&node, &box, 1).?;
+    try std.testing.expect(beside.x >= thumb.x + thumb.w);
+    var said = node;
+    said.label = "Back";
+    try fixtures.expectRect(.{ .x = 232, .y = 292, .w = 120, .h = 20 }, locateRect(&said, &box).?);
 }
 
 test "a see-through popup blurs what is behind it, an opaque popup draws no blur" {
