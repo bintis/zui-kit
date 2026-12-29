@@ -424,6 +424,7 @@ pub const Driver = struct {
             if (d.ready and d.interact.down) {
                 _ = d.interact.heldDown(zoom, d.interact.input_ns +| std.time.ns_per_ms);
             } else if (d.ready and zoom != d.painter.zoom) {
+                for (&d.interact.point) |*at| at.* *= d.painter.zoom / zoom;
                 d.painter.zoom = zoom;
                 d.onEvent(.{ .resize = d.window.size() });
             }
@@ -897,7 +898,8 @@ pub const Driver = struct {
         d.aside = d.aside and event == .motion;
         if (d.aside) d.armRelease(d.releaseMs());
         const hovered = d.interact.hover_ns != 0;
-        const steps = d.painter.moving() or d.painter.shown.step_ns != never;
+        const waits = d.painter.turns or d.painter.shown.step_ns != never;
+        const steps = d.painter.moving() or waits;
         if (event == .motion and !d.interact.down and steps and d.images.last != .hover) {
             d.interact.hover_ns = units.clock(.MONOTONIC);
             d.window.draw_now = true;
@@ -1013,6 +1015,7 @@ pub const Driver = struct {
             units.meter.submit_ns = 0;
         }
         d.settle(d.interact.paint(), begun, ns);
+        if (d.fit_content and composes) i.rehover(d.event_arena.allocator());
         d.widened = d.widened and !composes;
         const end_ns = units.clock(.MONOTONIC);
         if (d.painter.shown.drawn) i.readAhead() else d.idle = .{ ns, end_ns };
@@ -1197,7 +1200,9 @@ pub const Driver = struct {
         if (pending) d.interact.arrival = true;
         const asked = d.interact.arrival or d.interact.owed;
         const again = d.stale or asked or d.painter.moving();
-        const step_ns = d.painter.shown.step_ns +| ns;
+        const paced_ns = d.pacer.turnNs(ns, d.callbackNs(), d.layout.lead_ns);
+        const turn_ns = if (d.painter.turns) paced_ns else never;
+        const step_ns = @min(d.painter.shown.step_ns +| ns, turn_ns);
         if (!d.painter.moving()) d.due_ns = @min(d.due_ns, step_ns);
         if (@min(d.due_ns, d.painter.due_ns) != never) d.events.armAt(d.change_timer, ns);
         const going = d.painter.moving() or @min(step_ns, d.painter.due_ns) != never;
@@ -1688,6 +1693,16 @@ test "a press, and a move in a motion, draws at once, frames wait, a press close
         d.settle(true, touch.input_ns, touch.input_ns);
         try std.testing.expectEqual(why != .hover, d.rested);
     }
+    for ([_]u64{ 240, 60 }, [_]u64{ 15, 4 }) |rate, count| {
+        lay.lead_ns = std.time.ns_per_s / rate;
+        painter.shown.step_ns, painter.turns = .{ never, true };
+        d.due_ns, win.frame_wanted = .{ never, false };
+        const begun = units.clock(.MONOTONIC);
+        d.settle(true, begun, begun);
+        try std.testing.expect(!win.frame_wanted);
+        try std.testing.expectEqual(d.pacer.beat_ns + count * lay.lead_ns, d.due_ns);
+    }
+    painter.turns = false;
     painter.shown.step_ns, d.due_ns = .{ never, never };
     touch.input_ns += 1;
     const paced_ns = d.pacer.at_ns;
@@ -1727,15 +1742,17 @@ test "a press, and a move in a motion, draws at once, frames wait, a press close
     try std.testing.expect(d.paintAhead(units.clock(.MONOTONIC)));
     try std.testing.expect(page.fresh and !touch.stale and !d.stale and !painter.ahead);
     try std.testing.expectEqual(frames, painter.canvas.atlas.textures.frame);
-    const Case = struct { more: bool, step_ns: u64, last: interact_module.Images.Why, asks: bool };
+    const Why = interact_module.Images.Why;
+    const Case = struct { more: bool, step_ns: u64, last: Why, asks: bool, turns: bool = false };
     for ([_]Case{
+        .{ .more = false, .step_ns = never, .last = .motion, .asks = true, .turns = true },
         .{ .more = false, .step_ns = never, .last = .motion, .asks = false },
         .{ .more = true, .step_ns = never, .last = .motion, .asks = true },
         .{ .more = false, .step_ns = std.time.ns_per_ms, .last = .paint, .asks = true },
         .{ .more = true, .step_ns = never, .last = .hover, .asks = false },
     }) |case| {
         painter.shown.more, painter.shown.step_ns = .{ case.more, case.step_ns };
-        d.images.last, touch.hover_ns = .{ case.last, 0 };
+        d.images.last, touch.hover_ns, painter.turns = .{ case.last, 0, case.turns };
         win.draw_now, win.frame_wanted = .{ false, false };
         d.onEvent(.{ .motion = .{ .x = 4, .y = 4 } });
         try std.testing.expectEqual(case.asks, win.draw_now and win.frame_wanted);

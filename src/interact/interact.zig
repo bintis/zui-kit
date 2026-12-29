@@ -16,6 +16,7 @@ const kbd = @import("keys.zig");
 const tch = @import("touch.zig");
 const ted = @import("edit.zig");
 pub const history = @import("history.zig");
+pub const rails = @import("bars.zig");
 pub const History = history.History;
 pub const selection = @import("selection.zig");
 pub const Selection = selection.Selection;
@@ -58,9 +59,10 @@ pub const Scene = struct {
     list: []const Node,
     boxes: []const Box,
     frames: []const layout.Frame = &.{},
-    host: ?struct { scene: u32, id: []const u8 } = null,
+    host: ?Slot = null,
     shape: Shape = .{},
 };
+pub const Slot = struct { scene: u32 = 0, id: []const u8 = "" };
 pub const Rim = enum { none, start, end };
 pub const Shape = struct {
     round: f32 = 0,
@@ -332,6 +334,8 @@ pub const Interact = struct {
     wheel: ?struct { at: [2]f32, on: ?Hit } = null,
     hover: ?Ref = null,
     hover_ns: u64 = 0,
+    over: bool = false,
+    bars: rails.Bars = .{},
     glided_ns: u64 = 0,
     tip: struct { id: u64 = 0, text: []const u8 = "" } = .{},
     press: ?Ref = null,
@@ -434,6 +438,7 @@ pub const Interact = struct {
         if (scenes.len == 0) return;
         i.stamp +%= 1;
         ted.refresh(i);
+        ted.spring(i);
         if (i.drag.axis != null and !i.layout.stale) if (i.findRef(i.press)) |h| {
             ptr.barAt(i, h, false, 1);
             if (i.layout.stale) i.redraw();
@@ -579,7 +584,10 @@ pub const Interact = struct {
         }
         var lost = false;
         switch (e) {
-            .motion => |p| ptr.motion(i, arena, p),
+            .motion => |p| {
+                i.over = true;
+                ptr.motion(i, arena, p);
+            },
             .press => |p| ptr.press(i, arena, p),
             .release => |p| {
                 const tracks = i.hover != null or i.press == null;
@@ -588,6 +596,8 @@ pub const Interact = struct {
             },
             .leave => {
                 if (!i.down) i.drag.head = null;
+                i.over = false;
+                _ = rails.light(i, null);
                 i.tip = .{};
                 i.setHover(null);
             },
@@ -922,16 +932,44 @@ pub const Interact = struct {
         const old = i.hover;
         const scene: u32 = if (h) |v| i.scenes[v.s].id else 0;
         const id: ?[]const u8 = if (h) |v| i.scenes[v.s].list[v.n].id else null;
-        const same = if (id) |v| is(old, scene, v) else old == null;
+        const to = i.partner(h);
+        const same = if (id) |v|
+            is(old, scene, v) and i.layout.host.scene == to.scene and
+                std.mem.eql(u8, i.layout.host.id, to.id)
+        else
+            old == null;
         if (same) return;
         i.win.draw_now = true;
         i.hover_ns = if (h != null) units.clock(.MONOTONIC) else 0;
-        const host = if (h) |v| i.scenes[v.s].host else null;
-        i.layout.mark(&i.layout.host, if (host) |x| x.scene else 0, if (host) |x| x.id else null);
+        i.layout.mark(&i.layout.host, to.scene, to.id);
         i.redraw();
         if (old) |r| i.layout.mark(&i.layout.hover, r.scene, null);
         i.assign(&i.hover, scene, id);
         if (id != null) i.layout.mark(&i.layout.hover, scene, id);
+    }
+
+    pub fn slotOf(i: *const Interact, h: Hit) ?Hit {
+        const slot = i.scenes[h.s].host orelse return null;
+        return i.find(slot.scene, slot.id);
+    }
+
+    fn partner(i: *const Interact, h: ?Hit) Slot {
+        const on = h orelse return .{};
+        const sc = i.scenes[on.s];
+        if (sc.host) |slot| return slot;
+        for (i.scenes) |guest| {
+            const slot = guest.host orelse continue;
+            if (slot.scene != sc.id or guest.list[0].widget != .gesture) continue;
+            const at = i.find(slot.scene, slot.id) orelse continue;
+            if (besides(sc, at.n, on.n)) return .{ .scene = guest.id, .id = guest.list[0].id };
+        }
+        return .{};
+    }
+
+    pub fn rehover(i: *Interact, arena: Allocator) void {
+        if (!i.over or i.down) return;
+        if (i.findRef(i.hover)) |h| return i.setHover(h);
+        ptr.motion(i, arena, .{ .x = i.point[0], .y = i.point[1] });
     }
 };
 
@@ -1368,6 +1406,125 @@ test "a release finds the hover again for the place of the pointer" {
         try std.testing.expectEqual(leaves, i.hover_ns != 0);
         try std.testing.expectEqual(leaves, win.draw_now and win.frame_wanted);
     }
+}
+
+test "a pointer over a framed slot shows the controls of the frame and of the page in the slot" {
+    const gpa = std.testing.allocator;
+    const rows = @import("../layout/list.zig");
+    const fade: types.Motion = .{ .hover = .{ .ancestor = true, .opacity = .{ 0, 1 } } };
+    const veiled: types.Style = .{ .motion = &fade };
+    const still: types.Widget =
+        .{ .gesture = .{ .pointer = false, .wheel = false, .keyboard = false } };
+    const close: types.Widget = .{ .drag_region = .{ .target = .close } };
+    var frame = [_]Node{
+        fixtures.node("stack", .container, &fixtures.plain),
+        fixtures.node("bar", still, &fixtures.plain),
+        fixtures.node("player.bar", .container, &fixtures.plain),
+        fixtures.node("bar-over", .container, &veiled),
+        fixtures.node("close", close, &fixtures.plain),
+        fixtures.node("panel", still, &fixtures.plain),
+        fixtures.node("player.list", .container, &fixtures.plain),
+        fixtures.node("panel-over", .container, &veiled),
+    };
+    var bar = [_]Node{
+        fixtures.node("session-bar", still, &fixtures.plain),
+        fixtures.node("words", .{ .text = "" }, &fixtures.plain),
+        fixtures.node("play-over", .container, &veiled),
+        fixtures.button("play"),
+    };
+    var list = [_]Node{
+        fixtures.node("session-list", .container, &fixtures.plain),
+        fixtures.node("count", .{ .text = "" }, &fixtures.plain),
+    };
+    const parents = [_]u32{ types.none, 0, 1, 1, 3, 0, 5, 5 };
+    for (&frame, parents, [_]u32{ 8, 5, 3, 5, 5, 8, 7, 8 }) |*n, up, end| {
+        n.parent, n.end = .{ up, end };
+    }
+    for (&bar, [_]u32{ types.none, 0, 0, 2 }, [_]u32{ 4, 2, 4, 4 }) |*n, up, end| {
+        n.parent, n.end = .{ up, end };
+    }
+    list[0].end, list[1].parent, list[1].end = .{ 2, 0, 2 };
+    const whole = fixtures.box(0, 0, 100, 40, 0);
+    const lower = fixtures.box(0, 60, 100, 40, 0);
+    const frame_boxes = [_]Box{
+        fixtures.box(0, 0, 100, 100, 0),
+        whole,
+        whole,
+        fixtures.box(0, 0, 100, 40, 1000),
+        fixtures.box(80, 0, 10, 10, 1000),
+        fixtures.box(0, 50, 100, 50, 0),
+        lower,
+        fixtures.box(0, 50, 100, 10, 1000),
+    };
+    const bar_boxes = [_]Box{
+        whole,
+        fixtures.box(0, 0, 50, 20, 0),
+        whole,
+        fixtures.box(60, 20, 20, 20, 0),
+    };
+    const list_boxes = [_]Box{ lower, fixtures.box(0, 80, 50, 10, 0) };
+    var stub: ptr.Stub = .{ .rules = &.{.{ .id = "play", .event = .press, .act = .call }} };
+    const on = stub.handler();
+    const scenes = [_]Scene{
+        .{ .id = 1, .handler = on, .list = &frame, .boxes = &frame_boxes },
+        .{
+            .id = 2,
+            .handler = on,
+            .list = &bar,
+            .boxes = &bar_boxes,
+            .host = .{ .scene = 1, .id = "player.bar" },
+        },
+        .{
+            .id = 3,
+            .handler = on,
+            .list = &list,
+            .boxes = &list_boxes,
+            .host = .{ .scene = 1, .id = "player.list" },
+        },
+    };
+    var events: @import("loop").Loop = try .init(gpa, .{});
+    defer events.deinit();
+    var win = try fixtures.idleWindow(&events);
+    var l: layout.Layout = .{ .gpa = gpa, .texts = undefined };
+    var i = fixtures.interact(gpa, .{ .win = &win, .layout = &l });
+    defer {
+        i.assign(&i.hover, 0, null);
+        for ([_][]u8{ l.hover.id, l.host.id }) |id| gpa.free(id);
+    }
+    var state = std.heap.ArenaAllocator.init(gpa);
+    defer state.deinit();
+    const arena = state.allocator();
+    const lit = struct {
+        fn lit(at: *const layout.Layout, sc: Scene, id: []const u8) bool {
+            var c: layout.Ctx = undefined;
+            c.all, c.hover = .{ sc.list, rows.hoverOf(at, sc.id, sc.list) };
+            return c.hovered(rows.indexOf(sc.list, id), true);
+        }
+    }.lit;
+    for ([_]struct { at: [2]f32, bar: bool = false, panel: bool = false }{
+        .{ .at = .{ 10, 10 }, .bar = true },
+        .{ .at = .{ 70, 30 }, .bar = true },
+        .{ .at = .{ 85, 5 }, .bar = true },
+        .{ .at = .{ 95, 35 }, .bar = true },
+        .{ .at = .{ 50, 45 } },
+        .{ .at = .{ 50, 55 }, .panel = true },
+        .{ .at = .{ 10, 85 }, .panel = true },
+        .{ .at = .{ 90, 95 }, .panel = true },
+    }) |case| {
+        for ([_]usize{ scenes.len, 0, 1 }) |early| {
+            i.event(arena, .leave);
+            i.scenes = scenes[0..early];
+            i.event(arena, .{ .motion = .{ .x = case.at[0], .y = case.at[1] } });
+            i.scenes = &scenes;
+            i.rehover(arena);
+            try std.testing.expectEqual(case.bar, lit(&l, scenes[0], "bar-over"));
+            try std.testing.expectEqual(case.bar, lit(&l, scenes[1], "play-over"));
+            try std.testing.expectEqual(case.panel, lit(&l, scenes[0], "panel-over"));
+        }
+    }
+    i.event(arena, .leave);
+    i.rehover(arena);
+    try std.testing.expect(i.hover == null and !lit(&l, scenes[0], "bar-over"));
 }
 
 test "a point is tested at the place where a hover lift draws the tile" {

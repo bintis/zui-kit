@@ -98,6 +98,7 @@ test {
     _ = @import("interact/edit.zig");
     _ = @import("interact/history.zig");
     _ = @import("interact/selection.zig");
+    _ = @import("interact/bars.zig");
     _ = @import("interact/damage.zig");
     if (comptime features.active.glass) _ = glass;
     if (comptime features.active.glass) _ = presets;

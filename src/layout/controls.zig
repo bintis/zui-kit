@@ -35,6 +35,8 @@ const plain: types.Paint = .{};
 const line_height = tokens.font.line_height;
 const bullet = "\u{2022}";
 const focus_line: f32 = 1.5;
+const popup_blur: f32 = 48;
+const popup_tone: [2]f32 = .{ 1.6, 1 };
 
 fn paintOf(n: *const Node) *const types.Paint {
     return n.style.paint orelse &plain;
@@ -390,11 +392,12 @@ pub fn locateRect(n: *const Node, box: *const Box) ?Rect {
     return .{ .x = v.x + v.w - 148, .y = v.y + v.h - 28, .w = 120, .h = 20 };
 }
 
-pub fn bars(p: *Painter, texts: *text.Text, n: *const Node, box: *const Box, tag: ?u32) void {
-    if (tag) |frame| {
-        p.group(frame, null, 0, .{ 1, 0, 0, 1, 0, 0 }, null);
-        const ink = dim(n.style.foreground, 0.14);
-        for (0..2) |a| if (barThumb(n, box, a)) |t| p.fill(t, @splat(2), ink);
+pub const Bar = struct { tag: u32, ink: units.Color };
+
+pub fn bars(p: *Painter, texts: *text.Text, n: *const Node, box: *const Box, shown: ?Bar) void {
+    if (shown) |bar| {
+        p.group(bar.tag, null, 0, .{ 1, 0, 0, 1, 0, 0 }, null);
+        for (0..2) |a| if (barThumb(n, box, a)) |t| p.fill(t, @splat(2), bar.ink);
         p.restore();
     }
     const r = locateRect(n, box) orelse return;
@@ -485,6 +488,19 @@ fn arrow(p: *Painter, n: *const Node, r: Rect) void {
 pub fn iconOf(p: *Painter, n: *const Node, r: Rect) void {
     if (n.widget != .image) emblem(p, n, r, n.style.foreground);
     arrow(p, n, r);
+}
+
+fn popupPlate(p: *Painter, s: *const types.Style, r: Rect) void {
+    const round: @Vector(4, f32) = @splat(tokens.radius.xl);
+    if (s.background[3] == 0) {
+        p.shadow(r, round, tokens.shadow.dark.float);
+        if (p.theme.popover[3] < 1) {
+            p.layerBegin(r, tokens.radius.xl, popup_tone);
+            p.layerEnd(@splat(0), 0, popup_blur * p.blur_scale);
+        }
+        p.fill(r, round, p.theme.popover);
+    }
+    if (s.border == 0) p.outline(r, round, p.theme.border, 1);
 }
 
 pub fn draw(
@@ -613,14 +629,7 @@ pub fn draw(
             p.fill(dot, @splat(size / 2), dim(knob, seen));
         },
         .choice, .menu => arrow(p, n, r),
-        .popup => |w| {
-            const round: @Vector(4, f32) = @splat(tokens.radius.xl);
-            if (w.open and !poured and s.background[3] == 0) {
-                p.shadow(r, round, tokens.shadow.dark.float);
-                p.fill(r, round, p.theme.popover);
-            }
-            if (w.open and !poured and s.border == 0) p.outline(r, round, p.theme.border, 1);
-        },
+        .popup => |w| if (w.open and !poured) popupPlate(p, s, r),
         .text_input => |w| editField(p, texts, n, box, state, edit, w.secret),
         .text_area => editField(p, texts, n, box, state, edit, false),
         .custom => |w| w.draw(w.context, p, texts, r, state),
@@ -857,6 +866,36 @@ test "a scroll bar thumb follows the scroll offset 3 px inside the edge, hides w
     const hidden: types.Style = .{ .scroll_y = true, .hide_scroll_bar = true };
     box.content = .{ 50, 400 };
     try std.testing.expect(barThumb(&fixtures.node("", .container, &hidden), &box, 1) == null);
+}
+
+test "a see-through popup blurs what is behind it, an opaque popup draws no blur" {
+    const node = fixtures.node("menu", fixtures.popup(true), &fixtures.plain);
+    const box = fixtures.box(10, 10, 80, 60, 0);
+    var painter: Painter = .{
+        .gpa = std.testing.allocator,
+        .canvas = undefined,
+        .scene = undefined,
+        .arena = .init(std.testing.allocator),
+        .trace = false,
+        .depth = 1,
+    };
+    defer painter.arena.deinit();
+    for ([_]f32{ 1, 0.78 }) |alpha| {
+        painter.theme.popover[3] = alpha;
+        painter.layers[0].clearRetainingCapacity();
+        draw(&painter, undefined, 1, &.{node}, &.{box}, 0, .{}, null);
+        var blurs: usize = 0;
+        for (painter.layers[0].items) |op| if (op == .push) {
+            const g = op.push.group;
+            if (g.backdrop_blur == 0) continue;
+            blurs += 1;
+            try std.testing.expectEqual(popup_blur, g.backdrop_blur);
+            try std.testing.expectEqual(popup_tone, g.tone);
+            try fixtures.expectRect(box.rect, g.clip.?.rect);
+            try std.testing.expectEqual(tokens.radius.xl, g.clip.?.radius);
+        };
+        try std.testing.expectEqual(@as(usize, @intFromBool(alpha < 1)), blurs);
+    }
 }
 
 test "composeEdit and arena selection handle > 2048 bytes with IME preedit without truncation" {

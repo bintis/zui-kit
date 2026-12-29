@@ -75,7 +75,7 @@ fn isRegion(n: *const root.Node) bool {
 }
 
 fn isSource(n: *const root.Node) bool {
-    return if (n.style.drag_drop) |d| d.source else false;
+    return if (n.style.drag_drop) |d| d.source and d.group.len != 0 else false;
 }
 
 fn isFiles(n: *const root.Node) bool {
@@ -91,6 +91,10 @@ fn focusable(n: *const root.Node) bool {
 }
 
 pub const focusableNode = focusable;
+
+fn hovers(n: *const root.Node) bool {
+    return focusable(n) or (n.enabled and n.widget == .gesture);
+}
 
 fn far(a: [2]f32, b: [2]f32, d: f32) bool {
     return @abs(a[0] - b[0]) > d or @abs(a[1] - b[1]) > d;
@@ -272,7 +276,7 @@ pub fn barAt(i: *Interact, h: Hit, pressed: bool, slack: f32) void {
     i.layout.scrollTo(sc.id, sc.list[h.n].id, to, units.clock(.MONOTONIC));
 }
 
-fn barUnder(i: *const Interact, from: Hit) ?struct { Hit, ?u1 } {
+pub fn barUnder(i: *const Interact, from: Hit) ?struct { Hit, ?u1 } {
     var b = from;
     while (true) {
         const sc = i.scenes[b.s];
@@ -322,6 +326,17 @@ pub fn press(i: *Interact, arena: Allocator, p: window.Pointer) void {
         _ = kbd.press(i, arena, o);
         if (p.button != 3) return;
     };
+    if (p.button > 3) {
+        _ = i.sink.key(i.sink.context, .{
+            .sym = window.side_keys[p.button - 4],
+            .code = 0,
+            .text = "",
+            .down = true,
+            .repeated = false,
+            .modifiers = p.modifiers,
+        });
+        return;
+    }
     var h = i.hit(i.point) orelse {
         if (p.button == 1) i.focus(0, null);
         return;
@@ -733,7 +748,7 @@ fn dragMove(i: *Interact, arena: Allocator) void {
         i.drag.after = switch (sc.list[h.n].style.drag_drop.?.target.?) {
             .vertical => i.point[1] > r.y + r.h / 2,
             .horizontal => i.point[0] > r.x + r.w / 2,
-            .end => true,
+            .end, .into => true,
         };
         i.assign(&i.drag.drop, sc.id, sc.list[h.n].id);
         i.redraw();
@@ -747,7 +762,7 @@ pub fn motion(i: *Interact, arena: Allocator, p: window.Pointer) void {
     i.point = .{ p.x, p.y };
     if (!i.down) {
         i.tip = .{};
-        const h = i.hit(i.point) orelse {
+        const h = root.rails.light(i, i.hit(i.point)) orelse {
             i.drag.head = null;
             return i.hoverTo(null);
         };
@@ -755,7 +770,7 @@ pub fn motion(i: *Interact, arena: Allocator, p: window.Pointer) void {
         const knob = isRange(&sc.list[h.n]) and i.interactive(h, .edit);
         const t = if (knob) h else i.target(h, &pressable);
         const enters = if (t) |v| !Interact.is(i.hover, sc.id, sc.list[v.n].id) else false;
-        i.hoverTo(t orelse i.target(h, &.{.drag}) orelse ancestor(i, h, focusable));
+        i.hoverTo(t orelse i.target(h, &.{.drag}) orelse ancestor(i, h, hovers) orelse i.slotOf(h));
         const found = heading(i, h, i.point);
         const head = if (found) |f| f.head else null;
         if (i.hover != null and !std.meta.eql(head, i.drag.head)) i.repaint();
@@ -822,7 +837,7 @@ pub fn scrollFrom(i: *Interact, from: Hit, delta: [2]f32, step: ?[2]f32) bool {
         const scrolls = node.style.scroll_x or node.style.scroll_y or sheet;
         if (scrolls and i.layout.scrollBy(sc.id, node.id, delta, step, units.clock(.MONOTONIC))) {
             i.follow();
-            i.setHover(null);
+            i.setHover(i.slotOf(h));
             return true;
         }
         if (node.parent == types.none or node.widget == .popup) return false;

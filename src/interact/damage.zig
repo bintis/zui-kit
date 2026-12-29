@@ -307,7 +307,7 @@ fn reach(i: *root.Interact, sc: root.Scene, stack: *Stack, n: usize, frame: u32)
     }
 }
 
-fn scrolls(node: *const Node) bool {
+pub fn scrolls(node: *const Node) bool {
     return node.style.scroll_x or node.style.scroll_y or node.widget == .popup;
 }
 
@@ -355,11 +355,8 @@ fn drawBar(i: *root.Interact, sc: root.Scene, stack: *Stack, n: usize) void {
     reach(i, sc, stack, n, box.frame);
     i.painter.save();
     if (box.local.w < layout.unbounded.w) i.painter.clip(box.local, 0);
-    const e = i.layout.find(sc.id, node.id);
-    const glides = if (e) |m| m.glide[0].active or m.glide[1].active else false;
-    const shows = i.layout.touch.hover or i.touch.mode == .scroll or glides;
-    const tag = if (shows) i.layout.barTag(sc.id, node.id) else null;
-    controls.bars(i.painter, i.texts, node, box, tag);
+    if (node.widget == .popup) i.painter.clip(box.rect, tokens.radius.xl);
+    controls.bars(i.painter, i.texts, node, box, root.rails.shown(i, sc.id, node));
     i.painter.restore();
 }
 
@@ -623,15 +620,21 @@ fn dragLine(i: *root.Interact) void {
     const h = i.findRef(i.drag.drop) orelse return;
     const sc = i.scenes[h.s];
     const b = sc.boxes[h.n].rect;
-    const vertical = sc.list[h.n].style.drag_drop.?.target.? == .vertical;
+    const target = sc.list[h.n].style.drag_drop.?.target.?;
+    i.painter.save();
+    defer i.painter.restore();
+    i.painter.clip(sc.boxes[h.n].clip, 0);
+    if (target == .into) {
+        const radii: @Vector(4, f32) = @splat(sc.list[h.n].style.radius);
+        i.painter.fill(b, radii, controls.dim(i.painter.theme.accent, 0.1));
+        return i.painter.outline(b, radii, i.painter.theme.accent_line, 1);
+    }
+    const vertical = target == .vertical;
     const line: Rect = if (vertical)
         .{ .x = b.x, .y = if (i.drag.after) b.y + b.h - 1 else b.y - 1, .w = b.w, .h = 2 }
     else
         .{ .x = if (i.drag.after) b.x + b.w - 1 else b.x - 1, .y = b.y, .w = 2, .h = b.h };
-    i.painter.save();
-    i.painter.clip(sc.boxes[h.n].clip, 0);
     i.painter.fill(line, @splat(0), sc.list[h.n].style.foreground);
-    i.painter.restore();
 }
 
 const tiers = [_][2]i32{
@@ -698,6 +701,7 @@ pub fn paintAll(i: *root.Interact) bool {
     for (i.layout.motions.items) |m| p.animate(m) catch {};
     p.scene = p.canvas.scene(0);
     p.scene.begin();
+    if (!i.down) i.bars = root.rails.under(i, if (i.over) i.hit(i.point) else null);
     var tops: [32]i32 = @splat(std.math.maxInt(i32));
     for (pages[0..@min(pages.len, tops.len)], 0..) |sc, s| {
         tops[s] = std.math.minInt(i32);

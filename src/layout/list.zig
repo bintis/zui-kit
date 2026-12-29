@@ -590,6 +590,16 @@ fn alike(all: []const types.Node, m: *const types.Node, n: *const types.Node) bo
     return std.mem.eql(u8, m.label, n.label) and std.mem.eql(u8, m.language, n.language);
 }
 
+pub fn cutScroll(c: *const layout.Ctx, kids: []const u32, frames: []units.Rect, over: f32) f32 {
+    var left = over;
+    for (kids, frames, 1..) |kid, *f, rest| if (c.all[kid].style.scroll_y) {
+        const less = @min(f.h, left);
+        f.h, left = .{ f.h - less, left - less };
+        for (frames[rest..]) |*under| under.y -= less;
+    };
+    return left;
+}
+
 pub fn lend(c: *layout.Ctx, a: u32, b: u32) void {
     const ends = [2]u32{ c.all[a].end, c.all[b].end };
     const focus = c.sc.focus;

@@ -1374,6 +1374,7 @@ pub const Ctx = struct {
         const below = @max(0, lim.h - anchor.y - anchor.h);
         const room = @max(below, anchor.y - 8);
         if (!beside and anchor.w > 1 and anchor.h > 1 and room > 0) h = @min(h, room);
+        if (!sheet) extent = h + list.cutScroll(c, k, frames, extent - h);
         const edge = @min(8, @max(0, (lim.w - w) / 2));
         const rise = @min(8, @max(0, (lim.h - h) / 2));
         const up = !beside and h > below and anchor.y >= h;
@@ -1855,10 +1856,6 @@ pub const Layout = struct {
 
     pub fn find(l: *const Layout, scene: u32, id: []const u8) ?*Entry {
         return (l.scenes.getPtr(scene) orelse return null).map.getPtr(hash(0, id));
-    }
-
-    pub fn barTag(l: *const Layout, scene: u32, id: []const u8) u32 {
-        return (l.find(scene, id) orelse return 0).tags[1];
     }
 
     pub const eyed = list.eyed;

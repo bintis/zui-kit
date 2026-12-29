@@ -215,6 +215,26 @@ pub fn lead(c: *zui.Canvas, now_ns: u64) void {
     };
 }
 
+pub fn turning(c: *const zui.Canvas, now_ns: u64) ?u64 {
+    var due_ns: u64 = never;
+    var turns = false;
+    for (&c.scenes) |*s| for (s.owned.items) |*o| {
+        if (o.track.repeat != 0 and !o.track.rested())
+            due_ns = @min(due_ns, o.track.dueNs(now_ns));
+        const moves = o.property == .scale or o.property == .translation;
+        if (turns or o.track.repeat != 0 or !moves) continue;
+        const nodes = s.now.nodes.items;
+        for (nodes, 0..) |*n, at| {
+            if (n.tag != o.tag) continue;
+            const b = n.bounds orelse continue;
+            const rest = s.now.node(n.parent).delta;
+            turns = s.shown(nodes, @intCast(at), rest, n.mask, b) != null;
+            if (turns) break;
+        }
+    };
+    return if (turns) due_ns else null;
+}
+
 pub fn wait(c: *const zui.Canvas, now_ns: u64, ground: zui.Color) ?Wait {
     var held: Wait = .{ .mark = markOf(c) };
     var step_ns: u64 = never;
@@ -378,6 +398,49 @@ test "a fade over an unknown ground, of two plates or with a shift takes each re
         _ = s.advance(1);
         const held = wait(c, 1, .{ 0, 0, 0, case.alpha });
         try std.testing.expectEqual(index == 0, held != null);
+    }
+}
+
+test "a loop that moves or scales a shape in sight turns, and the end of a fade comes first" {
+    var heap: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer heap.deinit();
+    const c = try fixtures.canvas(heap.allocator(), .{ .width = 100, .height = 50, .scale = 1 });
+    const s = c.scene(0);
+    const Case = struct { property: zui.Property, repeat: u16, x: f32 = 10, turns: bool };
+    for ([_]Case{
+        .{ .property = .scale, .repeat = 0, .turns = true },
+        .{ .property = .translation, .repeat = 0, .turns = true },
+        .{ .property = .opacity, .repeat = 0, .turns = false },
+        .{ .property = .scale, .repeat = 1, .turns = false },
+        .{ .property = .scale, .repeat = 0, .x = 400, .turns = false },
+    }, 1..) |case, tag| {
+        s.begin();
+        s.push(9, .{ .clip = .{ .rect = .{ .w = 100, .h = 50 }, .radius = 0 } });
+        s.push(@intCast(tag), .{});
+        s.item(0, filled(.{ .x = case.x, .y = 10, .w = 2, .h = 14 }, 200, 1));
+        s.pop();
+        s.pop();
+        s.end();
+        s.owned.clearRetainingCapacity();
+        try s.animate(@intCast(tag), .{
+            .property = case.property,
+            .from = .{ 1, 0.3 },
+            .to = .{ 1, 1 },
+            .duration_ms = 400,
+            .curve = css,
+            .repeat = case.repeat,
+            .alternate = true,
+        }, 1);
+        try s.animate(@intCast(tag), .{
+            .property = .opacity,
+            .from = .{ 0.5, 0.5 },
+            .to = .{ 1, 1 },
+            .duration_ms = 200,
+            .curve = css,
+        }, 1);
+        _ = s.advance(1);
+        const due_ns: ?u64 = if (case.turns) 200 * std.time.ns_per_ms else null;
+        try std.testing.expectEqual(due_ns, turning(c, 1));
     }
 }
 

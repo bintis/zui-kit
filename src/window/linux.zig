@@ -1133,6 +1133,8 @@ fn pointerButton(
         0x110 => 1,
         0x112 => 2,
         0x111 => 3,
+        0x113, 0x116 => 4,
+        0x114, 0x115 => 5,
         else => return,
     };
     const pt = pointerAt(win, number);
