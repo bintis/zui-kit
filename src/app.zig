@@ -1204,9 +1204,7 @@ pub const Driver = struct {
         const turn_ns = if (d.painter.turns) paced_ns else never;
         const step_ns = @min(d.painter.shown.step_ns +| ns, turn_ns);
         if (!d.painter.moving()) d.due_ns = @min(d.due_ns, step_ns);
-        const next_ns = @min(d.due_ns, d.painter.due_ns);
-        const alone = d.host.timed == null and d.tip_tracker.due_ms == 0;
-        if (next_ns != never) d.events.armAt(d.change_timer, if (alone) next_ns else ns);
+        if (@min(d.due_ns, d.painter.due_ns) != never) d.events.armAt(d.change_timer, ns);
         const going = d.painter.moving() or @min(step_ns, d.painter.due_ns) != never;
         d.text.fonts.releaseInked(going or again);
         d.restAgain(ns, going, again or late);
