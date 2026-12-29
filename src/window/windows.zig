@@ -201,6 +201,7 @@ pub const Window = struct {
     instance: ?H = null,
     hwnd: H = undefined,
     created: bool = false,
+    live: bool = false,
     timer: ?H = null,
     watcher: loop.Watcher = .{},
     tick: ?loop.Timer = null,
@@ -266,6 +267,7 @@ pub const Window = struct {
             gpa.destroy(w);
             return error.Unavailable;
         };
+        w.live = true;
         return w;
     }
 
@@ -637,7 +639,7 @@ pub const Window = struct {
     }
 
     fn emit(w: *Window, event: api.Event) void {
-        w.sink.event(w.sink.context, event);
+        if (w.live) w.sink.event(w.sink.context, event);
     }
 
     fn style(w: *const Window) u32 {
