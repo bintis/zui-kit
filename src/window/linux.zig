@@ -948,6 +948,8 @@ const token_listener = listener(c.struct_xdg_activation_token_v1_listener, .{ .d
 
 fn seatCaps(data: ?*anyopaque, seat: ?*c.struct_wl_seat, caps: u32) callconv(.c) void {
     const win = self(data);
+    const has = [_]bool{ caps & 1 != 0, caps & 2 != 0, caps & 4 != 0 };
+    std.log.scoped(.window).info("seat: pointer {}, keyboard {}, touch {}", .{ has[0], has[1], has[2] });
     if (caps & 1 != 0 and win.pointer == null) {
         win.pointer = c.wl_seat_get_pointer(seat);
         _ = c.wl_pointer_add_listener(win.pointer, &pointer_listener, win);
