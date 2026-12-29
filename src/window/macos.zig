@@ -405,6 +405,8 @@ pub const Window = struct {
         send(void, w.window, "setContentMinSize:", .{min_pt});
     }
 
+    pub fn confine(_: *Window, _: bool) void {}
+
     pub fn setMaximizeRect(_: *Window, _: ?[4]f32, _: bool) void {}
 
     pub fn appearance(w: *const Window) api.Appearance {

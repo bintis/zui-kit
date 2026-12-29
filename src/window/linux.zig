@@ -90,6 +90,9 @@ pub const Window = struct {
     cursor_manager: ?*c.struct_wp_cursor_shape_manager_v1 = null,
     cursor_device: ?*c.struct_wp_cursor_shape_device_v1 = null,
     cursor_shape: w.CursorShape = .default,
+    constraints: ?*c.struct_zwp_pointer_constraints_v1 = null,
+    confined: ?*c.struct_zwp_confined_pointer_v1 = null,
+    confine_wanted: bool = false,
     pointer_serial: u32 = 0,
     layer_shell: ?*c.struct_zwlr_layer_shell_v1 = null,
     effects: ?*c.struct_ext_background_effect_manager_v1 = null,
@@ -241,6 +244,8 @@ pub const Window = struct {
         input_method.deinit(win);
         panel.deinit(win);
         if (win.token) |t| c.xdg_activation_token_v1_destroy(t);
+        if (win.confined) |held| c.zwp_confined_pointer_v1_destroy(held);
+        if (win.constraints) |m| c.zwp_pointer_constraints_v1_destroy(m);
         if (win.cursor_device) |d| c.wp_cursor_shape_device_v1_destroy(d);
         if (win.cursor_manager) |m| c.wp_cursor_shape_manager_v1_destroy(m);
         if (win.effect) |e| c.ext_background_effect_surface_v1_destroy(e);
@@ -539,6 +544,33 @@ pub const Window = struct {
         win.applyCursor();
     }
 
+    pub fn confine(win: *Window, on: bool) void {
+        win.confine_wanted = on;
+        if (on and win.constraints == null) std.log.scoped(.window).warn(
+            "the compositor has no pointer constraints, the pointer can leave the window",
+            .{},
+        );
+        win.applyConfine();
+        win.flush();
+    }
+
+    fn applyConfine(win: *Window) void {
+        if (win.confine_wanted == (win.confined != null)) return;
+        if (win.confined) |held| c.zwp_confined_pointer_v1_destroy(held);
+        win.confined = null;
+        if (!win.confine_wanted) return;
+        const manager = win.constraints orelse return;
+        const pointer = win.pointer orelse return;
+        win.confined = c.zwp_pointer_constraints_v1_confine_pointer(
+            manager,
+            win.wl_surface,
+            pointer,
+            null,
+            c.ZWP_POINTER_CONSTRAINTS_V1_LIFETIME_PERSISTENT,
+        );
+        _ = c.zwp_confined_pointer_v1_add_listener(win.confined, &confined_listener, win);
+    }
+
     pub fn setMinSize(win: *Window, width: u32, height: u32) void {
         win.min_width = width;
         win.min_height = height;
@@ -697,6 +729,7 @@ const plain = .{
     .{ "zxdg_decoration_manager_v1", "deco_manager", 1 },
     .{ "zxdg_output_manager_v1", "output_manager", 3 },
     .{ "wp_cursor_shape_manager_v1", "cursor_manager", 1 },
+    .{ "zwp_pointer_constraints_v1", "constraints", 1 },
 };
 
 fn global(win: *Window, registry: Registry, id: u32, iface: Name, version: u32) callconv(.c) void {
@@ -954,7 +987,10 @@ fn seatCaps(data: ?*anyopaque, seat: ?*c.struct_wl_seat, caps: u32) callconv(.c)
         win.pointer = c.wl_seat_get_pointer(seat);
         _ = c.wl_pointer_add_listener(win.pointer, &pointer_listener, win);
         win.ensureCursorDevice();
+        win.applyConfine();
     } else if (caps & 1 == 0) {
+        if (win.confined) |held| c.zwp_confined_pointer_v1_destroy(held);
+        win.confined = null;
         if (win.cursor_device) |d| c.wp_cursor_shape_device_v1_destroy(d);
         win.cursor_device = null;
         if (win.pointer) |p| c.wl_pointer_destroy(p);
@@ -981,6 +1017,19 @@ fn seatCaps(data: ?*anyopaque, seat: ?*c.struct_wl_seat, caps: u32) callconv(.c)
 }
 
 const seat_listener = listener(c.struct_wl_seat_listener, .{ .capabilities = &seatCaps });
+
+fn pointerKept(_: ?*anyopaque, _: ?*anyopaque) callconv(.c) void {
+    std.log.scoped(.window).info("the pointer stays in the window", .{});
+}
+
+fn pointerFreed(_: ?*anyopaque, _: ?*anyopaque) callconv(.c) void {
+    std.log.scoped(.window).info("the pointer can leave the window", .{});
+}
+
+const confined_listener = listener(c.struct_zwp_confined_pointer_v1_listener, .{
+    .confined = &pointerKept,
+    .unconfined = &pointerFreed,
+});
 
 fn pointerAt(win: *Window, button: u32) w.Pointer {
     return .{ .x = win.x, .y = win.y, .button = button, .modifiers = win.mods };

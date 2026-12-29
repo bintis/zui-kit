@@ -432,6 +432,8 @@ pub const Window = struct {
 
     pub fn setMinSize(_: *Window, _: u32, _: u32) void {}
 
+    pub fn confine(_: *Window, _: bool) void {}
+
     pub fn setMaximizeRect(_: *Window, _: ?[4]f32, _: bool) void {}
 
     pub fn requestPaste(w: *Window) void {

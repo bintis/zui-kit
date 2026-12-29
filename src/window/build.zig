@@ -17,6 +17,7 @@ const specs = [_][2][]const u8{
     .{ "wayland-protocols", "staging/ext-background-effect/ext-background-effect-v1.xml" },
     .{ "wayland-protocols", "unstable/tablet/tablet-unstable-v2.xml" },
     .{ "wayland-protocols", "staging/cursor-shape/cursor-shape-v1.xml" },
+    .{ "wayland-protocols", "unstable/pointer-constraints/pointer-constraints-unstable-v1.xml" },
     .{ "wlr-protocols", "unstable/wlr-layer-shell-unstable-v1.xml" },
 };
 

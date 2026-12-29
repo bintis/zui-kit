@@ -100,6 +100,8 @@ const u32x = struct {
     extern "user32" fn LoadCursorW(?H, usize) callconv(.winapi) ?H;
     extern "user32" fn SetCursor(?H) callconv(.winapi) ?H;
     extern "user32" fn ScreenToClient(H, *Point) callconv(.winapi) i32;
+    extern "user32" fn ClientToScreen(H, *Point) callconv(.winapi) i32;
+    extern "user32" fn ClipCursor(?*const Box) callconv(.winapi) i32;
     extern "user32" fn RegisterClipboardFormatW([*:0]const u16) callconv(.winapi) u32;
     extern "user32" fn SetCapture(H) callconv(.winapi) ?H;
     extern "user32" fn ReleaseCapture() callconv(.winapi) i32;
@@ -230,6 +232,7 @@ pub const Window = struct {
     min_height: u32 = 0,
     cursor_shape: api.CursorShape = .default,
     cursor_handle: ?H = null,
+    confined: bool = false,
     maximize_rect: ?[4]f32 = null,
     maximize_modal_disabled: bool = false,
     current_appearance: api.Appearance = .{},
@@ -506,6 +509,28 @@ pub const Window = struct {
         w.cursor_shape = shape;
         w.cursor_handle = u32x.LoadCursorW(null, cursorId(shape));
         _ = u32x.SetCursor(w.cursor_handle);
+    }
+
+    pub fn confine(w: *Window, on: bool) void {
+        w.confined = on;
+        w.clip();
+    }
+
+    fn clip(w: *Window) void {
+        var area: Box = .{};
+        var corner: Point = .{};
+        const known = u32x.GetClientRect(w.hwnd, &area) != 0 and
+            u32x.ClientToScreen(w.hwnd, &corner) != 0;
+        if (!w.confined or !known) {
+            _ = u32x.ClipCursor(null);
+            return;
+        }
+        _ = u32x.ClipCursor(&.{
+            .left = corner.x,
+            .top = corner.y,
+            .right = corner.x + area.right,
+            .bottom = corner.y + area.bottom,
+        });
     }
 
     pub fn setMinSize(w: *Window, width: u32, height: u32) void {
@@ -846,6 +871,7 @@ pub const Window = struct {
                     w.readClient();
                     w.emit(.{ .resize = w.size() });
                 }
+                if (w.confined) w.clip();
             },
             wm_dpichanged => {
                 const dpi: u16 = @truncate(wparam >> 16);
@@ -906,10 +932,12 @@ pub const Window = struct {
             },
             wm_setfocus => {
                 w.focused_once = true;
+                if (w.confined) w.clip();
                 w.emit(.{ .focus = true });
             },
             wm_killfocus => {
                 w.surrogate = 0;
+                if (w.confined) _ = u32x.ClipCursor(null);
                 w.emit(.{ .focus = false });
                 w.emit(.leave);
                 if ((w.close_on_blur or w.panel) and w.focused_once and w.shown) w.emit(.close);
