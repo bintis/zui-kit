@@ -1693,7 +1693,7 @@ test "a press, and a move in a motion, draws at once, frames wait, a press close
         d.settle(true, touch.input_ns, touch.input_ns);
         try std.testing.expectEqual(why != .hover, d.rested);
     }
-    for ([_]u64{ 240, 60 }, [_]u64{ 10, 2 }) |rate, count| {
+    for ([_]u64{ 240, 60 }, [_]u64{ 15, 4 }) |rate, count| {
         lay.lead_ns = std.time.ns_per_s / rate;
         painter.shown.step_ns, painter.turns = .{ never, true };
         d.due_ns, win.frame_wanted = .{ never, false };

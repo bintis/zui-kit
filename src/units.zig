@@ -20,7 +20,7 @@ pub fn snapClamp(val: f64, lo: f64, hi: f64, step: f64) f64 {
     return std.math.clamp(lo + steps * step, lo, hi);
 }
 
-const turn_gap_ns = std.time.ns_per_s / 25;
+const turn_gap_ns = std.time.ns_per_s / 16;
 
 pub const FramePacer = struct {
     gap_ns: u64 = 0,
@@ -559,7 +559,7 @@ test "FramePacer paces frames, locks phase on late ticks, and yields to urgent i
 }
 
 test "the images of a loop keep one gap of whole display periods from the last callback run" {
-    for ([_]u64{ 240, 144, 60 }, [_]u64{ 10, 6, 2 }) |rate, count| {
+    for ([_]u64{ 240, 144, 60 }, [_]u64{ 15, 9, 4 }) |rate, count| {
         const period = std.time.ns_per_s / rate;
         const first = std.time.ns_per_s;
         var p: FramePacer = .{};
