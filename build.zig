@@ -5,12 +5,15 @@ const window_build = @import("src/window/build.zig");
 const backdrop_build = @import("src/backdrop/build.zig");
 pub const webview = @import("src/webview/build.zig");
 const locale_build = @import("src/locale/build.zig");
+const sources = @import("build-support/sources.zig");
 const lint = @import("build-support/line-limit.zig");
 
 pub fn notices(b: *std.Build, dir: []const u8) void {
     locale_build.notices(b, dir);
     window_build.notices(b, dir);
-    const credit = b.dependency("zui_kit", .{}).path("src/glass/licenses/LIQUID-GLASS.txt");
+    const kit = b.dependency("zui_kit", .{});
+    sources.notices(b, kit.builder, dir);
+    const credit = kit.path("src/glass/licenses/LIQUID-GLASS.txt");
     const target = b.pathJoin(&.{ dir, "glass", "LIQUID-GLASS.txt" });
     b.getInstallStep().dependOn(&b.addInstallFileWithDir(credit, .prefix, target).step);
 }
@@ -377,12 +380,12 @@ fn createBundle(
     else
         "ZUI_WINDOWS_PICTURES";
     const own_pic = if (native) env.get(pic_env) else null;
-    if (own_pic) |root| pictures.addLibraryPath(.{ .cwd_relative = b.pathJoin(&.{ root, "lib" }) });
-    const all_dec: []const []const u8 = &.{ "png", "z", "turbojpeg" };
-    const decoders = if ((apple or android) and own_pic == null) all_dec[0..0] else all_dec;
-    for (decoders) |name| {
-        pictures.linkSystemLibrary(name, .{ .use_pkg_config = if (native) .no else .yes });
-    }
+    if (own_pic) |root| {
+        pictures.addLibraryPath(.{ .cwd_relative = b.pathJoin(&.{ root, "lib" }) });
+        for ([_][]const u8{ "png", "z", "turbojpeg" }) |name| {
+            pictures.linkSystemLibrary(name, .{ .use_pkg_config = .no });
+        }
+    } else if (!apple and !android) pictures.linkLibrary(sources.pictures(b, target, optimize));
     const tui_mod = makeMod(
         b,
         export_modules,
@@ -508,7 +511,7 @@ fn createBundle(
     if (!windows) {
         window_build.link(b, kit, "src/window", target, optimize);
         linkArchives(b, kit, null, null);
-        for ([_][]const u8{ "png", "z", "turbojpeg", "m", "dl" }) |name| {
+        for ([_][]const u8{ "m", "dl" }) |name| {
             kit.linkSystemLibrary(name, .{});
         }
         return bundle;
@@ -677,6 +680,13 @@ fn linkArchives(
     prefix: ?[]const u8,
 ) void {
     const env = &b.graph.environ_map;
+    const target = item.resolved_target.?;
+    if (target.result.os.tag == .windows and env.get("ZUI_WINDOWS_FREETYPE") == null) {
+        item.linkLibrary(sources.text(b, target, item.optimize.?));
+        const include = headers orelse return;
+        for (sources.textHeaders(b)) |path| include.addIncludePath(path);
+        return;
+    }
     for (archives) |part| {
         const own = if (prefix) |p| env.get(b.fmt("{s}{s}", .{ p, part.name })) else null;
         const named = prefix orelse "";
