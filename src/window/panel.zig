@@ -34,7 +34,7 @@ pub const State = struct {
     views: [8]?*c.struct_zxdg_output_v1 = @splat(null),
 };
 
-pub const Place = struct { output: ?usize = null, left: i32 = 0 };
+pub const Place = struct { output: ?usize = null, left: i32 = 0, low: bool = false };
 
 const popup_listener = L.listener(
     c.struct_zwlr_layer_surface_v1_listener,
@@ -146,8 +146,10 @@ pub fn aim(win: *L.Window) error{Unavailable}!void {
     const spot = place(&p.boxes, p.at, win.width);
     const same = p.count == 1 or (spot.output != null and spot.output == p.output);
     if (p.layer == null or !same or p.trial != null) try create(win, spot.output);
-    c.zwlr_layer_surface_v1_set_anchor(p.layer, if (spot.output == null) 1 | 8 else 1 | 4);
-    c.zwlr_layer_surface_v1_set_margin(p.layer, 48, 8, 0, spot.left);
+    const edge: u32 = if (spot.low) 2 else 1;
+    const side: u32 = if (spot.output == null) 8 else 4;
+    c.zwlr_layer_surface_v1_set_anchor(p.layer, edge | side);
+    c.zwlr_layer_surface_v1_set_margin(p.layer, 0, 8, 0, spot.left);
 }
 
 fn getLayer(win: *L.Window, base: Surface, index: ?usize, role: Role, data: ?*anyopaque) Layer {
@@ -169,7 +171,11 @@ pub fn place(boxes: []const [4]i32, at: [2]i32, width: u32) Place {
     for (boxes, 0..) |b, index| {
         if (at[0] < b[0] or at[1] < b[1] or at[0] >= b[0] + b[2] or at[1] >= b[1] + b[3]) continue;
         const left = at[0] - b[0] - @divTrunc(w, 2);
-        return .{ .output = index, .left = std.math.clamp(left, 8, @max(8, b[2] - w - 8)) };
+        return .{
+            .output = index,
+            .left = std.math.clamp(left, 8, @max(8, b[2] - w - 8)),
+            .low = 2 * (at[1] - b[1]) >= b[3],
+        };
     }
     return .{};
 }
@@ -294,11 +300,11 @@ pub fn deinit(win: *L.Window) void {
     p.* = .{};
 }
 
-test "the popup opens under the click, fully on the output of the click" {
+test "the popup opens at the edge beside the click, fully on the output of the click" {
     const boxes = [_][4]i32{ .{ 0, 0, 1920, 1080 }, .{ 1920, 0, 1600, 900 } };
     const expect = std.testing.expectEqual;
-    try expect(Place{ .output = 0, .left = 1458 }, place(&boxes, .{ 1638, 739 }, 360));
-    try expect(Place{ .output = 1, .left = 1232 }, place(&boxes, .{ 3439, 737 }, 360));
+    try expect(Place{ .output = 0, .left = 1458, .low = true }, place(&boxes, .{ 1638, 739 }, 360));
+    try expect(Place{ .output = 1, .left = 1232, .low = true }, place(&boxes, .{ 3439, 737 }, 360));
     try expect(Place{ .output = 1, .left = 8 }, place(&boxes, .{ 1930, 10 }, 360));
     try expect(Place{ .output = 0, .left = 8 }, place(&boxes, .{ 0, 10 }, 360));
     try expect(Place{}, place(&boxes, .{ 0, 0 }, 360));
