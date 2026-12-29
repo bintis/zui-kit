@@ -218,15 +218,12 @@ pub fn lead(c: *zui.Canvas, now_ns: u64) void {
 pub fn turning(c: *const zui.Canvas) bool {
     for (&c.scenes) |*s| for (s.owned.items) |*o| {
         if (o.track.repeat != 0 or (o.property != .scale and o.property != .translation)) continue;
-        for (s.now.nodes.items) |*n| {
+        const nodes = s.now.nodes.items;
+        for (nodes, 0..) |*n, at| {
             if (n.tag != o.tag) continue;
             const b = n.bounds orelse continue;
-            const view = n.mask orelse return true;
-            const nodes = s.now.nodes.items;
-            const d = if (n.parent < nodes.len) nodes[n.parent].delta else n.delta;
-            const at = [2]f32{ d[0] * b.x + d[4], d[3] * b.y + d[5] };
-            const rest: Rect = .{ .x = at[0], .y = at[1], .w = b.w, .h = b.h };
-            if (rest.meets(view)) return true;
+            const rest = s.now.node(n.parent).delta;
+            if (s.shown(nodes, @intCast(at), rest, n.mask, b) != null) return true;
         }
     };
     return false;
