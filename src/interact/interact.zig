@@ -969,7 +969,8 @@ pub const Interact = struct {
     pub fn rehover(i: *Interact, arena: Allocator) void {
         if (!i.over or i.down) return;
         if (i.findRef(i.hover)) |h| return i.setHover(h);
-        ptr.motion(i, arena, .{ .x = i.point[0], .y = i.point[1] });    }
+        ptr.motion(i, arena, .{ .x = i.point[0], .y = i.point[1] });
+    }
 };
 
 pub fn isPlate(node: *const Node) bool {
