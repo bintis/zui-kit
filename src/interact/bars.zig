@@ -24,7 +24,7 @@ pub fn under(i: *const Interact, h: ?Hit) Bars {
         count += 1;
     }
     const held, const axis = ptr.barUnder(i, on) orelse return out;
-    if (axis != null) out.lit = layout.tagOf(sc.id, sc.list[held.n].id, 2);
+    out.lit = layout.tagOf(sc.id, sc.list[held.n].id, if (axis == null) 3 else 2);
     return out;
 }
 
@@ -48,6 +48,28 @@ pub fn shown(i: *const Interact, scene: u32, node: *const root.Node) ?controls.B
 }
 
 const fixtures = @import("../fixtures.zig");
+
+test "the locate button beside its list is a part of the list and lights up under the pointer" {
+    const down: types.Style = .{ .scroll_y = true };
+    var list = [_]root.Node{
+        fixtures.node("root", .container, &fixtures.plain),
+        fixtures.node("page", .container, &down),
+    };
+    list[0].end, list[1].end, list[1].parent = .{ 2, 2, 0 };
+    var boxes = [_]root.Box{ fixtures.box(0, 0, 100, 100, 0), fixtures.box(0, 0, 70, 100, 0) };
+    boxes[1].content = .{ 70, 400 };
+    const scenes = [_]root.Scene{.{ .id = 1, .list = &list, .boxes = &boxes }};
+    var i = fixtures.interact(std.testing.allocator, .{ .scenes = &scenes });
+    i.point = .{ 90, 80 };
+    try std.testing.expectEqual(0, under(&i, i.hit(i.point)).lit);
+    boxes[1].away = true;
+    const h = i.hit(i.point).?;
+    try std.testing.expectEqual(layout.tagOf(1, "page", 3), under(&i, h).lit);
+    const held, const axis = ptr.barUnder(&i, h).?;
+    try std.testing.expect(held.n == 1 and axis == null);
+    i.point = .{ 90, 50 };
+    try std.testing.expectEqual(0, under(&i, i.hit(i.point)).lit);
+}
 
 test "a scroll bar shows while the pointer is in its scroll area and lights up under the pointer" {
     const gpa = std.testing.allocator;
