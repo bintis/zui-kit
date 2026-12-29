@@ -220,7 +220,13 @@ pub fn turning(c: *const zui.Canvas) bool {
         if (o.track.repeat != 0 or (o.property != .scale and o.property != .translation)) continue;
         for (s.now.nodes.items) |*n| {
             if (n.tag != o.tag) continue;
-            if (o.track.stepNs(o.property, n.mask, n.box(), s.scale) != never) return true;
+            const b = n.bounds orelse continue;
+            const view = n.mask orelse return true;
+            const nodes = s.now.nodes.items;
+            const d = if (n.parent < nodes.len) nodes[n.parent].delta else n.delta;
+            const at = [2]f32{ d[0] * b.x + d[4], d[3] * b.y + d[5] };
+            const rest: Rect = .{ .x = at[0], .y = at[1], .w = b.w, .h = b.h };
+            if (rest.meets(view)) return true;
         }
     };
     return false;

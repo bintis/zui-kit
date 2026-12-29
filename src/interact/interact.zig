@@ -969,11 +969,7 @@ pub const Interact = struct {
     pub fn rehover(i: *Interact, arena: Allocator) void {
         if (!i.over or i.down) return;
         if (i.findRef(i.hover)) |h| return i.setHover(h);
-        ptr.motion(i, arena, .{ .x = i.point[0], .y = i.point[1] });
-        const on = i.hover orelse return;
-        const told = .{ i.point[0], i.point[1], on.id };
-        std.log.scoped(.interact).info("a still pointer at {d}, {d} is now over {s}", told);
-    }
+        ptr.motion(i, arena, .{ .x = i.point[0], .y = i.point[1] });    }
 };
 
 pub fn isPlate(node: *const Node) bool {
