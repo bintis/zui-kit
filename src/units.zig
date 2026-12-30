@@ -127,14 +127,38 @@ pub const ThreadCpu = struct {
 extern "c" fn pthread_mach_thread_np(thread: std.c.pthread_t) std.c.mach_port_t;
 const k32 = struct {
     extern "kernel32" fn GetCurrentThread() callconv(.winapi) ?*anyopaque;
-    extern "kernel32" fn GetThreadTimes(?*anyopaque, *u64, *u64, *u64, *u64) callconv(.winapi) i32;
+    extern "kernel32" fn QueryThreadCycleTime(?*anyopaque, *u64) callconv(.winapi) i32;
+};
+const Cycles = struct {
+    const span_ns = 250 * std.time.ns_per_us;
+    var per_ms: std.atomic.Value(u64) = .init(0);
+
+    fn spent() u64 {
+        var cycles: u64 = 0;
+        _ = k32.QueryThreadCycleTime(k32.GetCurrentThread(), &cycles);
+        return cycles;
+    }
+
+    fn rate() u64 {
+        const known = per_ms.load(.monotonic);
+        if (known != 0) return known;
+        var best: u64 = 1;
+        for (0..4) |_| {
+            const from_ns = clock(.MONOTONIC);
+            const from = spent();
+            var passed_ns: u64 = 0;
+            while (passed_ns < span_ns) passed_ns = clock(.MONOTONIC) - from_ns;
+            best = @max(best, (spent() - from) * std.time.ns_per_ms / passed_ns);
+        }
+        per_ms.store(best, .monotonic);
+        return best;
+    }
 };
 pub fn clock(comptime id: enum { MONOTONIC, THREAD_CPUTIME_ID }) u64 {
     if (builtin.os.tag == .windows) {
         if (id == .MONOTONIC) return @import("loop").monotonicNs();
-        var times: [4]u64 = @splat(0);
-        _ = k32.GetThreadTimes(k32.GetCurrentThread(), &times[0], &times[1], &times[2], &times[3]);
-        return (times[2] + times[3]) * 100;
+        const per_ms = Cycles.rate();
+        return @intCast(@as(u128, Cycles.spent()) * std.time.ns_per_ms / per_ms);
     }
     var stamp: std.c.timespec = undefined;
     _ = std.c.clock_gettime(@field(std.c.clockid_t, @tagName(id)), &stamp);
@@ -592,6 +616,16 @@ test "ThreadCpu reads the CPU clock of the thread that adopted it" {
     const read = cpu.read() / std.time.ns_per_us;
     const after = clock(.THREAD_CPUTIME_ID) / std.time.ns_per_us + 1;
     try std.testing.expect(read + 1 >= before and read <= after);
+}
+
+test "the thread clock counts work that is shorter than a tick of the system timer" {
+    const wall_from = clock(.MONOTONIC);
+    const from = clock(.THREAD_CPUTIME_ID);
+    const began = clock(.MONOTONIC);
+    while (clock(.MONOTONIC) - began < std.time.ns_per_ms) {}
+    const spent = clock(.THREAD_CPUTIME_ID) - from;
+    const wall = clock(.MONOTONIC) - wall_from;
+    try std.testing.expect(spent > 0 and spent <= wall + wall / 50);
 }
 
 test "an arena on pages grows in place and keeps its touched pages after a reset" {

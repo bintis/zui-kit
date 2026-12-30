@@ -619,12 +619,14 @@ fn resolveZui(
 ) *std.Build.Module {
     const env = &b.graph.environ_map;
     const zui_root = env.get("ZUI_ROOT");
-    const paths: ?[2]std.Build.LazyPath = if (zui_root) |root| .{
+    const paths: ?[3]std.Build.LazyPath = if (zui_root) |root| .{
         .{ .cwd_relative = b.pathJoin(&.{ root, "src/root.zig" }) },
         .{ .cwd_relative = b.pathJoin(&.{ root, "src/gpu/vulkan.h" }) },
+        .{ .cwd_relative = b.pathJoin(&.{ root, "src/gpu/direct/direct.h" }) },
     } else if (b.lazyDependency("zui", .{})) |dep| .{
         dep.path("src/root.zig"),
         dep.path("src/gpu/vulkan.h"),
+        dep.path("src/gpu/direct/direct.h"),
     } else null;
     if (paths) |pair| {
         const zui = b.createModule(.{
@@ -647,6 +649,12 @@ fn resolveZui(
         if (android) vulkan_mod.link_libc = true;
         zui.addImport("vulkan", vulkan_mod);
         const os = target.result.os.tag;
+        if (os == .windows) zui.addImport("direct", b.addTranslateC(.{
+            .root_source_file = pair[2],
+            .target = target,
+            .optimize = optimize,
+            .link_libc = true,
+        }).createModule());
         if (os == .linux and !android) {
             zui.linkSystemLibrary("freetype", .{});
         } else {

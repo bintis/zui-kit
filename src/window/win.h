@@ -4,4 +4,5 @@
 #define COBJMACROS
 #include <windows.h>
 #include <dwmapi.h>
+#include <dxgi.h>
 #include <dwrite_2.h>

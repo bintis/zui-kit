@@ -5,7 +5,8 @@ const loop = @import("loop");
 const api = @import("window.zig");
 const appearance_mod = @import("appearance.zig");
 const icons = @import("icon_windows.zig");
-const win = @import("win");
+const Rhythm = @import("rhythm_windows.zig").Rhythm;
+const zui = @import("zui");
 
 const Allocator = std.mem.Allocator;
 const H = *anyopaque;
@@ -59,11 +60,6 @@ const BitmapInfoHeader = extern struct {
 };
 const k32 = struct {
     extern "kernel32" fn GetModuleHandleW(?[*:0]const u16) callconv(.winapi) ?H;
-    extern "kernel32" fn CloseHandle(H) callconv(.winapi) i32;
-    extern "kernel32" fn CreateWaitableTimerExW(?H, ?[*:0]const u16, u32, u32) callconv(.winapi) ?H;
-    extern "kernel32" fn SetWaitableTimer(H, *const i64, i32, ?H, ?H, i32) callconv(.winapi) i32;
-    extern "kernel32" fn QueryPerformanceCounter(*i64) callconv(.winapi) i32;
-    extern "kernel32" fn QueryPerformanceFrequency(*i64) callconv(.winapi) i32;
     extern "kernel32" fn GlobalAlloc(u32, usize) callconv(.winapi) ?H;
     extern "kernel32" fn GlobalLock(H) callconv(.winapi) ?*anyopaque;
     extern "kernel32" fn GlobalUnlock(H) callconv(.winapi) i32;
@@ -146,6 +142,7 @@ const wm_erasebkgnd = 0x0014;
 const wm_settingchange = 0x001a;
 const wm_setcursor = 0x0020;
 const wm_getminmaxinfo = 0x0024;
+const wm_displaychange = 0x007e;
 const wm_nccalcsize = 0x0083;
 const wm_nchittest = 0x0084;
 const wm_nclbuttondown = 0x00a1;
@@ -186,6 +183,7 @@ const dwmsbt_acrylic: u32 = 3;
 const gwlp_userdata = -21;
 const gwl_style = -16;
 const wheel_step = 15.0;
+const still_ms = 50;
 
 const class_name = std.unicode.utf8ToUtf16LeStringLiteral("ZuiWindow");
 const png_format_name = std.unicode.utf8ToUtf16LeStringLiteral("PNG");
@@ -202,9 +200,8 @@ pub const Window = struct {
     hwnd: H = undefined,
     created: bool = false,
     live: bool = false,
-    timer: ?H = null,
-    watcher: loop.Watcher = .{},
     tick: ?loop.Timer = null,
+    rhythm: ?Rhythm = null,
     soon: ?loop.Timer = null,
     due: Due = .{},
     frame_wanted: bool = false,
@@ -311,14 +308,15 @@ pub const Window = struct {
         if (options.panel) w.placeNear(options.at);
         w.current_appearance = appearance_mod.detect();
         u32x.DragAcceptFiles(w.hwnd, 1);
-        const access = 0x1f0003;
-        w.timer = k32.CreateWaitableTimerExW(null, null, 2, access) orelse
-            k32.CreateWaitableTimerExW(null, null, 0, access);
-        if (w.timer) |timer| {
-            const ready: loop.SourceCallback = .init(w, frameSource);
-            w.events.watch(&w.watcher, timer, .none, ready) catch return error.Unavailable;
-        }
         w.tick = w.events.addTimer(.init(w, frameReady)) catch return error.Unavailable;
+        w.rhythm = .{
+            .events = w.events,
+            .window = w.hwnd,
+            .frame = .init(w, frameReady),
+            .tick = w.tick.?,
+            .trace = options.trace or zui.Trace.on,
+        };
+        try w.rhythm.?.open();
         w.soon = w.events.addTimer(.init(w, deferred)) catch return error.Unavailable;
         w.defer_(.{ .resize = true });
         if (options.fullscreen) w.setPresentation(.{
@@ -329,10 +327,9 @@ pub const Window = struct {
     }
 
     fn teardown(w: *Window) void {
-        w.events.unwatch(&w.watcher);
+        if (w.rhythm) |*rhythm| rhythm.close();
         if (w.tick) |t| w.events.removeTimer(t);
         if (w.soon) |t| w.events.removeTimer(t);
-        if (w.timer) |timer| _ = k32.CloseHandle(timer);
         if (w.created) {
             _ = u32x.SetWindowLongPtrW(w.hwnd, gwlp_userdata, 0);
             _ = u32x.DestroyWindow(w.hwnd);
@@ -353,29 +350,15 @@ pub const Window = struct {
     }
 
     pub fn requestFrame(w: *Window, delay_ms: u64) void {
-        if (w.frame_wanted and (delay_ms > 0 or !w.draw_now)) return;
         w.frame_wanted = true;
-        const at_vblank = !w.draw_now and delay_ms == 0 and w.watcher.source != null;
-        if (at_vblank and w.vblank()) return w.events.setInterest(&w.watcher, .read);
-        w.events.arm(w.tick.?, delay_ms);
+        const urgent = w.draw_now and !w.minimized;
+        const delay = if (w.minimized) @max(delay_ms, still_ms) else delay_ms;
+        const rhythm = if (w.rhythm) |*held| held else return w.events.arm(w.tick.?, delay);
+        rhythm.ask(if (urgent) .now else .{ .after = delay });
     }
 
-    pub fn presented(_: *Window, _: bool) void {}
-
-    fn vblank(w: *Window) bool {
-        var timing = std.mem.zeroes(win.DWM_TIMING_INFO);
-        timing.cbSize = @sizeOf(win.DWM_TIMING_INFO);
-        if (win.DwmGetCompositionTimingInfo(null, &timing) < 0) return false;
-        const period: i64 = @intCast(timing.qpcRefreshPeriod);
-        var now: i64 = 0;
-        var frequency: i64 = 0;
-        _ = k32.QueryPerformanceCounter(&now);
-        _ = k32.QueryPerformanceFrequency(&frequency);
-        if (period <= 0 or frequency <= 0) return false;
-        var next: i64 = @intCast(timing.qpcVBlank);
-        if (now >= next) next += (@divFloor(now - next, period) + 1) * period;
-        const due = -@as(i64, @max(1, @divFloor((next - now) * 10_000_000, frequency)));
-        return k32.SetWaitableTimer(w.timer.?, &due, 0, null, null, 0) != 0;
+    pub fn presented(w: *Window, drawn: bool) void {
+        if (w.rhythm) |*rhythm| rhythm.presented(drawn);
     }
 
     pub fn setPresentation(w: *Window, presentation: api.Presentation) void {
@@ -737,16 +720,10 @@ pub const Window = struct {
         return std.unicode.utf16LeToUtf8Alloc(w.gpa, std.mem.span(wide)) catch null;
     }
 
-    fn frameSource(w: *Window, readiness: loop.Readiness) void {
-        _ = readiness;
-        w.frameReady();
-    }
-
     fn frameReady(w: *Window) void {
         w.frame_wanted = false;
         w.draw_now = false;
-        w.events.setInterest(&w.watcher, .none);
-        if (w.tick) |t| w.events.disarm(t);
+        if (w.rhythm) |*rhythm| rhythm.begin();
         if (!w.shown) {
             _ = u32x.ShowWindow(w.hwnd, if (w.panel) 4 else 5);
             w.shown = true;
@@ -858,6 +835,10 @@ pub const Window = struct {
         switch (id) {
             wm_close => w.emit(.close),
             wm_erasebkgnd => return 1,
+            wm_displaychange => {
+                if (w.rhythm) |*rhythm| rhythm.turn();
+                return null;
+            },
             wm_settingchange => {
                 const next = appearance_mod.detect();
                 if (!std.meta.eql(next, w.current_appearance)) {
