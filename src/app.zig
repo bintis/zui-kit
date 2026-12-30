@@ -867,6 +867,7 @@ pub const Driver = struct {
     }
 
     fn onInput(d: *Driver, event: window.Event) void {
+        const cpu_ns = units.clock(.THREAD_CPUTIME_ID);
         _ = d.event_arena.reset(arena_keep);
         d.armRelease(if (d.hidden) ahead_ms else release_ms);
         const scaled = overlays.scaleEvent(event, d.painter.zoom);
@@ -902,10 +903,12 @@ pub const Driver = struct {
         if (event == .motion and !d.interact.down) {
             d.images.unseen_ns = if (d.interact.hover_ns == 0) units.clock(.MONOTONIC) else 0;
             d.images.hovered = hovered;
+            d.trail.lit_ns = if (d.interact.arrival) d.images.unseen_ns else 0;
         }
         const taps = event == .press or event == .release or event == .key;
         if (taps) d.tap_ns = d.interact.input_ns;
-        d.trail.begin(d.events.now(), if (taps) d.tap_ns else 0, d.interact.hover_ns);
+        const hover_ns = @max(d.interact.hover_ns, d.trail.lit_ns);
+        d.trail.begin(d.events.now(), if (taps) d.tap_ns else 0, hover_ns, cpu_ns);
         if (@hasField(window.Window, "frame_wanted")) {
             if (moved and !d.window.frame_wanted) d.moves = moves;
         }
@@ -981,7 +984,8 @@ pub const Driver = struct {
         }
         d.due_ns = never;
         const told = d.tap_ns != i.input_ns or d.fed_ns == d.tap_ns;
-        if (told and i.hover_ns == 0 and d.moves.from_ns == 0) units.parts.due_ns = 0;
+        const hovers = @max(i.hover_ns, d.trail.lit_ns) != 0;
+        if (told and !hovers and d.moves.from_ns == 0) units.parts.due_ns = 0;
         _ = units.meter.enter(.compose);
         defer _ = units.meter.enter(.event);
         const begun = units.meter.at_ns;
@@ -1219,7 +1223,7 @@ pub const Driver = struct {
         }
         if (!drawn) return d.window.requestFrame(1);
         if (d.interact.hover_ns != 0) d.images.unseen_ns = d.interact.hover_ns;
-        d.interact.hover_ns = 0;
+        d.interact.hover_ns, d.trail.lit_ns = .{ 0, 0 };
         d.moves.from_ns, d.moves.starved = .{ 0, false };
         if (d.release_timer) |t|
             if (going) d.events.disarm(t) else d.events.arm(t, d.releaseMs());
@@ -1232,9 +1236,9 @@ pub const Driver = struct {
     fn hoverShown(d: *Driver, ns: u64) void {
         const callback_ns = d.callbackNs();
         d.trail.hovered.tell(callback_ns);
-        const from_ns = d.interact.hover_ns;
+        const from_ns = @max(d.interact.hover_ns, d.trail.lit_ns);
         if (from_ns == 0 or ns == 0) return;
-        d.interact.hover_ns = 0;
+        d.interact.hover_ns, d.trail.lit_ns = .{ 0, 0 };
         if (d.tap_ns >= from_ns and d.tap_ns != never) return;
         const now_ns = units.clock(.MONOTONIC);
         const now_ms: u32 = @truncate(now_ns / std.time.ns_per_ms);
