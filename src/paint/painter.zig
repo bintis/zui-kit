@@ -983,7 +983,7 @@ pub const Painter = struct {
         var rest = std.mem.splitScalar(u8, keys, 0);
         var key = rest.first();
         if (dest.w <= 0 or dest.h <= 0) return p.canvas.atlas.pictureSize(key) != null;
-        const sends = p.canvas.atlas.textures.uploads.items.len != 0;
+        const sends = units.parts.due_ns != 0 and p.canvas.atlas.textures.uploads.items.len != 0;
         const from_ns = if (sends) units.clock(.MONOTONIC) else 0;
         const held = p.canvas.pictureUse(key) != null;
         if (sends) _ = units.parts.wait(from_ns, .cover_upload, 0);
