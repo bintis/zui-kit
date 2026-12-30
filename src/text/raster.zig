@@ -89,10 +89,16 @@ pub const Place = struct {
         const part = [1]linux.iovec{.{ .base = out.ptr, .len = out.len }};
         const got = linux.preadv2(place.file, &part, part.len, @intCast(at), linux.RWF.NOWAIT);
         return switch (linux.errno(got)) {
-            .SUCCESS => got == out.len,
+            .SUCCESS => got == 0 or got == out.len,
             .AGAIN => false,
             else => true,
         };
+    }
+
+    pub fn isRead(place: Place, id: u32) bool {
+        if (comptime !keeps) return true;
+        const from, const size = place.span(id) orelse return false;
+        return place.holds(from, size);
     }
 
     fn holds(place: Place, from: usize, size: usize) bool {
@@ -453,7 +459,7 @@ pub const Ring = struct {
             const fresh = job.asked_ns == 0 and job.place.file >= 0;
             if (fresh) {
                 job.asked_ns = units.clock(.MONOTONIC);
-                if (job.place.span(job.id)) |part| _ = job.place.holds(part[0], part[1]);
+                _ = job.place.isRead(job.id);
             }
             giveBack(state);
             if (fresh and events.pending(own)) return;
@@ -478,8 +484,7 @@ pub const Ring = struct {
             held = place.holds(at, table.len) and held;
         };
         if (!held) r.unread = job.font;
-        const from, const size = place.span(job.id) orelse return false;
-        return place.holds(from, size) and held;
+        return place.isRead(job.id) and held;
     }
 
     fn endReads(r: *Ring, events: *loop.Loop) void {

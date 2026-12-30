@@ -6,11 +6,11 @@
 
 [![Release](https://img.shields.io/github/v/release/bintis/zui-kit?include_prereleases&style=flat-square)](https://github.com/bintis/zui-kit/releases/latest)
 [![License: MIT](https://img.shields.io/github/license/bintis/zui-kit?style=flat-square)](./LICENSE)
-[![Zig](https://img.shields.io/badge/Zig-0.18.0--dev.2038%2Ba539e62dd-f7a41d?style=flat-square)](https://ziglang.org/)
+[![Zig](https://img.shields.io/badge/Zig-0.18.0--dev.2051%2B779ca78e4-f7a41d?style=flat-square)](https://ziglang.org/)
 
 A fast, low-memory, cross-platform reusable Zig UI component and application toolkit built on top of [zui](https://github.com/bintis/zui).
 
-**Version `0.1.2` · pinned Zig `0.18.0-dev.2038+a539e62dd` · [zui](https://github.com/bintis/zui) `0.1.5`**
+**Version `0.1.3` · pinned Zig `0.18.0-dev.2051+779ca78e4` · [zui](https://github.com/bintis/zui) `0.1.6`**
 
 </div>
 
@@ -87,13 +87,13 @@ Benchmark/           240Hz gui-bench Wayland + Vulkan benchmark suite (`zui-kit-
 Download the source archive (`.tar.gz` / `.zip`) from [GitHub Releases](https://github.com/bintis/zui-kit/releases/latest), or fetch a release directly with `zig fetch`:
 
 ```sh
-zig fetch --save https://github.com/bintis/zui-kit/releases/download/v0.1.2/zui-kit-0.1.2.tar.gz
+zig fetch --save https://github.com/bintis/zui-kit/releases/download/v0.1.3/zui-kit-0.1.3.tar.gz
 ```
 
 For local multi-repo development, [build.zig.zon](./build.zig.zon) resolves [zui](https://github.com/bintis/zui) from the sibling `../zui` directory by default, or you can point `ZUI_ROOT` at your `zui` checkout.
 
 Requirements:
-- Zig `0.18.0-dev.2038+a539e62dd`. Each release is built and tested with this pinned version. The oldest version that builds is `0.18.0-dev.1452+1261d08ff`, which the Nix development shell provides.
+- Zig `0.18.0-dev.2051+779ca78e4`. Each release is built and tested with this pinned version. The oldest version that builds is `0.18.0-dev.1452+1261d08ff`, which the Nix development shell provides.
 - Network access on the first build with a new Zig. New Zig versions have no built-in C translator, so the build fetches the official package [`translate_c`](https://codeberg.org/ziglang/translate-c). If the server refuses the connection, run the build again.
 - [zui](https://github.com/bintis/zui) and Vulkan headers (set `ZUI_VULKAN_INCLUDE` if not in your system include path)
 - Linux build dependencies (`pkg-config` + `wayland-scanner`): `wayland-client`, `wayland-protocols`, `wlr-protocols`, `xkbcommon`, `freetype2`, `harfbuzz`, `fontconfig`, `libpng`, `zlib`, `libturbojpeg` (plus `wpe-webkit-2.0` and `wpe-platform-2.0` when building `webview` on Linux)
