@@ -6,11 +6,11 @@
 
 [![Release](https://img.shields.io/github/v/release/bintis/zui-kit?include_prereleases&style=flat-square)](https://github.com/bintis/zui-kit/releases/latest)
 [![License: MIT](https://img.shields.io/github/license/bintis/zui-kit?style=flat-square)](./LICENSE)
-[![Zig](https://img.shields.io/badge/Zig-0.18.0--dev.2038%2Ba539e62dd-f7a41d?style=flat-square)](https://ziglang.org/)
+[![Zig](https://img.shields.io/badge/Zig-0.18.0--dev.2051%2B779ca78e4-f7a41d?style=flat-square)](https://ziglang.org/)
 
 [zui](https://github.com/bintis/zui) の上に構築された、高速・省メモリ・クロスプラットフォームな再利用可能 Zig UI コンポーネント＆アプリケーションツールキット。
 
-**バージョン `0.1.2` · 固定した Zig バージョン `0.18.0-dev.2038+a539e62dd` · [zui](https://github.com/bintis/zui) `0.1.5`**
+**バージョン `0.1.3` · 固定した Zig バージョン `0.18.0-dev.2051+779ca78e4` · [zui](https://github.com/bintis/zui) `0.1.6`**
 
 </div>
 
@@ -87,13 +87,13 @@ Benchmark/           240Hz gui-bench Wayland + Vulkan ベンチマークスイ�
 [GitHub Releases](https://github.com/bintis/zui-kit/releases/latest) からソースパッケージ（`.tar.gz` / `.zip`）をダウンロードするか、`zig fetch` で依存関係に追加してください：
 
 ```sh
-zig fetch --save https://github.com/bintis/zui-kit/releases/download/v0.1.2/zui-kit-0.1.2.tar.gz
+zig fetch --save https://github.com/bintis/zui-kit/releases/download/v0.1.3/zui-kit-0.1.3.tar.gz
 ```
 
 ローカル開発では [build.zig.zon](./build.zig.zon) が隣接ディレクトリ `../zui` から [zui](https://github.com/bintis/zui) を参照します。別パスを使う場合は環境変数 `ZUI_ROOT` を設定してください。
 
 動作要件：
-- Zig `0.18.0-dev.2038+a539e62dd`。各リリースはこの固定バージョンでビルドしてテストします。ビルドできる最も古いバージョンは `0.18.0-dev.1452+1261d08ff` で、Nix の開発シェルが提供するのはこのバージョンです。
+- Zig `0.18.0-dev.2051+779ca78e4`。各リリースはこの固定バージョンでビルドしてテストします。ビルドできる最も古いバージョンは `0.18.0-dev.1452+1261d08ff` で、Nix の開発シェルが提供するのはこのバージョンです。
 - 新しい Zig での初回ビルドにはネットワークが必要です。新しい Zig には C トランスレーターが内蔵されていないため、ビルドは公式パッケージ [`translate_c`](https://codeberg.org/ziglang/translate-c) を取得します。サーバーが接続を拒否した場合は、ビルドをもう一度実行してください。
 - [zui](https://github.com/bintis/zui) 依存および Vulkan ヘッダ（必要に応じて `ZUI_VULKAN_INCLUDE` を指定）
 - Linux ビルド要件（`pkg-config` および `wayland-scanner` 経由）：`wayland-client`、`wayland-protocols`、`wlr-protocols`、`xkbcommon`、`freetype2`、`harfbuzz`、`fontconfig`、`libpng`、`zlib`、`libturbojpeg`（Linux `webview` 利用時は追加で `wpe-webkit-2.0`、`wpe-platform-2.0`）
