@@ -407,11 +407,11 @@ fn walk(i: *root.Interact, sc: root.Scene, lo: i32, end: i32) void {
         if (b.layer < layer) layer = b.layer;
     };
     if (layer == std.math.maxInt(i32)) return;
+    defer i.painter.lap(.nodes, sc.id);
     const area = sc.boxes[0].clip;
     if (turned) pose(i, sc, area);
     defer if (turned) i.painter.restore();
-    const shade: units.Color = .{ 0, 0, 0, sc.shape.shade };
-    defer if (shaded) i.painter.fill(area, @splat(sc.shape.round), shade);
+    defer if (shaded) i.painter.fill(area, @splat(sc.shape.round), .{ 0, 0, 0, sc.shape.shade });
     const framed = sc.boxes.len != 0 and (sc.shape.round > 0 or sc.shape.rim != .none);
     const panel = framed and sc.shape.round > 0 and lo < 100000;
     const rim = if (framed) sc.boxes[0].rect else Rect{};
@@ -692,6 +692,7 @@ pub fn paintAll(i: *root.Interact) bool {
     const fresh = tapped or i.drag.axis != null;
     if (fresh and p.answers and !alone) for (pages) |sc| shapeAll(i, sc);
     askAll(i, if (alone) i.scenes[pages.len..] else i.scenes);
+    p.lap(.asks, 0);
     for (i.scenes[pages.len..]) |sc| for (tiers) |tier| walk(i, sc, tier[0], tier[1]);
     if (alone) {
         if (p.present(i.layout.motions.items)) i.layout.motions.clearRetainingCapacity();

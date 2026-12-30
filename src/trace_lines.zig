@@ -43,6 +43,7 @@ pub const Turn = struct {
     began_us: u64 = 0,
     cpu_us: u64 = 0,
     laid: @FieldType(units.Parts, "laid") = @splat(.{}),
+    waits: @FieldType(units.Parts, "waits") = @splat(.{}),
     image: [2]u64 = @splat(0),
     wait: ?[3]u64 = null,
     took: units.Meter.Spent = .initFill(0),
@@ -60,6 +61,13 @@ pub const Turn = struct {
         }
         for (t.laid) |one| if (one.why != .none)
             try w.print(", part {d} laid out: {t}", .{ one.scene, one.why });
+        const paused = ", {t} of part {d} took {d} us, since the paint began {d} us of CPU, " ++
+            "{d} pages in, {d} sleeps, {d} blocks read";
+        for (t.waits) |one| if (one.at != .none) {
+            const cpu_us, const pages, const sleeps, const blocks = one.since;
+            const told = .{ one.at, one.scene, one.took_us, cpu_us, pages, sleeps, blocks };
+            try w.print(paused, told);
+        };
     }
 };
 
@@ -101,8 +109,9 @@ pub const Trail = struct {
             (t.turn[2] -| t.turn[1]) / us,
             (from_ns -| t.turn[2]) / us,
         };
-        if (units.parts.due_ns != 0) turn.took, turn.read = .{ units.parts.took, units.parts.read };
-        if (units.parts.due_ns != 0 and turn.cpu_us > slow_cpu_us) turn.laid = units.parts.laid;
+        const p = &units.parts;
+        if (p.due_ns != 0) turn.took, turn.read, turn.waits = .{ p.took, p.read, p.waits };
+        if (p.due_ns != 0 and turn.cpu_us > slow_cpu_us) turn.laid = p.laid;
         return turn;
     }
 
@@ -272,6 +281,24 @@ test "a late input line names the part that waited while the pages were read" {
         "before, the last turn over 500 us took 3100 us and ended 12 us before it, ";
     try std.testing.expect(std.mem.startsWith(u8, told, start));
     const end = "since the last image, layout 0 us 2 read, part 16 laid out: moved";
+    try std.testing.expect(std.mem.endsWith(u8, told, end));
+}
+
+test "a late input line names a step of the paint that took 1 ms or more, and no shorter one" {
+    var parts: units.Parts = .{};
+    const from_ns = units.clock(.MONOTONIC) -| 2 * std.time.ns_per_ms;
+    try std.testing.expectEqual(from_ns, parts.wait(from_ns, .nodes, 22));
+    try std.testing.expectEqual(.none, parts.waits[0].at);
+    parts.start(from_ns, 1);
+    _ = parts.wait(std.math.maxInt(u64), .ends, 0);
+    try std.testing.expectEqual(.none, parts.waits[0].at);
+    try std.testing.expect(parts.wait(from_ns, .nodes, 22) > from_ns);
+    try std.testing.expect(parts.waits[0].took_us >= 2000);
+    parts.waits[0].took_us, parts.waits[0].since = .{ 131752, .{ 560, 1, 2, 3 } };
+    var buffer: [512]u8 = undefined;
+    const told = try std.mem.print(&buffer, "{f}", .{Turn{ .waits = parts.waits }});
+    const end = ", nodes of part 22 took 131752 us, since the paint began 560 us of CPU, " ++
+        "1 pages in, 2 sleeps, 3 blocks read";
     try std.testing.expect(std.mem.endsWith(u8, told, end));
 }
 
