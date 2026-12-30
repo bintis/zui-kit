@@ -387,8 +387,7 @@ pub const Window = struct {
                 c.wl_surface_attach(win.wl_surface, null, 0, 0);
                 c.wl_surface_commit(win.wl_surface);
             } else if (win.panel_mode and !win.popup.drawn) {
-                win.popup.drawn = true;
-                panel.sync(win);
+                panel.appear(win);
             }
             win.flush();
         }
