@@ -6,6 +6,7 @@ const tokens = @import("../tokens.zig");
 const icons = @import("../icons.zig");
 const units = @import("../units.zig");
 const Painter = @import("../paint/paint.zig").Painter;
+const Swell = @import("../paint/paint.zig").Swell;
 const text = @import("../text/text.zig");
 const layout = @import("layout.zig");
 const motion = @import("motion.zig");
@@ -397,6 +398,12 @@ pub fn locateRect(n: *const Node, box: *const Box) ?Rect {
     return .{ .x = end - side + out, .y = low - side, .w = side, .h = side };
 }
 
+fn raise(p: *Painter, r: Rect, by: f32) void {
+    const round: @Vector(4, f32) = @splat(tokens.radius.md / by);
+    p.fill(r, round, p.theme.popover);
+    p.outline(r, round, p.theme.border, 1 / by);
+}
+
 pub const Bar = struct { tag: u32, ink: units.Color };
 
 pub fn bars(
@@ -415,10 +422,8 @@ pub fn bars(
     const r = locateRect(n, box) orelse return;
     if (n.label.len == 0) {
         const icon = icons.symbol(.locate, 1, false);
-        const round: @Vector(4, f32) = @splat(tokens.radius.md);
-        p.shadow(r, round, tokens.shadow.knob);
-        p.fill(r, round, p.theme.popover);
-        p.outline(r, round, p.theme.border, 1);
+        p.shadow(r, @splat(tokens.radius.md), tokens.shadow.knob);
+        raise(p, r, 1);
         const spot: Rect = .{ .x = r.x + 8, .y = r.y + 8, .w = 16, .h = 16 };
         p.symbol(icon, spot, if (lit) p.theme.accent else p.theme.muted);
         return;
@@ -587,6 +592,13 @@ pub fn draw(
         .line = edge,
         .width = line,
     }, state);
+    const swell: Swell = if (state.hovered) motion.swell(s, r) else .{};
+    if (pt.magnify and swell.by[1] > 1) {
+        const under = p.theme.background;
+        const round = tokens.radius.md / swell.by[1];
+        p.fill(r, @splat(round), .{ under[0], under[1], under[2], 1 });
+        raise(p, r, swell.by[1]);
+    }
     var tone = lit_ink orelse s.foreground;
     if (wet) tone = liquid.inked(p, r, tone);
     for (pt.gradients) |g| p.gradient(r, rad, g);
@@ -655,6 +667,8 @@ pub fn draw(
     if (labelled(n) and !field(n)) {
         var ts = textStyle(n);
         ts.color = tone;
+        p.swell = swell;
+        defer p.swell = .{};
         texts.drawAs(box.text, n.label, textRect(n, box), &ts);
     }
 }
@@ -932,6 +946,64 @@ test "a see-through popup blurs what is behind it, an opaque popup draws no blur
         };
         try std.testing.expectEqual(@as(usize, @intFromBool(alpha < 1)), blurs);
     }
+}
+
+test "a grown letter is rastered at its shown size on whole pixels, over an opaque plate" {
+    var heap: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer heap.deinit();
+    const a = heap.allocator();
+    const canvas = try fixtures.canvas(a, .{ .width = 1, .height = 1, .scale = 2 });
+    var painter: Painter = .{
+        .gpa = a,
+        .canvas = canvas,
+        .scene = canvas.scene(0),
+        .arena = .init(a),
+        .scale = 2,
+        .trace = false,
+        .depth = 1,
+    };
+    painter.theme.popover[3] = 0.78;
+    const texts = try text.Text.open(a, &painter);
+    defer texts.close();
+    const grow: types.Motion = .{ .hover = .{ .grow = .{ 9, 7 } } };
+    const styles = [_]types.Style{ .{
+        .font_size = 9.5,
+        .origin = .{ 0.9, 0.5 },
+        .motion = &grow,
+        .paint = &.{ .magnify = true, .hide_lift = true },
+    }, .{ .font_size = 9.5 * 1.5 } };
+    const box = fixtures.box(10, 20, 22, 14, 0);
+    var quads: [2]@import("zui").Quad = undefined;
+    for (&styles, &quads, [_]usize{ 3, 0 }) |*style, *quad, plates| {
+        var node = fixtures.node("a", .{ .button = "" }, style);
+        node.label = "A";
+        painter.layers[0].clearRetainingCapacity();
+        draw(&painter, texts, 1, &.{node}, &.{box}, 0, .{ .hovered = plates > 0 }, null);
+        var count: usize = 0;
+        var inked = false;
+        for (painter.layers[0].items) |op| if (op == .item) switch (op.item.value) {
+            .box => |plate| {
+                if (count == 0) try std.testing.expectEqual(@as(f32, 1), plate.fill.color[3]);
+                count += 1;
+            },
+            .glyphs => |glyphs| {
+                quad.* = glyphs.quads[0];
+                inked = true;
+            },
+            else => {},
+        };
+        try std.testing.expectEqual(plates, count);
+        if (!inked) return error.SkipZigTest;
+    }
+    try std.testing.expectEqual(quads[1].source, quads[0].source);
+    const swell = motion.swell(&styles[0], box.rect);
+    const small = quads[0].dest;
+    for (swell.at, swell.by, [_]f32{ small.x, small.y }) |at, by, from| {
+        const pixel = (at + (from - at) * by) * 2;
+        try std.testing.expectApproxEqAbs(@round(pixel), pixel, 0.01);
+    }
+    try std.testing.expectApproxEqAbs(quads[0].source.w, small.w * swell.by[0] * 2, 0.01);
+    try std.testing.expectApproxEqAbs(quads[0].source.h, small.h * swell.by[1] * 2, 0.01);
 }
 
 test "composeEdit and arena selection handle > 2048 bytes with IME preedit without truncation" {
