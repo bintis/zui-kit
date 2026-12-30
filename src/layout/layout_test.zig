@@ -428,6 +428,36 @@ test "a list at rest gets rows past its view once and its first wheel step needs
     try std.testing.expect(l.widen(true));
 }
 
+test "a short list that comes into an open page gets its far rows in the layout at rest" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var l: Layout = .{ .gpa = std.testing.allocator, .texts = undefined };
+    defer dropScenes(&l);
+    const wrap: types.Style = .{ .width = 200, .height = 400, .scroll_y = true };
+    const wide: types.Style = .{ .full_width = true };
+    const tall: types.Style = .{ .width = 200, .height = 100 };
+    var all: [22]Node = @splat(fixtures.node("row", .container, &tall));
+    all[0] = fixtures.node("wrap", .container, &wrap);
+    var bare = [_]Node{all[0]};
+    all[1] = fixtures.node("list", .{ .window_list = list.flat(20, 0) }, &wide);
+    adopt(&all);
+    all[1].end = all.len;
+    for (all[2..], 0..) |*node, at| {
+        node.parent = 1;
+        node.row = at;
+    }
+    _ = arranged(&l, arena.allocator(), &bare);
+    const opened = arranged(&l, arena.allocator(), &all);
+    try std.testing.expect(opened[2].shown and opened[21].rect.w == 0);
+    try std.testing.expectEqual(20, l.rows(1, "list").?.end);
+    l.find(1, "wrap").?.rested = true;
+    try std.testing.expect(l.widen(false) and l.stale);
+    l.stale = false;
+    const whole = arranged(&l, arena.allocator(), &all);
+    try std.testing.expectEqual(200, whole[21].rect.w);
+    try std.testing.expect(!l.widen(false) and !l.stale);
+}
+
 test "a scroll past the built rows asks for the new rows before the layout and not after it" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();

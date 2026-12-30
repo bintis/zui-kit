@@ -118,6 +118,7 @@ pub const Entry = struct {
     room: f32 = 0,
     geo: list.Geometry = .{},
     under: u64 = 0,
+    later: ?u64 = null,
     spans: [3]f32 = @splat(0),
     pinned: bool = false,
     owes: bool = false,
@@ -1296,7 +1297,7 @@ pub const Ctx = struct {
 
     fn placeKids(c: *Ctx, i: u32, fl: Flow, org: [2]f32, scr: [2]f32, ch: f32, pass: Pass) void {
         const k = c.kids(i);
-        const shown = if (c.all[i].widget == .window_list) c.entry(i).rows else null;
+        const shown = if (c.all[i].widget == .window_list) list.placed(c.entry(i)) else null;
         const top = org[1] - scr[1] + pass.shift[1];
         const lift: f32 = if (shown) |rows| c.lifted(i, fl, rows, top, pass) else 0;
         var band_scroll: f32 = 0;
@@ -1646,8 +1647,7 @@ pub const Ctx = struct {
         }
         if (n.widget == .window_list) {
             const e = c.entry(i);
-            const lo = seen.y - shown.y;
-            const hi = seen.y + seen.h - shown.y;
+            const lo, const hi = .{ seen.y - shown.y, seen.y + seen.h - shown.y };
             const across = s.row and !s.wrap;
             const wide = [2]f32{ seen.x - shown.x, seen.x + seen.w - shown.x };
             const span = if (across) wide else [2]f32{ lo, hi };
@@ -1667,6 +1667,7 @@ pub const Ctx = struct {
             const near = (if (across) eye.x - shown.x else eye.y - shown.y) + off + lag;
             const from = near + fl.geo.pitch / 2;
             const top = list.rowsAt(e, from, from);
+            e.later = if (full and !across and c.sc.tick != 1) list.leaves(e, r[1]) else null;
             e.rows = .{
                 .first = if (full) 0 else r[0],
                 .end = if (full) fl.geo.total else r[1],
