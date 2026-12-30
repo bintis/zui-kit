@@ -58,13 +58,13 @@ const Axis = struct {
     pending: bool = false,
 };
 
-pub const Shown = struct {
+pub const Displayed = struct {
     count: u32 = 0,
     dropped: u32 = 0,
     longest_ns: u64 = 0,
     last_ns: u64 = 0,
 
-    fn add(s: *Shown, at_ns: u64) void {
+    fn add(s: *Displayed, at_ns: u64) void {
         if (at_ns == 0) {
             s.dropped += 1;
             return;
@@ -74,7 +74,7 @@ pub const Shown = struct {
         s.count += 1;
     }
 
-    pub fn take(s: *Shown) Shown {
+    pub fn take(s: *Displayed) Displayed {
         defer s.* = .{ .last_ns = s.last_ns };
         return s.*;
     }
@@ -179,7 +179,7 @@ pub const Window = struct {
     input_ns: u64 = 0,
     commits: [4]Commit = @splat(.{}),
     commit_at: usize = 0,
-    shown: Shown = .{},
+    displayed: Displayed = .{},
     due_ns: u64 = 0,
     first_ns: u64 = 0,
 
@@ -964,7 +964,7 @@ fn commitDropped(data: ?*anyopaque, feedback: Feedback) callconv(.c) void {
 
 fn writeShown(win: *Window, feedback: Feedback, shown: [2]u64) void {
     for (&win.commits) |*at| if (at.feedback == feedback) {
-        if (at.sent_ns != 0) win.shown.add(shown[0]);
+        if (at.sent_ns != 0) win.displayed.add(shown[0]);
         if (win.trace and at.sent_ns != 0) std.debug.print("shown\tinput_ns={d}" ++
             "\tcommit_ns={d}\tcb_ns={d}\tat_ns={d}\tflags={d}\n", .{
             at.input_ns, at.sent_ns, at.done_ns, shown[0], shown[1],
