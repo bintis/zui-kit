@@ -1378,6 +1378,7 @@ test "a delayed frame waits for its time also when other events come first" {
     win.sink = .{ .context = &seen, .event = Frames.event };
     win.live = true;
     win.sent_valid = true;
+    win.frame_callback = null;
     win.requestFrame(4);
     for (0..3) |_| deliver(&win);
     try std.testing.expectEqual(@as(u32, 0), seen);
