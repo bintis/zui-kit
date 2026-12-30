@@ -739,7 +739,7 @@ pub fn relight(
         const hot = bare or c.hovered(@intCast(n), h.ancestor);
         if (hot == s.hovered and !s.hover.active) continue;
         const z = if (node.style.paint) |p| p.z_index else 0;
-        if (h.z_index != z or m.exiting or m.timeline != null) return false;
+        if (h.z_index > z or m.exiting or m.timeline != null) return false;
         if (!go) {
             if (h.translation) |by| if (!rides(l, nodes[n..node.end], by)) return false;
             continue;

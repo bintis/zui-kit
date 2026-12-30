@@ -1000,7 +1000,7 @@ pub const Ctx = struct {
         }
         const gaps = s.gap * @as(f32, @floatFromInt(count -| 1));
         const overfull = row and !vertical and !wrap and !s.scroll_x and s.height == null;
-        const tight = fixed + floor + gaps > cw;
+        const tight = fixed + floor + gaps > cw + 0.001;
         if (overfull and growing > 0 and tight) return c.stackAs(i, cw, ch, true);
         const spill = wrap and fixed + gaps > cw;
         if (row and !spill and growing > 0) {
