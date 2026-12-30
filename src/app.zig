@@ -908,7 +908,8 @@ pub const Driver = struct {
         const taps = event == .press or event == .release or event == .key;
         if (taps) d.tap_ns = d.interact.input_ns;
         const hover_ns = @max(d.interact.hover_ns, d.trail.lit_ns);
-        d.trail.begin(d.events.now(), if (taps) d.tap_ns else 0, hover_ns, cpu_ns);
+        const turn = .{ d.events.now(), d.events.long };
+        d.trail.begin(turn, if (taps) d.tap_ns else 0, hover_ns, cpu_ns);
         if (@hasField(window.Window, "frame_wanted")) {
             if (moved and !d.window.frame_wanted) d.moves = moves;
         }

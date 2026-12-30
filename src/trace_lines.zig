@@ -43,12 +43,16 @@ pub const Turn = struct {
     cpu_us: u64 = 0,
     laid: @FieldType(units.Parts, "laid") = @splat(.{}),
     image: [2]u64 = @splat(0),
+    wait: ?[3]u64 = null,
     took: units.Meter.Spent = .initFill(0),
     read: units.Meter.Spent = .initFill(0),
 
     pub fn format(t: Turn, w: *std.Io.Writer) std.Io.Writer.Error!void {
-        const line = "; turn began {d} us before it, {d} us of CPU in {d} us since the last image";
-        try w.print(line, .{ t.began_us, t.image[0], t.image[1] });
+        try w.print("; turn began {d} us before it", .{t.began_us});
+        const waited = ", {d} us queued for a CPU since the input before, " ++
+            "the last turn over 500 us took {d} us and ended {d} us before it";
+        if (t.wait) |wait| try w.print(waited, .{ wait[0], wait[1], wait[2] });
+        try w.print(", {d} us of CPU in {d} us since the last image", .{ t.image[0], t.image[1] });
         for (std.enums.values(units.Phase)) |phase| {
             const part = .{ phase, t.took.get(phase) / us, t.read.get(phase) };
             if (part[1] + part[2] != 0) try w.print(", {t} {d} us {d} read", part);
@@ -65,15 +69,27 @@ pub const Trail = struct {
     lit_ns: u64 = 0,
     cpu_ns: u64 = 0,
     hovered: Hover = .{},
+    queued: [2]u64 = @splat(0),
+    turn: struct { u64, [2]u64 } = .{ 0, @splat(0) },
 
-    pub fn begin(t: *Trail, turn_ns: u64, tap_ns: u64, hover_ns: u64, cpu_ns: u64) void {
+    pub fn begin(
+        t: *Trail,
+        turn: struct { u64, [2]u64 },
+        tap_ns: u64,
+        hover_ns: u64,
+        cpu_ns: u64,
+    ) void {
+        const turn_ns = turn[0];
         if (tap_ns != 0) {
             t.use, t.turns[0] = .{ .now(), turn_ns };
             units.parts.start(tap_ns, tap_ns +| tap_late_ns);
         } else if (hover_ns > turn_ns) {
             t.turns[1], t.cpu_ns = .{ turn_ns, cpu_ns };
             units.parts.start(hover_ns, hover_ns + hover_late_ns);
-        }
+        } else return;
+        if (t.turn[0] == turn_ns) return;
+        t.turn = turn;
+        t.queued = .{ t.queued[1], units.words("/proc/thread-self/schedstat")[1] };
     }
 
     pub fn shown(t: *Trail, hovered: Hover, now: [2]u64) void {
@@ -86,6 +102,12 @@ pub const Trail = struct {
     fn turnOf(t: *const Trail, from_ns: u64, turn_ns: u64, now: [2]u64, cpu_ns: u64) Turn {
         var turn: Turn = .{ .began_us = (from_ns -| turn_ns) / us, .cpu_us = cpu_ns / us };
         for (&turn.image, now, t.before) |*spent, at, was| spent.* = (at -| was) / us;
+        const long = t.turn[1];
+        if (t.turn[0] == turn_ns) turn.wait = .{
+            (t.queued[1] -| t.queued[0]) / us,
+            (long[1] -| long[0]) / us,
+            (from_ns -| long[1]) / us,
+        };
         if (units.parts.due_ns != 0) turn.took, turn.read = .{ units.parts.took, units.parts.read };
         if (units.parts.due_ns != 0 and turn.cpu_us > slow_cpu_us) turn.laid = units.parts.laid;
         return turn;
@@ -128,7 +150,7 @@ pub const Hover = struct {
     fn late(h: *const Hover) bool {
         const slow = h.marks[2] -| h.at_ns > hover_late_ns;
         const worked = h.turn.cpu_us > slow_cpu_us;
-        return slow or worked or (h.sent_ms > 3 and h.sent_ms <= 100);
+        return slow or worked or (h.sent_ms > 2 and h.sent_ms <= 100);
     }
 
     pub fn tell(h: *Hover, callback_ns: u64) void {
@@ -249,10 +271,13 @@ test "a late input line names the part that waited while the pages were read" {
     parts.phase = .paint;
     parts.saw(7);
     parts.lay(.{ .scene = 16, .why = .moved });
-    var buffer: [256]u8 = undefined;
-    const turn: Turn = .{ .began_us = 40, .read = parts.read, .laid = parts.laid };
+    var buffer: [512]u8 = undefined;
+    var turn: Turn = .{ .began_us = 40, .read = parts.read, .laid = parts.laid };
+    turn.wait = .{ 2900, 3100, 12 };
     const told = try std.mem.print(&buffer, "{f}", .{turn});
-    try std.testing.expect(std.mem.startsWith(u8, told, "; turn began 40 us before it"));
+    const start = "; turn began 40 us before it, 2900 us queued for a CPU since the input " ++
+        "before, the last turn over 500 us took 3100 us and ended 12 us before it, ";
+    try std.testing.expect(std.mem.startsWith(u8, told, start));
     const end = "since the last image, layout 0 us 2 read, part 16 laid out: moved";
     try std.testing.expect(std.mem.endsWith(u8, told, end));
 }
