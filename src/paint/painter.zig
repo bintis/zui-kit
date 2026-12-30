@@ -108,6 +108,7 @@ pub const Painter = struct {
     left_ns: u64 = 0,
     answers: bool = false,
     ahead: bool = false,
+    spare: ?*window.Window = null,
     sparse: bool = false,
     turns: bool = false,
     fade: ?fades.Wait = null,
@@ -266,6 +267,10 @@ pub const Painter = struct {
 
     fn flip(p: *Painter) void {
         if (p.ahead) return;
+        if (comptime @hasDecl(window.Window, "told")) if (p.spare) |win| if (win.told()) {
+            win.draw_now, p.dirty = .{ true, true };
+            return;
+        };
         const color = p.ground();
         if (!std.meta.eql(p.cleared, color)) p.canvas.damage(p.area);
         p.cleared = color;

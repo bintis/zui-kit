@@ -332,6 +332,7 @@ pub const Interact = struct {
     first_run: bool = false,
     point: [2]f32 = .{ 0, 0 },
     wheel: ?struct { at: [2]f32, on: ?Hit } = null,
+    turned: f32 = 0,
     hover: ?Ref = null,
     hover_ns: u64 = 0,
     over: bool = false,
@@ -411,14 +412,11 @@ pub const Interact = struct {
     pub fn retry(i: *Interact) void {
         i.bare = false;
         const known = i.asked.count();
-        while (true) {
-            var it = i.asked.iterator();
-            const key = while (it.next()) |e| {
-                if (e.value_ptr.*) break e.key_ptr.*;
-            } else break;
-            _ = i.asked.remove(key);
-            i.gpa.free(key);
-        }
+        var it = i.asked.iterator();
+        while (it.next()) |e| if (e.value_ptr.*) {
+            i.gpa.free(e.key_ptr.*);
+            i.asked.removeByPtr(e.key_ptr);
+        };
         if (i.asked.count() != known and !i.stale) dmg.again(i);
     }
 

@@ -350,13 +350,28 @@ test "a press, and a move in a motion, draws at once, frames wait, a press close
     for ([_]u64{ 240, 60 }, [_]u64{ 15, 4 }) |rate, count| {
         lay.lead_ns = std.time.ns_per_s / rate;
         painter.shown.step_ns, painter.turns = .{ never, true };
-        d.due_ns, win.frame_wanted = .{ never, false };
+        d.due_ns, d.images.next, win.frame_wanted = .{ never, .hover, false };
         const begun = units.clock(.MONOTONIC);
         d.settle(true, begun, begun);
         try std.testing.expect(!win.frame_wanted);
         try std.testing.expectEqual(d.pacer.beat_ns + count * lay.lead_ns, d.due_ns);
+        const armed = &events.timers[d.change_timer.index].timer.?.due;
+        try std.testing.expectEqual(begun, armed.*.?.ns);
+        for ([_]u64{ never, begun + 1 }) |next_ns| {
+            d.images.next, d.next_ns = .{ .motion, next_ns };
+            d.settle(true, begun, begun);
+            try std.testing.expectEqual(@min(d.due_ns, next_ns), armed.*.?.ns);
+        }
     }
-    painter.turns = false;
+    touch.stale, d.due_ns = .{ false, 1 };
+    d.timed();
+    try std.testing.expect(win.frame_wanted and d.due_ns == never);
+    if (@hasField(window.Window, "turning")) {
+        try std.testing.expect(win.turning);
+        d.window.requestFrame(0);
+        try std.testing.expect(!win.turning);
+    }
+    painter.turns, win.frame_wanted = .{ false, false };
     painter.shown.step_ns, d.due_ns = .{ never, never };
     touch.input_ns += 1;
     const paced_ns = d.pacer.at_ns;

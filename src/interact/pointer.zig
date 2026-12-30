@@ -12,6 +12,7 @@ const controls = @import("../layout/controls.zig");
 const layout = @import("../layout/layout.zig");
 const units = @import("../units.zig");
 const dmg = @import("damage.zig");
+const wheels = @import("wheel.zig");
 const loop = @import("loop");
 const gesture = @import("values").gesture;
 const glass = @import("../features.zig").active.glass;
@@ -52,6 +53,7 @@ pub const covers_ns = 2 * std.time.ns_per_ms;
 pub const answer_ns = 1500 * std.time.ns_per_us;
 pub const spread_ns = 800 * std.time.ns_per_us;
 pub const bare_ns = 32 * std.time.ns_per_ms;
+pub const most = 32;
 const edge_zone = [2]f32{ -1, 8 };
 const move_slop: f32 = 4;
 const widths = [2]f32{ 44, 640 };
@@ -94,7 +96,11 @@ fn focusable(n: *const root.Node) bool {
 pub const focusableNode = focusable;
 
 fn hovers(n: *const root.Node) bool {
-    return focusable(n) or (n.enabled and n.widget == .gesture);
+    return focusable(n) or (n.enabled and switch (n.widget) {
+        .gesture => true,
+        .drag_region => |d| d.target != .window,
+        else => false,
+    });
 }
 
 fn far(a: [2]f32, b: [2]f32, d: f32) bool {
@@ -458,6 +464,30 @@ pub fn press(i: *Interact, arena: Allocator, p: window.Pointer) void {
     if (t) |v| if (told and i.interactive(v, .down)) i.send(arena, v.s, v.n, .down, .{});
 }
 
+pub fn cells(sc: root.Scene, at: usize, out: *[most]u32) usize {
+    const list = &sc.list[at];
+    const wanted = @min(list.widget.window_list.columns.len, most);
+    var count: usize = 0;
+    var seen = false;
+    var past = at + 1;
+    for (sc.list[at + 1 .. list.end], sc.boxes[at + 1 .. list.end], at + 1..) |*cell, *cb, n| {
+        if (n == past) {
+            if (seen) break;
+            count, past = .{ 0, cell.end };
+        }
+        if (count == wanted) continue;
+        const mark = std.mem.indexOf(u8, cell.id, "cell-") orelse continue;
+        const digits = mark + 5;
+        var end = digits;
+        while (end < cell.id.len and std.ascii.isDigit(cell.id[end])) end += 1;
+        if (end == digits or end == cell.id.len or cell.id[end] != '@' or cb.rect.w <= 0) continue;
+        seen = seen or cb.shown;
+        out[count] = @intCast(n);
+        count += 1;
+    }
+    return if (seen) count else 0;
+}
+
 fn heading(i: *const Interact, h: Hit, p: [2]f32) ?struct { head: Head, cell: u32 } {
     const sc = i.scenes[h.s];
     const list = &sc.list[h.n];
@@ -466,8 +496,8 @@ fn heading(i: *const Interact, h: Hit, p: [2]f32) ?struct { head: Head, cell: u3
     const q = i.rest(sc, box.frame, p, units.clock(.MONOTONIC));
     const top_pad = layout.padEdges(list.style)[0];
     if (q[1] >= box.rect.y + top_pad + dmg.band - box.scroll[1]) return null;
-    var found: [dmg.most]u32 = undefined;
-    for (found[0..dmg.cells(sc, h.n, &found)], 0..) |cell, k| {
+    var found: [most]u32 = undefined;
+    for (found[0..cells(sc, h.n, &found)], 0..) |cell, k| {
         const r = sc.boxes[cell].rect;
         const right = r.x + r.w;
         const edge = q[0] >= right + edge_zone[0] and q[0] < right + edge_zone[1];
@@ -483,9 +513,9 @@ fn columnMove(i: *Interact) void {
     const h = i.find(pressed.scene, pressed.id) orelse return;
     const sc = i.scenes[h.s];
     const handler = sc.handler orelse return;
-    var found: [dmg.most]u32 = undefined;
-    const cells = found[0..dmg.cells(sc, h.n, &found)];
-    if (head.slot >= cells.len) return;
+    var found: [most]u32 = undefined;
+    const row = found[0..cells(sc, h.n, &found)];
+    if (head.slot >= row.len) return;
     const dx = i.point[0] - i.drag.start[0];
     if (head.edge) {
         const cols = sc.list[h.n].widget.window_list.columns;
@@ -493,7 +523,7 @@ fn columnMove(i: *Interact) void {
         const lower = @max(widths[0], col_min);
         const width = std.math.clamp(@round(i.drag.width + dx), lower, widths[1]);
         const update: root.LiveUpdate = .{ .column = .{
-            .cell = &sc.list[cells[head.slot]],
+            .cell = &sc.list[row[head.slot]],
             .slot = head.slot,
             .width = width,
         } };
@@ -503,7 +533,7 @@ fn columnMove(i: *Interact) void {
     if (!i.drag.active and @abs(dx) < move_slop) return;
     const q = i.rest(sc, sc.boxes[h.n].frame, i.point, units.clock(.MONOTONIC));
     var into: u32 = 0;
-    for (cells) |cell| {
+    for (row) |cell| {
         const r = sc.boxes[cell].rect;
         if (r.x + r.w / 2 < q[0]) into += 1;
     }
@@ -856,7 +886,9 @@ pub fn scroll(i: *Interact, arena: Allocator, s: window.Scroll) bool {
     var delta = [2]f32{ s.dx, s.dy };
     var lines = s.lines;
     if (s.modifiers.shift and delta[0] == 0) delta, lines = .{ .{ s.dy, 0 }, .{ s.lines[1], 0 } };
-    return scrollFrom(i, h, delta, if (s.wheel) lines else null);
+    const moved = scrollFrom(i, h, delta, if (s.wheel) lines else null);
+    if (!moved) wheels.turn(i, arena, s);
+    return moved;
 }
 
 pub fn scrollFrom(i: *Interact, from: Hit, delta: [2]f32, step: ?[2]f32) bool {
@@ -1170,6 +1202,36 @@ test "an edge hovers at its middle and presses on its line, the strip only at it
         i.event(arena, e);
         try std.testing.expect(!i.down and !i.drag.local and i.press == null);
     }
+}
+
+test "the head cells come from one row in sight and a cell without text keeps its column" {
+    const cols: [3]types.WindowColumn = @splat(.{ .label = "", .sort = 0 });
+    var wl = @import("../layout/list.zig").flat(3, 0);
+    wl.columns = &cols;
+    var list: [13]root.Node = undefined;
+    var boxes: [13]root.Box = undefined;
+    list[0] = fixtures.node("tbl", .{ .window_list = wl }, &fixtures.plain);
+    list[0].end = 13;
+    boxes[0] = fixtures.box(0, 0, 300, 100, 0);
+    const ids = [_][]const u8{ "row@a", "cell-0@a", "cell-1@a", "cell-2@a" };
+    for (list[1..], boxes[1..], 1..) |*n, *b, at| {
+        const part = (at - 1) % 4;
+        const row = at - part;
+        const x: f32 = @floatFromInt(part * 90);
+        n.* = fixtures.node(ids[part], .{ .text = "" }, &fixtures.plain);
+        n.parent = @intCast(if (part == 0) 0 else row);
+        n.end = @intCast(if (part == 0) row + 4 else at + 1);
+        b.* = fixtures.box(x, @floatFromInt(row * 10), 80, 20, 0);
+        b.shown = row != 1;
+    }
+    boxes[7].rect.h, boxes[7].shown = .{ 0, false };
+    const sc: root.Scene = .{ .id = 1, .handler = null, .list = &list, .boxes = &boxes };
+    var found: [most]u32 = undefined;
+    try std.testing.expectEqualSlices(u32, &.{ 6, 7, 8 }, found[0..cells(sc, 0, &found)]);
+    boxes[7].rect.w = 0;
+    try std.testing.expectEqualSlices(u32, &.{ 6, 8 }, found[0..cells(sc, 0, &found)]);
+    for (boxes[1..]) |*b| b.shown = false;
+    try std.testing.expectEqual(0, cells(sc, 0, &found));
 }
 
 test "a header cell takes a press on its body or its right edge, a drag gives move, width, sort" {

@@ -238,7 +238,7 @@ pub threadlocal var meter: Meter = .{};
 const read_least_ns = 50 * std.time.ns_per_us;
 pub const Laid = struct {
     scene: u32 = 0,
-    why: enum { none, measured, fluid, moved, unsettled, changed, lit } = .none,
+    why: enum { none, measured, moved, unsettled, changed, lit } = .none,
 };
 pub const Waited = struct {
     at: enum { none, asks, nodes, ends, cover_open, cover_copy, cover_upload } = .none,
@@ -429,10 +429,19 @@ pub const ThreadUse = struct {
 pub fn shortTurns() void {
     if (builtin.os.tag != .linux or builtin.abi.isAndroid()) return;
     var turn: linux.sched_attr = .{};
-    if (linux.sched_getattr(0, &turn, turn.size, 0) != 0) return;
-    if (turn.policy != @backingInt(linux.SCHED.Mode.NORMAL)) return;
-    turn.runtime = 100 * std.time.ns_per_us;
-    _ = linux.sched_setattr(0, &turn, 0);
+    var rc = linux.sched_getattr(0, &turn, turn.size, 0);
+    if (linux.errno(rc) == .SUCCESS) {
+        if (turn.policy != @backingInt(linux.SCHED.Mode.NORMAL)) return;
+        turn.runtime = 100 * std.time.ns_per_us;
+        rc = linux.sched_setattr(0, &turn, 0);
+    }
+    if (linux.errno(rc) == .SUCCESS) rc = linux.sched_getattr(0, &turn, turn.size, 0);
+    const answer = linux.errno(rc);
+    if (answer != .SUCCESS) {
+        std.log.warn("thread {d}: the short slice is refused: {t}", .{ linux.gettid(), answer });
+        return;
+    }
+    std.log.info("thread {d}: slice {d} ns", .{ linux.gettid(), turn.runtime });
 }
 pub const pages: std.mem.Allocator = if (builtin.os.tag == .linux and @sizeOf(usize) == 8)
     .{ .ptr = undefined, .vtable = &Reserve.vtable }
@@ -824,6 +833,19 @@ test "the thread clock counts work that is shorter than a tick of the system tim
     const spent = clock(.THREAD_CPUTIME_ID) - from;
     const wall = clock(.MONOTONIC) - wall_from;
     try std.testing.expect(spent > 0 and spent <= wall + wall / 50);
+}
+
+test "shortTurns gives the calling thread a slice of 100 us and keeps its policy and nice" {
+    if (builtin.os.tag != .linux or builtin.abi.isAndroid()) return error.SkipZigTest;
+    var before: linux.sched_attr = .{};
+    try std.testing.expectEqual(0, linux.sched_getattr(0, &before, before.size, 0));
+    if (before.runtime == 0) return error.SkipZigTest;
+    shortTurns();
+    var after: linux.sched_attr = .{};
+    try std.testing.expectEqual(0, linux.sched_getattr(0, &after, after.size, 0));
+    try std.testing.expectEqual(100_000, after.runtime);
+    try std.testing.expectEqual(before.policy, after.policy);
+    try std.testing.expectEqual(before.nice, after.nice);
 }
 
 test "an arena on pages grows in place and keeps its touched pages after a reset" {

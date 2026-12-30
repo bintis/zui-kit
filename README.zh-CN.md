@@ -10,7 +10,7 @@
 
 基于 [zui](https://github.com/bintis/zui) 构建的高性能、低内存占用、跨平台可复用 Zig UI 组件与应用宿主工具包。
 
-**版本 `0.1.3` · 锁定的 Zig 版本 `0.18.0-dev.2051+779ca78e4` · [zui](https://github.com/bintis/zui) `0.1.6`**
+**版本 `0.1.4` · 锁定的 Zig 版本 `0.18.0-dev.2051+779ca78e4` · [zui](https://github.com/bintis/zui) `0.1.7`**
 
 </div>
 
@@ -87,7 +87,7 @@ Benchmark/           240Hz gui-bench Wayland + Vulkan 基准测试套件（zui-k
 可在 [GitHub Releases](https://github.com/bintis/zui-kit/releases/latest) 下载源码发布包（`.tar.gz` / `.zip`），或通过 `zig fetch` 引入对应版本：
 
 ```sh
-zig fetch --save https://github.com/bintis/zui-kit/releases/download/v0.1.3/zui-kit-0.1.3.tar.gz
+zig fetch --save https://github.com/bintis/zui-kit/releases/download/v0.1.4/zui-kit-0.1.4.tar.gz
 ```
 
 本地源码联动开发时，[build.zig.zon](./build.zig.zon) 默认从同级目录 `../zui` 解析 [zui](https://github.com/bintis/zui) 依赖，也可通过环境变量 `ZUI_ROOT` 指定 `zui` 源码目录。

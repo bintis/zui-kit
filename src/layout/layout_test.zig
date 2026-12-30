@@ -924,6 +924,53 @@ test "a popup in a popup row opens beside the row while the pointer is on it and
     try fixtures.expectRect(.{ .x = 96, .y = 40, .w = 200, .h = 12 }, left);
 }
 
+test "a hover beside an open popup keeps the boxes, a row that opens its popup does not" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var both: [2]Layout = @splat(.{ .gpa = std.testing.allocator, .texts = undefined });
+    defer for (&both) |*l| {
+        l.gpa.free(l.hover.id);
+        dropScenes(l);
+    };
+    const frame: types.Style = .{ .width = 400, .height = 500 };
+    const menu: types.Style = .{ .inset = .{ 0, 0, null, null }, .width = 100 };
+    const line: types.Style = .{ .full_width = true, .height = 34 };
+    const open = fixtures.popup(true);
+    var all = [_]Node{
+        fixtures.node("root", .container, &frame), fixtures.node("menu", open, &menu),
+        fixtures.node("row", .container, &line),   fixtures.node("sub", open, &menu),
+        fixtures.node("bar", .container, &line),
+    };
+    const ends = [_]u32{ 5, 4, 4, 4, 5 };
+    const ups = [_]u32{ types.none, 0, 1, 2, 0 };
+    for (&all, ends, ups) |*n, end, up| n.end, n.parent = .{ end, up };
+    const l = &both[0];
+    for ([_]?[]const u8{ null, "row" }, [_][]const u8{ "bar", "menu" }) |from, to| {
+        l.mark(&l.hover, 1, from);
+        const boxes = @constCast(arranged(l, arena.allocator(), &all));
+        try std.testing.expect(boxes[1].shown and boxes[3].shown == (from != null));
+        const state = list.settled(l, 1, &all, boxes);
+        try std.testing.expect(state.lit != 0);
+        l.mark(&l.hover, 1, to);
+        try std.testing.expectEqual(state, list.settled(l, 1, &all, boxes));
+        try std.testing.expect(list.relight(l, 1, &all, boxes, 0));
+        l.mark(&l.hover, 1, if (from == null) "row" else "bar");
+        const turned = list.settled(l, 1, &all, boxes);
+        try std.testing.expect(turned.base == state.base and turned.lit != state.lit);
+        try std.testing.expect(!list.relight(l, 1, &all, boxes, 0));
+    }
+    const later_ns = @import("../units.zig").clock(.MONOTONIC) + std.time.ns_per_hour;
+    const boxes = @constCast(both[1].arrange(arena.allocator(), .{
+        .scene = 1,
+        .list = &all,
+        .area = .{ .x = 0, .y = 0, .w = 400, .h = 500 },
+        .now_ns = later_ns,
+    }));
+    const opening = list.settled(&both[1], 1, &all, boxes);
+    try std.testing.expect(opening.base != 0 and opening.lit == 0);
+    try std.testing.expect(list.relight(&both[1], 1, &all, boxes, later_ns));
+}
+
 test "follow list shows locate state when target is out of view and scrolls to it" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();

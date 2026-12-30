@@ -7,7 +7,7 @@
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
     nixpkgs-zig.url = "github:NixOS/nixpkgs/f9a75f41be3a74eab55d3a7679d34ad6cc0da977";
     zig-src = { url = "github:ziglang/zig/1261d08ffd93df457a6d2cb3b07df343228b3a39"; flake = false; };
-    zui = { url = "git+file:///home/bintis/Code/zui?ref=refs/tags/v0.1.6"; flake = false; };
+    zui = { url = "github:bintis/zui/v0.1.7"; flake = false; };
   };
 
   outputs = { self, nixpkgs, nixpkgs-zig, zig-src, zui }:

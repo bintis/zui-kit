@@ -535,26 +535,8 @@ fn walk(i: *root.Interact, sc: root.Scene, lo: i32, end: i32) void {
 }
 
 pub const band = layout.head_band;
-pub const most = 32;
 const mark_down = [_][2]f32{ .{ 0.25, 0.375 }, .{ 0.5, 0.625 }, .{ 0.75, 0.375 } };
 const mark_up = [_][2]f32{ .{ 0.25, 0.625 }, .{ 0.5, 0.375 }, .{ 0.75, 0.625 } };
-
-pub fn cells(sc: root.Scene, at: usize, out: *[most]u32) usize {
-    const list = &sc.list[at];
-    const wanted = @min(list.widget.window_list.columns.len, most);
-    var count: usize = 0;
-    for (sc.list[at + 1 .. list.end], sc.boxes[at + 1 .. list.end], at + 1..) |*cell, *cb, n| {
-        if (count == wanted) break;
-        const mark = std.mem.indexOf(u8, cell.id, "cell-") orelse continue;
-        const digits = mark + 5;
-        var end = digits;
-        while (end < cell.id.len and std.ascii.isDigit(cell.id[end])) end += 1;
-        if (end == digits or end == cell.id.len or cell.id[end] != '@' or !cb.shown) continue;
-        out[count] = @intCast(n);
-        count += 1;
-    }
-    return count;
-}
 
 fn heads(i: *root.Interact, sc: root.Scene, stack: *Stack, n: usize, at: usize) void {
     const list = &sc.list[at];
@@ -570,8 +552,8 @@ fn heads(i: *root.Interact, sc: root.Scene, stack: *Stack, n: usize, at: usize) 
     const owner = if (i.down) i.press else i.hover;
     const head = if (root.Interact.is(owner, sc.id, list.id)) i.drag.head else null;
     const dropping = i.down and i.drag.active and head != null and !head.?.edge;
-    var found: [most]u32 = undefined;
-    const count = cells(sc, at, &found);
+    var found: [ptr.most]u32 = undefined;
+    const count = ptr.cells(sc, at, &found);
     var glow: Shadow = .{ .color = theme.accent_line, .offset = @splat(0), .blur = 8, .spread = 0 };
     const radii: @Vector(4, f32) = @splat(0.5);
     const tint = tokens.motion.tint;

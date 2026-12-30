@@ -10,7 +10,7 @@
 
 [zui](https://github.com/bintis/zui) の上に構築された、高速・省メモリ・クロスプラットフォームな再利用可能 Zig UI コンポーネント＆アプリケーションツールキット。
 
-**バージョン `0.1.3` · 固定した Zig バージョン `0.18.0-dev.2051+779ca78e4` · [zui](https://github.com/bintis/zui) `0.1.6`**
+**バージョン `0.1.4` · 固定した Zig バージョン `0.18.0-dev.2051+779ca78e4` · [zui](https://github.com/bintis/zui) `0.1.7`**
 
 </div>
 
@@ -87,7 +87,7 @@ Benchmark/           240Hz gui-bench Wayland + Vulkan ベンチマークスイ�
 [GitHub Releases](https://github.com/bintis/zui-kit/releases/latest) からソースパッケージ（`.tar.gz` / `.zip`）をダウンロードするか、`zig fetch` で依存関係に追加してください：
 
 ```sh
-zig fetch --save https://github.com/bintis/zui-kit/releases/download/v0.1.3/zui-kit-0.1.3.tar.gz
+zig fetch --save https://github.com/bintis/zui-kit/releases/download/v0.1.4/zui-kit-0.1.4.tar.gz
 ```
 
 ローカル開発では [build.zig.zon](./build.zig.zon) が隣接ディレクトリ `../zui` から [zui](https://github.com/bintis/zui) を参照します。別パスを使う場合は環境変数 `ZUI_ROOT` を設定してください。

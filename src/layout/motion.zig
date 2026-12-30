@@ -315,6 +315,12 @@ pub const State = struct {
         };
     }
 
+    pub fn enters(s: *State, now: f64) bool {
+        var on = !s.opacity.get(now).done;
+        for (0..4) |k| on = !s.presence.get(k, now).done or on;
+        return on;
+    }
+
     pub fn view(
         s: *const State,
         m: *const Motion,
