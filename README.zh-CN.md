@@ -6,11 +6,11 @@
 
 [![Release](https://img.shields.io/github/v/release/bintis/zui-kit?include_prereleases&style=flat-square)](https://github.com/bintis/zui-kit/releases/latest)
 [![License: MIT](https://img.shields.io/github/license/bintis/zui-kit?style=flat-square)](./LICENSE)
-[![Zig](https://img.shields.io/badge/Zig-0.18.0--dev.2038%2Ba539e62dd-f7a41d?style=flat-square)](https://ziglang.org/)
+[![Zig](https://img.shields.io/badge/Zig-0.18.0--dev.2051%2B779ca78e4-f7a41d?style=flat-square)](https://ziglang.org/)
 
 基于 [zui](https://github.com/bintis/zui) 构建的高性能、低内存占用、跨平台可复用 Zig UI 组件与应用宿主工具包。
 
-**版本 `0.1.2` · 锁定的 Zig 版本 `0.18.0-dev.2038+a539e62dd` · [zui](https://github.com/bintis/zui) `0.1.5`**
+**版本 `0.1.3` · 锁定的 Zig 版本 `0.18.0-dev.2051+779ca78e4` · [zui](https://github.com/bintis/zui) `0.1.6`**
 
 </div>
 
@@ -87,13 +87,13 @@ Benchmark/           240Hz gui-bench Wayland + Vulkan 基准测试套件（zui-k
 可在 [GitHub Releases](https://github.com/bintis/zui-kit/releases/latest) 下载源码发布包（`.tar.gz` / `.zip`），或通过 `zig fetch` 引入对应版本：
 
 ```sh
-zig fetch --save https://github.com/bintis/zui-kit/releases/download/v0.1.2/zui-kit-0.1.2.tar.gz
+zig fetch --save https://github.com/bintis/zui-kit/releases/download/v0.1.3/zui-kit-0.1.3.tar.gz
 ```
 
 本地源码联动开发时，[build.zig.zon](./build.zig.zon) 默认从同级目录 `../zui` 解析 [zui](https://github.com/bintis/zui) 依赖，也可通过环境变量 `ZUI_ROOT` 指定 `zui` 源码目录。
 
 环境要求：
-- Zig `0.18.0-dev.2038+a539e62dd`。每个发布版本都用这个锁定版本构建和测试。能构建的最旧版本是 `0.18.0-dev.1452+1261d08ff`，Nix 开发环境提供的就是它。
+- Zig `0.18.0-dev.2051+779ca78e4`。每个发布版本都用这个锁定版本构建和测试。能构建的最旧版本是 `0.18.0-dev.1452+1261d08ff`，Nix 开发环境提供的就是它。
 - 用新版 Zig 第一次构建时需要网络。新版 Zig 不再内置 C 翻译器，构建会取得官方包 [`translate_c`](https://codeberg.org/ziglang/translate-c)。服务器拒绝连接时，再运行一次构建。
 - [zui](https://github.com/bintis/zui) 依赖与 Vulkan 头文件（必要时通过 `ZUI_VULKAN_INCLUDE` 指定路径）
 - Linux 构建依赖（经 `pkg-config` 与 `wayland-scanner`）：`wayland-client`、`wayland-protocols`、`wlr-protocols`、`xkbcommon`、`freetype2`、`harfbuzz`、`fontconfig`、`libpng`、`zlib`、`libturbojpeg`（启用 Linux `webview` 时另需 `wpe-webkit-2.0` 与 `wpe-platform-2.0`）
