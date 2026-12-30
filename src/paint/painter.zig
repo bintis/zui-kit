@@ -81,6 +81,7 @@ pub const Painter = struct {
     look: tokens.Look = tokens.look.dark,
     scale: f32 = 1,
     zoom: f32 = 1,
+    swell: paint.Swell = .{},
     area: Rect = .{},
     shown: zui.Frame = .{ .drawn = false, .more = false, .instances = 0, .draws = 0 },
     due_ns: u64 = std.math.maxInt(u64),
