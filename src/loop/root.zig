@@ -228,7 +228,6 @@ const TimerSlot = struct {
 };
 
 const Phase = enum { ready, running, finished };
-const long_ns = ns_per_ms / 2;
 pub threadlocal var long_turn: [2]u64 = @splat(0);
 
 pub const Loop = struct {
@@ -382,7 +381,7 @@ pub const Loop = struct {
 
     pub fn turn(loop: *Loop, timeout_ms: i32) RunError!void {
         const ended_ns = readClock(loop.clock);
-        if (ended_ns -| loop.now_ns >= long_ns) long_turn = .{ loop.now_ns, ended_ns };
+        if (ended_ns -| loop.now_ns >= ns_per_ms / 2) long_turn = .{ loop.now_ns, ended_ns };
         if (win) try loop.waitHandles(timeout_ms) else while (true) {
             const rc = loop.wait(timeout_ms);
             switch (linux.errno(rc)) {

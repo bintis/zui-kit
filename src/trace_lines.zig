@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 const std = @import("std");
+const loop = @import("loop");
 const units = @import("units.zig");
 const us = std.time.ns_per_us;
 const tap_late_ns = 2 * std.time.ns_per_ms;
@@ -70,16 +71,9 @@ pub const Trail = struct {
     cpu_ns: u64 = 0,
     hovered: Hover = .{},
     queued: [2]u64 = @splat(0),
-    turn: struct { u64, [2]u64 } = .{ 0, @splat(0) },
+    turn: [3]u64 = @splat(0),
 
-    pub fn begin(
-        t: *Trail,
-        turn: struct { u64, [2]u64 },
-        tap_ns: u64,
-        hover_ns: u64,
-        cpu_ns: u64,
-    ) void {
-        const turn_ns = turn[0];
+    pub fn begin(t: *Trail, turn_ns: u64, tap_ns: u64, hover_ns: u64, cpu_ns: u64) void {
         if (tap_ns != 0) {
             t.use, t.turns[0] = .{ .now(), turn_ns };
             units.parts.start(tap_ns, tap_ns +| tap_late_ns);
@@ -88,7 +82,7 @@ pub const Trail = struct {
             units.parts.start(hover_ns, hover_ns + hover_late_ns);
         } else return;
         if (t.turn[0] == turn_ns) return;
-        t.turn = turn;
+        t.turn = .{ turn_ns, loop.long_turn[0], loop.long_turn[1] };
         t.queued = .{ t.queued[1], units.words("/proc/thread-self/schedstat")[1] };
     }
 
@@ -102,11 +96,10 @@ pub const Trail = struct {
     fn turnOf(t: *const Trail, from_ns: u64, turn_ns: u64, now: [2]u64, cpu_ns: u64) Turn {
         var turn: Turn = .{ .began_us = (from_ns -| turn_ns) / us, .cpu_us = cpu_ns / us };
         for (&turn.image, now, t.before) |*spent, at, was| spent.* = (at -| was) / us;
-        const long = t.turn[1];
         if (t.turn[0] == turn_ns) turn.wait = .{
             (t.queued[1] -| t.queued[0]) / us,
-            (long[1] -| long[0]) / us,
-            (from_ns -| long[1]) / us,
+            (t.turn[2] -| t.turn[1]) / us,
+            (from_ns -| t.turn[2]) / us,
         };
         if (units.parts.due_ns != 0) turn.took, turn.read = .{ units.parts.took, units.parts.read };
         if (units.parts.due_ns != 0 and turn.cpu_us > slow_cpu_us) turn.laid = units.parts.laid;
