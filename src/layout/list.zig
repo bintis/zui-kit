@@ -183,6 +183,18 @@ pub fn rowsAt(e: *const layout.Entry, from: f32, to: f32) [2]u64 {
     return if (e.heights.count != 0) e.heights.visible(from, to) else visible(e.geo, from, to);
 }
 
+pub fn leaves(e: *const layout.Entry, end: u64) ?u64 {
+    const held = if (e.rows) |old| @max(old.end, end) else end;
+    const column = e.geo.cols == 1 and e.heights.count == 0;
+    return if (column and held < e.geo.total) held else null;
+}
+
+pub fn placed(e: *const layout.Entry) ?layout.Rows {
+    var rows = e.rows orelse return null;
+    rows.end = e.later orelse rows.end;
+    return rows;
+}
+
 fn startAt(e: *const layout.Entry, index: u64) f32 {
     return if (e.heights.count != 0) e.heights.prefix(index) else start(e.geo, index);
 }
@@ -693,12 +705,14 @@ pub fn widen(l: *layout.Layout, again: bool) bool {
         while (entries.next()) |e| {
             const led = e.target != null and !e.paused;
             const fixed = e.seen != sc.tick or e.pinned or led;
-            if (fixed or (e.rested and !again)) continue;
+            const late = e.later != null;
+            if (fixed or (e.rested and !again and !late)) continue;
             const glide = e.glide[1];
             const at: f32 = if (glide.active) @floatCast(glide.to) else e.scroll[1];
             const step = 3 * leadOf(e.view[1], e.dense) / 4;
             const lo, const hi = e.reach[1];
-            if (lo <= @max(0, at - step) and hi >= @min(e.limit[1], at + step)) continue;
+            const wide = lo <= @max(0, at - step) and hi >= @min(e.limit[1], at + step);
+            if (wide and !late) continue;
             e.rested, e.jumped = .{ true, false };
             e.way = .{ 0, 0 };
             sc.wide = sc.tick;
