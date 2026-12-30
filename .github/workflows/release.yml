@@ -105,7 +105,7 @@ jobs:
             echo "::error::build.zig.zon of the archive does not name the zui release"
             exit 1
           fi
-          tar -C dist -czf "zui-kit-${VERSION}.tar.gz" "zui-kit-${VERSION}"
+          tar -C "$stage" -czf "zui-kit-${VERSION}.tar.gz" .
           (cd dist && zip -rq "../zui-kit-${VERSION}.zip" "zui-kit-${VERSION}")
           sha256sum "zui-kit-${VERSION}.tar.gz" "zui-kit-${VERSION}.zip" > SHA256SUMS.txt
           ls -lh "zui-kit-${VERSION}.tar.gz" "zui-kit-${VERSION}.zip" SHA256SUMS.txt
