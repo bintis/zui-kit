@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Bintis@Xiryn
 // SPDX-License-Identifier: MIT
 const std = @import("std");
+pub const addHeader = @import("build-support/header.zig").addHeader;
+pub const Header = @import("build-support/header.zig").Header;
 const window_build = @import("src/window/build.zig");
 const backdrop_build = @import("src/backdrop/build.zig");
 pub const webview = @import("src/webview/build.zig");
@@ -157,7 +159,7 @@ const Bundle = struct {
 };
 
 pub fn linkCom(b: *std.Build, module: *std.Build.Module, header: std.Build.LazyPath) void {
-    const win = b.addTranslateC(.{
+    const win = addHeader(b, .{
         .root_source_file = header,
         .target = module.resolved_target.?,
         .optimize = module.optimize.?,
@@ -247,7 +249,13 @@ pub fn build(b: *std.Build) void {
         .link_libc = true,
     });
     wireCheck(b, win_mod, win_bundle, "ZUI_WINDOWS_");
-    const win_test = b.addTest(.{ .root_module = win_mod });
+    const win_test = b.addTest(.{
+        .root_module = win_mod,
+        .test_runner = if (setup.extra.world) .{
+            .path = b.path("src/world_runner.zig"),
+            .mode = .simple,
+        } else null,
+    });
     const check_windows = b.step("check-windows", "Compile zui-kit for x86_64-windows-gnu");
     check_windows.dependOn(&win_test.step);
     const win_parts = [_][2][]const u8{
@@ -460,7 +468,7 @@ fn createBundle(
     kit.addImport("environ", environ_mod);
     kit.addImport("dbus", dbus_mod);
 
-    const text_c = b.addTranslateC(.{
+    const text_c = addHeader(b, .{
         .root_source_file = b.path("src/text/c.h"),
         .target = target,
         .optimize = optimize,
@@ -542,7 +550,7 @@ fn createBundle(
         return bundle;
     }
 
-    const win_c = b.addTranslateC(.{
+    const win_c = addHeader(b, .{
         .root_source_file = b.path("src/window/win.h"),
         .target = target,
         .optimize = optimize,
@@ -664,7 +672,7 @@ fn resolveZui(
             .link_libc = true,
         });
         const android = target.result.abi.isAndroid();
-        const vulkan = b.addTranslateC(.{
+        const vulkan = addHeader(b, .{
             .root_source_file = pair[1],
             .target = target,
             .optimize = optimize,
@@ -677,7 +685,7 @@ fn resolveZui(
         if (android) vulkan_mod.link_libc = true;
         zui.addImport("vulkan", vulkan_mod);
         const os = target.result.os.tag;
-        if (world and os == .windows) zui.addImport("direct", b.addTranslateC(.{
+        if (world and os == .windows) zui.addImport("direct", addHeader(b, .{
             .root_source_file = pair[2],
             .target = target,
             .optimize = optimize,
@@ -712,7 +720,7 @@ fn resolveZui(
 fn linkArchives(
     b: *std.Build,
     item: *std.Build.Module,
-    headers: ?*std.Build.Step.TranslateC,
+    headers: ?*Header,
     prefix: ?[]const u8,
     extra: Extra,
 ) void {
@@ -815,7 +823,7 @@ const android_libs = [_][]const u8{ "m", "dl", "android", "nativewindow", "log" 
 fn addLibcIncludes(
     b: *std.Build,
     target: std.Build.ResolvedTarget,
-    item: *std.Build.Step.TranslateC,
+    item: *Header,
 ) void {
     const variable = b.fmt("{s}LIBC", .{prefixOf(target)});
     const path = b.graph.environ_map.get(variable) orelse return;

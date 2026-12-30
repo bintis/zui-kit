@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Bintis@Xiryn
 // SPDX-License-Identifier: MIT
 const std = @import("std");
+const addHeader = @import("../../build-support/header.zig").addHeader;
 const Build = std.Build;
 const Target = Build.ResolvedTarget;
 const Mode = std.builtin.OptimizeMode;
@@ -78,7 +79,7 @@ pub fn module(
         const source = code.addOutputFileArg(b.fmt("{s}-protocol.c", .{spec[0]}));
         backdrop.addCSourceFile(.{ .file = source, .flags = &.{"-std=c11"} });
     }
-    const wayland = b.addTranslateC(.{
+    const wayland = addHeader(b, .{
         .root_source_file = b.path(b.pathJoin(&.{ dir, "wayland.h" })),
         .target = target,
         .optimize = mode,

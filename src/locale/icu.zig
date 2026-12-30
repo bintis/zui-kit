@@ -49,7 +49,7 @@ pub const Locale = struct {
         var pieces = std.mem.splitScalar(u8, tag, '-');
         const language = pieces.first();
         if (language.len < 2 or language.len > 3 or !all(language, ascii.isAlphabetic)) return null;
-        _ = ascii.lowerString(&locale.id.language, language);
+        _ = ascii.lowerString(locale.id.language[0..language.len], language);
         var position: enum { script, region, variant } = .script;
         while (pieces.next()) |piece| {
             if (piece.len == 1) return if (locale.readKeyword(piece, &pieces)) locale else null;
@@ -58,7 +58,7 @@ pub const Locale = struct {
                 locale.id.script[0] = ascii.toUpper(piece[0]);
                 position = .region;
             } else if (position != .variant and cldr.isRegion(piece)) {
-                _ = ascii.upperString(&locale.id.region, piece);
+                _ = ascii.upperString(locale.id.region[0..piece.len], piece);
                 position = .variant;
             } else if (isVariant(piece)) {
                 var earlier = std.mem.splitScalar(
@@ -68,7 +68,7 @@ pub const Locale = struct {
                 );
                 while (earlier.next()) |other| if (ascii.eqlIgnoreCase(other, piece)) return null;
                 var variant: [8]u8 = @splat(0);
-                _ = ascii.lowerString(&variant, piece);
+                _ = ascii.lowerString(variant[0..piece.len], piece);
                 if (locale.id.variant[0] == 0 or
                     std.mem.order(u8, &variant, &locale.id.variant) == .lt)
                     locale.id.variant = variant;
@@ -85,7 +85,7 @@ pub const Locale = struct {
 
     fn setNumbering(locale: *Locale, value: []const u8) bool {
         if (value.len < 3 or value.len > 8 or !all(value, ascii.isAlphanumeric)) return false;
-        _ = ascii.lowerString(&locale.numbering, value);
+        _ = ascii.lowerString(locale.numbering[0..value.len], value);
         return true;
     }
 

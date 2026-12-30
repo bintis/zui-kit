@@ -93,7 +93,7 @@ fn Table(comptime V: type) type {
             }
             const left = t.map.count();
             if (left == 0) t.map.clearAndFree(gpa) else if (left != before) {
-                t.map.rehash(units.Hashed{});
+                units.rehash(&t.map);
             }
         }
     };

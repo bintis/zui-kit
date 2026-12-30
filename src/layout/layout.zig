@@ -1985,7 +1985,7 @@ pub const Layout = struct {
                 drop(l.gpa, kv.value_ptr);
                 map.removeByPtr(kv.key_ptr);
             };
-            if (map.count() != before) map.rehash(units.Hashed{});
+            if (map.count() != before) units.rehash(map);
         }
         return boxes;
     }

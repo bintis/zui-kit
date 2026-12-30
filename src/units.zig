@@ -471,6 +471,11 @@ pub fn fitMap(gpa: std.mem.Allocator, map: anytype) void {
     map.* = next;
     map.ensureTotalCapacityContext(gpa, room, Hashed{}) catch {};
 }
+pub inline fn rehash(map: anytype) void {
+    if (comptime @hasDecl(@TypeOf(map.*), "rehashContext")) {
+        map.rehash();
+    } else map.rehash(Hashed{});
+}
 pub fn writeFields(w: *std.Io.Writer, values: anytype) std.Io.Writer.Error!void {
     inline for (@typeInfo(@TypeOf(values)).@"struct".field_names) |name| {
         try w.print("\t" ++ name ++ "={d}", .{@field(values, name)});

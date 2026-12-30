@@ -460,7 +460,7 @@ pub const Interact = struct {
         while (it.next()) |entry| {
             if (entry.value_ptr.seen != i.stamp) i.rows.removeByPtr(entry.key_ptr);
         }
-        if (i.rows.count() != before) i.rows.rehash(units.Hashed{});
+        if (i.rows.count() != before) units.rehash(&i.rows);
     }
 
     fn rolls(i: *const Interact, scene: u32, id: []const u8) bool {

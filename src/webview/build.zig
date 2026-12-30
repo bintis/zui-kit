@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Bintis@Xiryn
 // SPDX-License-Identifier: MIT
 const std = @import("std");
+const addHeader = @import("../../build-support/header.zig").addHeader;
 const Build = std.Build;
 const Module = Build.Module;
 
@@ -67,7 +68,7 @@ fn macos(b: *Build, kit: Kit, options: Options) *Module {
 }
 
 fn linux(b: *Build, kit: Kit, options: Options) *Module {
-    const webkit = b.addTranslateC(.{
+    const webkit = addHeader(b, .{
         .root_source_file = kit.dir.path(b, "webkit.h"),
         .target = options.target,
         .optimize = options.optimize,
@@ -83,7 +84,7 @@ fn linux(b: *Build, kit: Kit, options: Options) *Module {
 fn windows(b: *Build, kit: Kit, options: Options) *Module {
     const headers = b.addWriteFiles();
     _ = headers.add("EventToken.h", event_token);
-    const webview2 = b.addTranslateC(.{
+    const webview2 = addHeader(b, .{
         .root_source_file = kit.dir.path(b, "webview2.h"),
         .target = options.target,
         .optimize = options.optimize,

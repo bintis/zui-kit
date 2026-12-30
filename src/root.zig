@@ -68,6 +68,7 @@ test {
     _ = overlays;
     _ = automation;
     _ = app;
+    _ = @import("app_test.zig");
     _ = @import("trace_lines.zig");
     _ = window.Window;
     _ = @import("window/appearance.zig");
