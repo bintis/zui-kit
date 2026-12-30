@@ -6,10 +6,9 @@ const c = @import("wayland");
 const L = @import("linux.zig");
 const w = @import("window.zig");
 
-const whole_surface = std.math.maxInt(i32);
-
 pub const Cursor = struct {
     buffer: *c.struct_wl_buffer,
+    side: [2]i32,
     hot: [2]i32,
     scale: i32,
 };
@@ -33,6 +32,7 @@ pub fn make(win: *L.Window, image: *const w.CursorImage) ?Cursor {
     const rgba = image.premultiplied_rgba;
     return .{
         .buffer = share(win, image.width, image.height, rgba) orelse return null,
+        .side = .{ @intCast(image.width), @intCast(image.height) },
         .hot = .{ @intCast(image.hot[0]), @intCast(image.hot[1]) },
         .scale = @intCast(scale),
     };
@@ -42,12 +42,13 @@ pub fn show(win: *L.Window, cursor: *const Cursor) void {
     const pointer = win.pointer orelse return;
     const s = &win.cursor;
     if (s.surface == null) s.surface = c.wl_compositor_create_surface(win.compositor);
-    c.wl_surface_attach(s.surface, cursor.buffer, 0, 0);
-    c.wl_surface_set_buffer_scale(s.surface, cursor.scale);
-    c.wl_surface_damage(s.surface, 0, 0, whole_surface, whole_surface);
-    c.wl_surface_commit(s.surface);
     const x, const y = cursor.hot;
     c.wl_pointer_set_cursor(pointer, win.pointer_serial, s.surface, x, y);
+    c.wl_surface_attach(s.surface, cursor.buffer, 0, 0);
+    c.wl_surface_set_buffer_scale(s.surface, cursor.scale);
+    const width, const height = cursor.side;
+    c.wl_surface_damage_buffer(s.surface, 0, 0, width, height);
+    c.wl_surface_commit(s.surface);
     win.flush();
 }
 
