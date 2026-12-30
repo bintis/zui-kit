@@ -412,7 +412,7 @@ fn raise(p: *Painter, r: Rect, by: f32) void {
     p.outline(r, round, p.theme.border, 1 / by);
 }
 
-pub const Bar = struct { tag: u32, ink: units.Color };
+pub const Bar = struct { tag: u32, ink: ?units.Color };
 
 pub fn bars(
     p: *Painter,
@@ -424,7 +424,7 @@ pub fn bars(
 ) void {
     if (shown) |bar| {
         p.group(bar.tag, null, 0, .{ 1, 0, 0, 1, 0, 0 }, null);
-        for (0..2) |a| if (barThumb(n, box, a)) |t| p.fill(t, @splat(2), bar.ink);
+        if (bar.ink) |ink| for (0..2) |a| if (barThumb(n, box, a)) |t| p.fill(t, @splat(2), ink);
         p.restore();
     }
     const r = locateRect(n, box) orelse return;

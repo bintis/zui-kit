@@ -38,13 +38,14 @@ pub fn light(i: *Interact, h: ?Hit) ?Hit {
 pub fn shown(i: *const Interact, scene: u32, node: *const root.Node) ?controls.Bar {
     const e = i.layout.find(scene, node.id) orelse return null;
     const tag = e.tags[1];
+    if (tag == 0) return null;
     const shows = if (i.layout.touch.hover)
         node.widget == .popup or std.mem.indexOfScalar(u32, &i.bars.tags, tag) != null
     else
         i.touch.mode == .scroll or e.glide[0].active or e.glide[1].active;
-    if (!shows or tag == 0) return null;
     const theme = &i.painter.theme;
-    return .{ .tag = tag, .ink = if (tag == i.bars.lit) theme.muted else theme.border };
+    const ink = if (tag == i.bars.lit) theme.muted else theme.border;
+    return .{ .tag = tag, .ink = if (shows) ink else null };
 }
 
 const fixtures = @import("../fixtures.zig");
@@ -128,10 +129,46 @@ test "a scroll bar shows while the pointer is in its scroll area and lights up u
         i.event(gpa, .{ .motion = .{ .x = case.at[0], .y = case.at[1] } });
         try std.testing.expect(win.frame_wanted);
         for (list[1..], case.shows) |*n, shows|
-            try std.testing.expectEqual(shows, shown(&i, 1, n) != null);
+            try std.testing.expectEqual(shows, shown(&i, 1, n).?.ink != null);
         const ink = if (case.lit) painter.theme.muted else painter.theme.border;
         if (case.shows[0]) try std.testing.expectEqual(ink, shown(&i, 1, &list[1]).?.ink);
     }
     i.event(gpa, .leave);
-    for (list[1..]) |*n| try std.testing.expect(shown(&i, 1, n) == null);
+    for (list[1..]) |*n| try std.testing.expect(shown(&i, 1, n).?.ink == null);
+}
+
+test "a scroll bar that comes back is at its place in the first image after the list slid" {
+    var heap: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer heap.deinit();
+    const a = heap.allocator();
+    const canvas = try fixtures.canvas(a, .{ .width = 100, .height = 100, .scale = 1 });
+    const scene = canvas.scene(0);
+    var painter: @import("../paint/paint.zig").Painter = .{
+        .gpa = a,
+        .canvas = canvas,
+        .scene = scene,
+        .arena = .init(a),
+        .trace = false,
+    };
+    const down: types.Style = .{ .scroll_y = true };
+    const node = fixtures.node("page", .container, &down);
+    var box = fixtures.box(0, 0, 100, 100, 0);
+    box.content = .{ 100, 400 };
+    const lit: ?@import("../units.zig").Color = painter.theme.border;
+    for ([_]@TypeOf(lit){ lit, null, lit }, 0..) |ink, at| {
+        try std.testing.expect(painter.begin(&.{}));
+        controls.bars(&painter, undefined, &node, &box, .{ .tag = 7, .ink = ink }, false);
+        scene.end();
+        if (at == 0) try painter.animate(.{
+            .tag = 7,
+            .property = .translation,
+            .from = .{ 0, 0 },
+            .to = .{ 0, 20 },
+            .transition = @import("../layout/motion.zig").linear,
+            .at_ns = 0,
+        });
+        _ = scene.advance(1);
+        try std.testing.expectEqual(20, scene.now.nodes.items[0].delta[5]);
+        try std.testing.expectEqual(@intFromBool(ink != null), scene.now.items.items.len);
+    }
 }
