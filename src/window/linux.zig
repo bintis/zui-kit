@@ -447,16 +447,8 @@ pub const Window = struct {
                 c.zxdg_toplevel_decoration_v1_set_mode(win.decoration, if (p.decorations) 2 else 1);
             }
         }
-        if (!win.presentation_set or win.resizable != p.resizable or
-            win.fullscreen_requested != p.fullscreen)
-        {
-            c.xdg_toplevel_set_max_size(tl, 0, 0);
-            c.xdg_toplevel_set_min_size(tl, @intCast(win.min_width), @intCast(win.min_height));
-            if (!p.resizable and !p.fullscreen) {
-                c.xdg_toplevel_set_min_size(tl, @intCast(win.width), @intCast(win.height));
-                c.xdg_toplevel_set_max_size(tl, @intCast(win.width), @intCast(win.height));
-            }
-        }
+        const refits = !win.presentation_set or win.resizable != p.resizable or
+            win.fullscreen_requested != p.fullscreen;
         if (!win.presentation_set or win.fullscreen_requested != p.fullscreen) {
             if (win.presentation_set) {
                 if (p.fullscreen) {
@@ -471,6 +463,14 @@ pub const Window = struct {
                 c.xdg_toplevel_set_fullscreen(tl, null)
             else
                 c.xdg_toplevel_unset_fullscreen(tl);
+        }
+        if (refits) {
+            c.xdg_toplevel_set_max_size(tl, 0, 0);
+            c.xdg_toplevel_set_min_size(tl, @intCast(win.min_width), @intCast(win.min_height));
+            if (!p.resizable and !p.fullscreen) {
+                c.xdg_toplevel_set_min_size(tl, @intCast(win.width), @intCast(win.height));
+                c.xdg_toplevel_set_max_size(tl, @intCast(win.width), @intCast(win.height));
+            }
         }
         win.resizable = p.resizable;
         win.decorations = p.decorations;
