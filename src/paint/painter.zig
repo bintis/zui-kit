@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Bintis@Xiryn
 // SPDX-License-Identifier: MIT
 const std = @import("std");
+const builtin = @import("builtin");
 const zui = @import("zui");
 const types = @import("../types.zig");
 const tokens = @import("../tokens.zig");
@@ -132,6 +133,12 @@ pub const Painter = struct {
         const size = win.size();
         const canvas = try zui.Canvas.open(gpa, target, extent(size, 1));
         errdefer canvas.close();
+        if (comptime builtin.os.tag == .windows) if (win.outmoded()) {
+            canvas.detach();
+            try win.rebuild();
+            const made = win.surface();
+            try canvas.attach(.{ .display = made.connection, .window = made.window });
+        };
         return onCanvas(gpa, trace, canvas, size);
     }
 
