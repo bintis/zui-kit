@@ -44,6 +44,7 @@ const Own = struct {
     unseen: u32 = 0,
     running: u32 = 0,
     gone: u32 = 0,
+    unread: u32 = 0,
     first_ns: u64 = std.math.maxInt(u64),
     last_ns: u64 = 0,
 };
@@ -189,6 +190,7 @@ pub const Atlas = struct {
         const face = &a.fonts.faces.items[at];
         face.used = true;
         if (face.job(id, size)) |w| if (a.jobs) |q| {
+            if (own and !w.place.isRead(id)) return .{};
             const asked = own and q.glyphs.holds(hint, w.font.?, id, size);
             const held = q.glyphs.take(hint, w.font.?, id, size, own) catch {
                 a.own.running += @intFromBool(own);
@@ -231,13 +233,14 @@ pub const Atlas = struct {
     fn tell(a: *Atlas) void {
         const o = a.own;
         a.own = .{};
-        if (o.count == 0) return;
+        if (o.count + o.unread == 0) return;
         const us = std.time.ns_per_us;
         const line = "{d} own glyphs of a paint took {d} us, last at {d} ns: " ++
             "{d} of waiting jobs, {d} of them not looked at, {d} of running jobs, " ++
-            "{d} of jobs taken back before, oldest waiting job {d} us";
+            "{d} of jobs taken back before, oldest waiting job {d} us, " ++
+            "{d} not drawn before the font file is read";
         const age_us = (o.last_ns -| o.first_ns) / us;
-        const jobs = .{ o.waiting, o.unseen, o.running, o.gone, age_us };
+        const jobs = .{ o.waiting, o.unseen, o.running, o.gone, age_us, o.unread };
         log.info(line, .{ o.count, a.spent / us, o.last_ns } ++ jobs);
     }
 
@@ -410,7 +413,9 @@ pub const Atlas = struct {
             const kept = a.stamp ^ mark == stamp and open == 0;
             a.torn = a.torn or !kept;
             l.stamp = if (kept) stamp else 0;
-            if (open != 0 and !spare) return a.post(l, size, true);
+            if (!ahead) a.own.unread += @intCast(open);
+            if (open != 0) a.post(l, size, true);
+            if (open != 0 and !spare) return;
         }
         var home: i16 = -1;
         var mixed = false;
