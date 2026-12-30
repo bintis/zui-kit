@@ -90,6 +90,7 @@ const sheet_share: f32 = 0.72;
 
 pub const Entry = struct {
     seen: u32 = 0,
+    seat: ?f32 = null,
     scroll: [2]f32 = .{ 0, 0 },
     limit: [2]f32 = .{ 0, 0 },
     view: [2]f32 = .{ 0, 0 },
@@ -287,7 +288,7 @@ pub fn padEdges(s: *const types.Style) [4]f32 {
     return s.padding_edges orelse .{ s.padding[1], s.padding[0], s.padding[1], s.padding[0] };
 }
 
-fn padded(l: *const Layout, s: *const types.Style) [4]f32 {
+pub fn padded(l: *const Layout, s: *const types.Style) [4]f32 {
     var pad = padEdges(s);
     const on = [4]bool{ s.safe_area.top, s.safe_area.right, s.safe_area.bottom, s.safe_area.left };
     for (&pad, on, l.safeInsets()) |*p, edge, by| {
@@ -353,11 +354,11 @@ pub const Ctx = struct {
         return padded(c.l, c.all[i].style);
     }
 
-    fn kids(c: *Ctx, i: u32) []const u32 {
+    pub fn kids(c: *Ctx, i: u32) []const u32 {
         return c.flat[c.start[i]..c.start[i + 1]];
     }
 
-    fn entry(c: *Ctx, i: u32) *Entry {
+    pub fn entry(c: *Ctx, i: u32) *Entry {
         const got = c.sc.map.getOrPut(c.l.gpa, hash(0, c.all[i].id)) catch return &c.spare;
         if (!got.found_existing) got.value_ptr.* = .{};
         got.value_ptr.seen = c.sc.tick;
@@ -773,7 +774,7 @@ pub const Ctx = struct {
         return .{ @max(0, w), @max(0, h) };
     }
 
-    fn flow(c: *Ctx, i: u32, cw: f32, ch: f32) Flow {
+    pub fn flow(c: *Ctx, i: u32, cw: f32, ch: f32) Flow {
         var spare: FlowMemo = .{};
         const m = if (c.start[i + 1] > c.start[i]) &c.fmemo[c.dmemo[i].slot] else &spare;
         const bh = if (c.freeOf(i) == 2) 0 else ch;
@@ -1203,10 +1204,10 @@ pub const Ctx = struct {
             const wl = &n.widget.window_list;
             if (e.generation != wl.generation) {
                 e.generation = wl.generation;
-                e.scroll, e.goal = .{ .{ 0, 0 }, null };
+                e.scroll, e.goal, e.seat = .{ .{ 0, 0 }, null, null };
                 for (&e.glide) |*g| g.active = false;
             }
-            if (wl.per_row > 0) {
+            if (wl.per_row > 0 and e.seat == null) {
                 const step = @abs(e.geo.pitch - fl.geo.pitch);
                 if (e.rows) |r| if (e.geo.cols != fl.geo.cols or step > 0.5) {
                     e.scroll[a] = c.l.snap(list.start(fl.geo, r.first) + space[0][a]);
@@ -1225,7 +1226,7 @@ pub const Ctx = struct {
             const got = if (at == i) c.locateIn(i, fl, null) else c.kidSpot(at, fr, null);
             e = c.entry(i);
             const spot = got orelse continue;
-            e.anchor, e.goal = .{ an.request, null };
+            e.anchor, e.goal, e.seat = .{ an.request, null, null };
             e.scroll[a] = c.l.snap((if (a == 0) spot.x else spot.y) + an.offset + space[0][a]);
             for (&e.glide) |*g| g.active = false;
         };
@@ -1239,6 +1240,7 @@ pub const Ctx = struct {
             if (at != null) span.?[0] += space[0][a];
             const h = if (f.target) |tid| hash(0, tid) else 0;
             const moved = resized or !std.meta.eql(span, e.target);
+            if (e.seat != null and c.sc.tick == 1) e.resumed = f.@"resume";
             const fresh = !e.paused and ((h != 0 and h != e.follow) or e.follow == 0 or moved);
             if (span) |sp| if (e.locate or (f.enabled and (fresh or f.@"resume" != e.resumed))) {
                 e.locate, e.paused = .{ false, false };
@@ -1250,6 +1252,7 @@ pub const Ctx = struct {
         };
         if (goal == null) list.advanceGoal(c.l, c.scene, hash(0, n.id), e, c.now);
         current(e, now);
+        if (e.seat != null) e = list.reseat(c, i, fl);
         for (0..2) |ax| e.scroll[ax] = std.math.clamp(e.scroll[ax], 0, limit[ax]);
         if (goal) |g| {
             const to = std.math.clamp(c.l.snap(g), 0, limit[a]);
@@ -1905,7 +1908,7 @@ pub const Layout = struct {
         if (!got.found_existing) got.value_ptr.* = .{};
         const sc = got.value_ptr;
         sc.tick +%= 1;
-        if (!got.found_existing) {
+        if (sc.tick == 1) {
             const moving = list.movers(task.list);
             std.mem.swap(@TypeOf(l.spare), &sc.moves, &l.spare);
             sc.moves.ensureTotalCapacity(l.gpa, moving) catch return boxes;
