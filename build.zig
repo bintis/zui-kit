@@ -430,7 +430,7 @@ fn createBundle(
     tui_mod.addImport("unicode", unicode_mod);
     tui_mod.addImport("pictures", pictures);
 
-    const zui_mod = resolveZui(b, target, optimize, setup.extra.world);
+    const zui_mod = resolveZui(b, target, optimize);
     const kit = makeMod(
         b,
         export_modules,
@@ -651,7 +651,6 @@ fn resolveZui(
     b: *std.Build,
     target: std.Build.ResolvedTarget,
     optimize: std.builtin.OptimizeMode,
-    world: bool,
 ) *std.Build.Module {
     const env = &b.graph.environ_map;
     const zui_root = env.get("ZUI_ROOT");
@@ -685,7 +684,7 @@ fn resolveZui(
         if (android) vulkan_mod.link_libc = true;
         zui.addImport("vulkan", vulkan_mod);
         const os = target.result.os.tag;
-        if (world and os == .windows) zui.addImport("direct", addHeader(b, .{
+        if (os == .windows) zui.addImport("direct", addHeader(b, .{
             .root_source_file = pair[2],
             .target = target,
             .optimize = optimize,
