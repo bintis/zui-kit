@@ -249,15 +249,15 @@ pub fn build(b: *std.Build) void {
         .link_libc = true,
     });
     wireCheck(b, win_mod, win_bundle, "ZUI_WINDOWS_");
-    const win_test = b.addTest(.{
-        .root_module = win_mod,
-        .test_runner = if (setup.extra.world) .{
-            .path = b.path("src/world_runner.zig"),
-            .mode = .simple,
-        } else null,
-    });
     const check_windows = b.step("check-windows", "Compile zui-kit for x86_64-windows-gnu");
-    check_windows.dependOn(&win_test.step);
+    for ([_]?[]const u8{ null, "src/direct_runner.zig" }) |runner| {
+        if (runner == null and setup.extra.world) continue;
+        const win_test = b.addTest(.{
+            .root_module = win_mod,
+            .test_runner = if (runner) |path| .{ .path = b.path(path), .mode = .simple } else null,
+        });
+        check_windows.dependOn(&win_test.step);
+    }
     const win_parts = [_][2][]const u8{
         .{ "loop-windows-check", "src/loop/windows_check.zig" },
         .{ "backdrop-windows-check", "src/backdrop/windows_check.zig" },
@@ -430,7 +430,7 @@ fn createBundle(
     tui_mod.addImport("unicode", unicode_mod);
     tui_mod.addImport("pictures", pictures);
 
-    const zui_mod = resolveZui(b, target, optimize, setup.extra.world);
+    const zui_mod = resolveZui(b, target, optimize);
     const kit = makeMod(
         b,
         export_modules,
@@ -651,7 +651,6 @@ fn resolveZui(
     b: *std.Build,
     target: std.Build.ResolvedTarget,
     optimize: std.builtin.OptimizeMode,
-    world: bool,
 ) *std.Build.Module {
     const env = &b.graph.environ_map;
     const zui_root = env.get("ZUI_ROOT");
@@ -685,7 +684,7 @@ fn resolveZui(
         if (android) vulkan_mod.link_libc = true;
         zui.addImport("vulkan", vulkan_mod);
         const os = target.result.os.tag;
-        if (world and os == .windows) zui.addImport("direct", addHeader(b, .{
+        if (os == .windows) zui.addImport("direct", addHeader(b, .{
             .root_source_file = pair[2],
             .target = target,
             .optimize = optimize,
