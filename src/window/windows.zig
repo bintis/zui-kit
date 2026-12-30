@@ -305,7 +305,7 @@ pub const Window = struct {
         if (w.dpi == 0) w.dpi = 96;
         w.placeClient(options.width, options.height);
         w.readClient();
-        if (options.panel) w.placeNear(options.at);
+        if (options.panel) w.placeNear(options.at) else if (!w.decorations) w.placeMiddle();
         w.current_appearance = appearance_mod.detect();
         u32x.DragAcceptFiles(w.hwnd, 1);
         w.tick = w.events.addTimer(.init(w, frameReady)) catch return error.Unavailable;
@@ -415,6 +415,7 @@ pub const Window = struct {
         w.base = .{ width, height };
         if (w.fullscreen or (width == w.logical[0] and height == w.logical[1])) return;
         w.placeClient(width, height);
+        if (!w.decorations) w.placeMiddle();
         w.readClient();
         w.emit(.{ .resize = w.size() });
     }
@@ -673,6 +674,19 @@ pub const Window = struct {
         const y = @max(work.top, @min(at[1] - height, work.bottom - height));
         const keep = swp_nosize | swp_nozorder | swp_noactivate;
         _ = u32x.SetWindowPos(w.hwnd, null, x, y, 0, 0, keep);
+    }
+
+    fn placeMiddle(w: *Window) void {
+        var monitor: Monitor = .{};
+        var area: Box = .{};
+        const own = u32x.MonitorFromWindow(w.hwnd, 2);
+        if (u32x.GetMonitorInfoW(own, &monitor) == 0) return;
+        if (u32x.GetWindowRect(w.hwnd, &area) == 0) return;
+        const work = monitor.work;
+        const x = work.left + @divTrunc(work.right - work.left - (area.right - area.left), 2);
+        const y = work.top + @divTrunc(work.bottom - work.top - (area.bottom - area.top), 2);
+        const keep = swp_nosize | swp_nozorder | swp_noactivate;
+        _ = u32x.SetWindowPos(w.hwnd, null, @max(work.left, x), @max(work.top, y), 0, 0, keep);
     }
 
     fn readClient(w: *Window) void {
