@@ -4,6 +4,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const units = @import("../units.zig");
 const values = @import("values");
+const world = @import("world.zig");
 
 pub const CursorShape = enum(u8) {
     default,
@@ -17,6 +18,20 @@ pub const CursorShape = enum(u8) {
     nesw_resize,
     not_allowed,
 };
+pub const CursorImage = if (world.on) struct {
+    premultiplied_rgba: []const u8,
+    width: u32,
+    height: u32,
+    hot: [2]u32,
+    scale: f32,
+} else @compileError(world.missing("CursorImage"));
+
+pub fn cursorScale(scale: f32) f32 {
+    if (!world.on) @compileError(world.missing("cursorScale"));
+    const whole = builtin.os.tag != .linux or scale == @round(scale);
+    return if (whole) scale else @ceil(scale * 1.5);
+}
+
 pub const Appearance = @import("appearance.zig").Appearance;
 pub const ClipboardImage = struct {
     png: []const u8 = &.{},
@@ -133,6 +148,8 @@ pub const Window = switch (builtin.os.tag) {
     else
         @import("linux.zig").Window,
 };
+
+pub const Cursor = if (world.on) Window.Cursor else @compileError(world.missing("Cursor"));
 
 pub const app_buttons = !(builtin.abi.isAndroid() or builtin.os.tag == .ios);
 

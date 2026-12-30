@@ -4,12 +4,17 @@ const std = @import("std");
 const loop = @import("loop");
 const api = @import("window.zig");
 const appearance_mod = @import("appearance.zig");
-const win = @import("win");
+const world = @import("world.zig");
+const engine = world.part;
+const Pace = if (world.on)
+    @import("rhythm_windows.zig").Rhythm
+else
+    @import("vblank_windows.zig").Vblank;
 
 const Allocator = std.mem.Allocator;
 const H = *anyopaque;
 
-const Point = extern struct { x: i32 = 0, y: i32 = 0 };
+pub const Point = extern struct { x: i32 = 0, y: i32 = 0 };
 pub const Box = extern struct { left: i32 = 0, top: i32 = 0, right: i32 = 0, bottom: i32 = 0 };
 const Margins = extern struct { left: i32 = 0, right: i32 = 0, top: i32 = 0, bottom: i32 = 0 };
 const Proc = *const fn (H, u32, usize, isize) callconv(.winapi) isize;
@@ -27,7 +32,7 @@ const Class = extern struct {
     name: [*:0]const u16,
     small_icon: ?H = null,
 };
-const Monitor = extern struct {
+pub const Monitor = extern struct {
     size: u32 = @sizeOf(Monitor),
     area: Box = .{},
     work: Box = .{},
@@ -58,18 +63,13 @@ const BitmapInfoHeader = extern struct {
 };
 const k32 = struct {
     extern "kernel32" fn GetModuleHandleW(?[*:0]const u16) callconv(.winapi) ?H;
-    extern "kernel32" fn CloseHandle(H) callconv(.winapi) i32;
-    extern "kernel32" fn CreateWaitableTimerExW(?H, ?[*:0]const u16, u32, u32) callconv(.winapi) ?H;
-    extern "kernel32" fn SetWaitableTimer(H, *const i64, i32, ?H, ?H, i32) callconv(.winapi) i32;
-    extern "kernel32" fn QueryPerformanceCounter(*i64) callconv(.winapi) i32;
-    extern "kernel32" fn QueryPerformanceFrequency(*i64) callconv(.winapi) i32;
     extern "kernel32" fn GlobalAlloc(u32, usize) callconv(.winapi) ?H;
     extern "kernel32" fn GlobalLock(H) callconv(.winapi) ?*anyopaque;
     extern "kernel32" fn GlobalUnlock(H) callconv(.winapi) i32;
     extern "kernel32" fn GlobalFree(H) callconv(.winapi) ?H;
     extern "kernel32" fn GlobalSize(H) callconv(.winapi) usize;
 };
-const u32x = struct {
+pub const u32x = struct {
     extern "user32" fn RegisterClassExW(*const Class) callconv(.winapi) u16;
     extern "user32" fn CreateWindowExW(
         u32,
@@ -90,15 +90,15 @@ const u32x = struct {
     extern "user32" fn ShowWindow(H, i32) callconv(.winapi) i32;
     extern "user32" fn GetWindowLongPtrW(H, i32) callconv(.winapi) isize;
     extern "user32" fn SetWindowLongPtrW(H, i32, isize) callconv(.winapi) isize;
-    extern "user32" fn GetClientRect(H, *Box) callconv(.winapi) i32;
-    extern "user32" fn GetWindowRect(H, *Box) callconv(.winapi) i32;
-    extern "user32" fn SetWindowPos(H, ?H, i32, i32, i32, i32, u32) callconv(.winapi) i32;
+    pub extern "user32" fn GetClientRect(H, *Box) callconv(.winapi) i32;
+    pub extern "user32" fn GetWindowRect(H, *Box) callconv(.winapi) i32;
+    pub extern "user32" fn SetWindowPos(H, ?H, i32, i32, i32, i32, u32) callconv(.winapi) i32;
     extern "user32" fn AdjustWindowRectExForDpi(*Box, u32, i32, u32, u32) callconv(.winapi) i32;
     extern "user32" fn GetDpiForWindow(H) callconv(.winapi) u32;
     extern "user32" fn GetSystemMetricsForDpi(i32, u32) callconv(.winapi) i32;
     extern "user32" fn SetProcessDpiAwarenessContext(?H) callconv(.winapi) i32;
     extern "user32" fn LoadCursorW(?H, usize) callconv(.winapi) ?H;
-    extern "user32" fn SetCursor(?H) callconv(.winapi) ?H;
+    pub extern "user32" fn SetCursor(?H) callconv(.winapi) ?H;
     extern "user32" fn ScreenToClient(H, *Point) callconv(.winapi) i32;
     extern "user32" fn RegisterClipboardFormatW([*:0]const u16) callconv(.winapi) u32;
     extern "user32" fn SetCapture(H) callconv(.winapi) ?H;
@@ -111,9 +111,9 @@ const u32x = struct {
     extern "user32" fn SetForegroundWindow(H) callconv(.winapi) i32;
     extern "user32" fn IsZoomed(H) callconv(.winapi) i32;
     extern "user32" fn SendMessageW(H, u32, usize, isize) callconv(.winapi) isize;
-    extern "user32" fn MonitorFromWindow(H, u32) callconv(.winapi) ?H;
+    pub extern "user32" fn MonitorFromWindow(H, u32) callconv(.winapi) ?H;
     extern "user32" fn MonitorFromPoint(Point, u32) callconv(.winapi) ?H;
-    extern "user32" fn GetMonitorInfoW(?H, *Monitor) callconv(.winapi) i32;
+    pub extern "user32" fn GetMonitorInfoW(?H, *Monitor) callconv(.winapi) i32;
     extern "user32" fn OpenClipboard(?H) callconv(.winapi) i32;
     extern "user32" fn EmptyClipboard() callconv(.winapi) i32;
     extern "user32" fn CloseClipboard() callconv(.winapi) i32;
@@ -143,6 +143,7 @@ const wm_erasebkgnd = 0x0014;
 const wm_settingchange = 0x001a;
 const wm_setcursor = 0x0020;
 const wm_getminmaxinfo = 0x0024;
+const wm_displaychange = 0x007e;
 const wm_nccalcsize = 0x0083;
 const wm_nchittest = 0x0084;
 const wm_nclbuttondown = 0x00a1;
@@ -174,10 +175,10 @@ const ws_sysmenu: u32 = 0x00080000;
 const ws_thickframe: u32 = 0x00040000;
 const ws_minimizebox: u32 = 0x00020000;
 const ws_maximizebox: u32 = 0x00010000;
-const swp_nosize: u32 = 0x0001;
+pub const swp_nosize: u32 = 0x0001;
 const swp_nomove: u32 = 0x0002;
-const swp_nozorder: u32 = 0x0004;
-const swp_noactivate: u32 = 0x0010;
+pub const swp_nozorder: u32 = 0x0004;
+pub const swp_noactivate: u32 = 0x0010;
 const swp_framechanged: u32 = 0x0020;
 const dwmwa_backdrop: u32 = 38;
 const dwmsbt_auto: u32 = 0;
@@ -193,6 +194,8 @@ var class_ready = false;
 
 const Due = bitpack struct { resize: bool = false, paste: bool = false };
 
+pub const Want = struct { delay_ms: u64, draw_now: bool, minimized: bool };
+
 pub const Window = struct {
     gpa: Allocator,
     events: loop.EventLoop,
@@ -200,8 +203,7 @@ pub const Window = struct {
     instance: ?H = null,
     hwnd: H = undefined,
     created: bool = false,
-    timer: ?H = null,
-    watcher: loop.Watcher = .{},
+    pace: ?Pace = null,
     tick: ?loop.Timer = null,
     soon: ?loop.Timer = null,
     due: Due = .{},
@@ -235,6 +237,13 @@ pub const Window = struct {
     maximize_rect: ?[4]f32 = null,
     maximize_modal_disabled: bool = false,
     current_appearance: api.Appearance = .{},
+    kept: engine.Kept = .{},
+
+    pub const Cursor = engine.Cursor;
+    pub const makeCursor = engine.makeCursor;
+    pub const setCursorImage = engine.setCursorImage;
+    pub const freeCursor = engine.freeCursor;
+    pub const confine = engine.confine;
 
     pub fn open(
         gpa: Allocator,
@@ -262,6 +271,7 @@ pub const Window = struct {
             gpa.destroy(w);
             return error.Unavailable;
         };
+        if (world.on) w.kept.live = true;
         return w;
     }
 
@@ -302,17 +312,16 @@ pub const Window = struct {
         if (w.dpi == 0) w.dpi = 96;
         w.placeClient(options.width, options.height);
         w.readClient();
-        if (options.panel) w.placeNear(options.at);
+        if (options.panel)
+            w.placeNear(options.at)
+        else if (world.on and !w.decorations)
+            engine.placeMiddle(w);
         w.current_appearance = appearance_mod.detect();
         u32x.DragAcceptFiles(w.hwnd, 1);
-        const access = 0x1f0003;
-        w.timer = k32.CreateWaitableTimerExW(null, null, 2, access) orelse
-            k32.CreateWaitableTimerExW(null, null, 0, access);
-        if (w.timer) |timer| {
-            const ready: loop.SourceCallback = .init(w, frameSource);
-            w.events.watch(&w.watcher, timer, .none, ready) catch return error.Unavailable;
-        }
-        w.tick = w.events.addTimer(.init(w, frameReady)) catch return error.Unavailable;
+        const tick = w.events.addTimer(.init(w, frameReady)) catch return error.Unavailable;
+        w.tick = tick;
+        w.pace = Pace.init(w.events, w.hwnd, .init(w, frameReady), tick, options.trace);
+        try w.pace.?.open();
         w.soon = w.events.addTimer(.init(w, deferred)) catch return error.Unavailable;
         w.defer_(.{ .resize = true });
         if (options.fullscreen) w.setPresentation(.{
@@ -323,10 +332,9 @@ pub const Window = struct {
     }
 
     fn teardown(w: *Window) void {
-        w.events.unwatch(&w.watcher);
+        if (w.pace) |*pace| pace.close();
         if (w.tick) |t| w.events.removeTimer(t);
         if (w.soon) |t| w.events.removeTimer(t);
-        if (w.timer) |timer| _ = k32.CloseHandle(timer);
         if (w.created) {
             _ = u32x.SetWindowLongPtrW(w.hwnd, gwlp_userdata, 0);
             _ = u32x.DestroyWindow(w.hwnd);
@@ -347,29 +355,14 @@ pub const Window = struct {
     }
 
     pub fn requestFrame(w: *Window, delay_ms: u64) void {
-        if (w.frame_wanted and (delay_ms > 0 or !w.draw_now)) return;
+        if (!world.on and w.frame_wanted and (delay_ms > 0 or !w.draw_now)) return;
         w.frame_wanted = true;
-        const at_vblank = !w.draw_now and delay_ms == 0 and w.watcher.source != null;
-        if (at_vblank and w.vblank()) return w.events.setInterest(&w.watcher, .read);
-        w.events.arm(w.tick.?, delay_ms);
+        const pace = if (w.pace) |*held| held else return w.events.arm(w.tick.?, delay_ms);
+        pace.request(.{ .delay_ms = delay_ms, .draw_now = w.draw_now, .minimized = w.minimized });
     }
 
-    pub fn presented(_: *Window, _: bool) void {}
-
-    fn vblank(w: *Window) bool {
-        var timing = std.mem.zeroes(win.DWM_TIMING_INFO);
-        timing.cbSize = @sizeOf(win.DWM_TIMING_INFO);
-        if (win.DwmGetCompositionTimingInfo(null, &timing) < 0) return false;
-        const period: i64 = @intCast(timing.qpcRefreshPeriod);
-        var now: i64 = 0;
-        var frequency: i64 = 0;
-        _ = k32.QueryPerformanceCounter(&now);
-        _ = k32.QueryPerformanceFrequency(&frequency);
-        if (period <= 0 or frequency <= 0) return false;
-        var next: i64 = @intCast(timing.qpcVBlank);
-        if (now >= next) next += (@divFloor(now - next, period) + 1) * period;
-        const due = -@as(i64, @max(1, @divFloor((next - now) * 10_000_000, frequency)));
-        return k32.SetWaitableTimer(w.timer.?, &due, 0, null, null, 0) != 0;
+    pub fn presented(w: *Window, drawn: bool) void {
+        if (w.pace) |*pace| pace.presented(drawn);
     }
 
     pub fn setPresentation(w: *Window, presentation: api.Presentation) void {
@@ -426,6 +419,7 @@ pub const Window = struct {
         w.base = .{ width, height };
         if (w.fullscreen or (width == w.logical[0] and height == w.logical[1])) return;
         w.placeClient(width, height);
+        if (world.on and !w.decorations) engine.placeMiddle(w);
         w.readClient();
         w.emit(.{ .resize = w.size() });
     }
@@ -592,7 +586,7 @@ pub const Window = struct {
     }
 
     fn emit(w: *Window, event: api.Event) void {
-        w.sink.event(w.sink.context, event);
+        if (!world.on or w.kept.live) w.sink.event(w.sink.context, event);
     }
 
     fn style(w: *const Window) u32 {
@@ -690,16 +684,10 @@ pub const Window = struct {
         return std.unicode.utf16LeToUtf8Alloc(w.gpa, std.mem.span(wide)) catch null;
     }
 
-    fn frameSource(w: *Window, readiness: loop.Readiness) void {
-        _ = readiness;
-        w.frameReady();
-    }
-
     fn frameReady(w: *Window) void {
         w.frame_wanted = false;
         w.draw_now = false;
-        w.events.setInterest(&w.watcher, .none);
-        if (w.tick) |t| w.events.disarm(t);
+        if (w.pace) |*pace| pace.begin();
         if (!w.shown) {
             _ = u32x.ShowWindow(w.hwnd, if (w.panel) 4 else 5);
             w.shown = true;
@@ -815,6 +803,10 @@ pub const Window = struct {
         switch (id) {
             wm_close => w.emit(.close),
             wm_erasebkgnd => return 1,
+            wm_displaychange => {
+                if (w.pace) |*pace| pace.turn();
+                return null;
+            },
             wm_settingchange => {
                 const next = appearance_mod.detect();
                 if (!std.meta.eql(next, w.current_appearance)) {
@@ -852,6 +844,7 @@ pub const Window = struct {
                     w.readClient();
                     w.emit(.{ .resize = w.size() });
                 }
+                if (world.on and w.kept.confined) engine.clip(w, true);
             },
             wm_dpichanged => {
                 const dpi: u16 = @truncate(wparam >> 16);
@@ -912,10 +905,12 @@ pub const Window = struct {
             },
             wm_setfocus => {
                 w.focused_once = true;
+                if (world.on and w.kept.confined) engine.clip(w, true);
                 w.emit(.{ .focus = true });
             },
             wm_killfocus => {
                 w.surrogate = 0;
+                if (world.on and w.kept.confined) engine.clip(w, false);
                 w.emit(.{ .focus = false });
                 w.emit(.leave);
                 if ((w.close_on_blur or w.panel) and w.focused_once and w.shown) w.emit(.close);

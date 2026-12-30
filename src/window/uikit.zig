@@ -4,6 +4,7 @@ const std = @import("std");
 const loop = @import("loop");
 const objc = @import("objc");
 const api = @import("window.zig");
+const world = @import("world.zig");
 const units = @import("../units.zig");
 const apple_text = @import("apple_text.zig");
 const input = @import("uikit_input.zig");
@@ -281,6 +282,12 @@ pub const Window = struct {
     contacts: input.Contacts = .{},
     input_delegate: Id = null,
     text_tokenizer: Id = null,
+
+    pub const Cursor = world.part.Cursor;
+    pub const makeCursor = world.part.makeCursor;
+    pub const setCursorImage = world.part.setCursorImage;
+    pub const freeCursor = world.part.freeCursor;
+    pub const confine = world.part.confine;
 
     pub fn open(
         gpa: std.mem.Allocator,

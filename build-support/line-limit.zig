@@ -25,6 +25,7 @@ const third_party = [_][]const u8{"third_party/"};
 const exempt = third_party ++ [_][]const u8{
     "build-support/", "build.zig", "build.zig.zon", "Benchmark/",
 };
+const records = "docs/testing/results/";
 const kept_comments = [_][]const u8{
     "// Copyright ",
     "// SPDX-License-Identifier: ",
@@ -165,12 +166,13 @@ fn checkLines(
     out: *Io.Writer,
     found: *Found,
 ) !void {
+    const record = std.mem.startsWith(u8, name, records);
     var number: usize = 0;
     var lines = std.mem.splitScalar(u8, text, '\n');
     while (lines.next()) |raw| : (number += 1) {
         if (raw.len == 0 and lines.index == null) break;
         const line = std.mem.trimEnd(u8, raw, "\r");
-        if (hasBrand(line)) {
+        if (!record and hasBrand(line)) {
             try out.print("{s}:{d}: forbidden app tag\n", .{ name, number + 1 });
             found.branded += 1;
         }

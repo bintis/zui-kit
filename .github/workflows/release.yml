@@ -75,11 +75,21 @@ jobs:
           VERSION: ${{ steps.meta.outputs.version }}
         run: |
           set -euo pipefail
+          zig=$(<.zigversion)
+          for readme in README.md README.ja.md README.zh-CN.md; do
+            for text in "v${VERSION}/zui-kit-${VERSION}.tar.gz" "$zig"; do
+              if ! grep -qF -- "$text" "$readme"; then
+                echo "::error file=${readme}::${readme} does not name ${text}"
+                exit 1
+              fi
+            done
+          done
           stage="dist/zui-kit-${VERSION}"
           mkdir -p "$stage"
           cp -R \
             build.zig \
             build.zig.zon \
+            .zigversion \
             build-support \
             src \
             LICENSE \
@@ -116,6 +126,8 @@ jobs:
 
           notes=$(cat <<EOF
           Source release for **zui-kit ${TAG}** (MIT License; bundled Unicode/CLDR/ICU4X tables under Unicode-3.0).
+
+          Pinned Zig version: \`$(<.zigversion)\`
 
           > **Experimental**: APIs and behavior are unstable and subject to breaking changes.
 

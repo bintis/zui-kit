@@ -2,12 +2,37 @@
 // SPDX-License-Identifier: MIT
 .{
     .name = .zui_kit,
-    .version = "0.1.1",
+    .version = "0.1.2",
     .fingerprint = 0x2e0287aba4550eab,
     .minimum_zig_version = "0.18.0-dev.1452+1261d08ff",
     .dependencies = .{
         .zui = .{
             .path = "../zui",
+            .lazy = true,
+        },
+        .zlib = .{
+            .url = "git+https://github.com/madler/zlib?ref=v1.3.2#da607da739fa6047df13e66a2af6b8bec7c2a498",
+            .hash = "N-V-__8AAI4ANwDM8MWhHTUFLKfvLE_n2NQk6mh0sFDzhTqO",
+            .lazy = true,
+        },
+        .libpng = .{
+            .url = "git+https://github.com/pnggroup/libpng?ref=v1.6.59#cd952f49f95bb27154ae77dbb103032d95f6e580",
+            .hash = "N-V-__8AALklYQB8O4neIy7xVIGTKkDqkIwe5uoN9ExqSXov",
+            .lazy = true,
+        },
+        .libjpeg_turbo = .{
+            .url = "git+https://github.com/libjpeg-turbo/libjpeg-turbo?ref=3.2.1#7b4993786d856cbccabfc0ed2f923ba000e326cc",
+            .hash = "N-V-__8AAAVkjgBikl3Ru7KXHzLzHtCuqVjI3rwEayF7Y3EQ",
+            .lazy = true,
+        },
+        .freetype = .{
+            .url = "git+https://github.com/freetype/freetype?ref=VER-2-14-3#0a0221a1347e2f1e07c395263540026e9a0aa7c7",
+            .hash = "N-V-__8AAGJsqgDtM-7hGxs3GiSanZStnUfFiuHmioYRK3hN",
+            .lazy = true,
+        },
+        .harfbuzz = .{
+            .url = "git+https://github.com/harfbuzz/harfbuzz?ref=14.5.1#eb033319fc2ebe723597fa497d4bb4331bab8b6b",
+            .hash = "N-V-__8AAPCILQZkiV9GS-8nKMRhyV8BjGYWFyoNupGW_sei",
             .lazy = true,
         },
     },

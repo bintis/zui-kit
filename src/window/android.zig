@@ -4,6 +4,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const loop = @import("loop");
 const api = @import("window.zig");
+const world = @import("world.zig");
 const input = @import("android_input.zig");
 const ime = @import("android_ime.zig");
 const handover = @import("handover.zig");
@@ -318,6 +319,12 @@ pub const Window = struct {
     vm: ?Vm = null,
     env: ?Env = null,
     hint: ?Hint = null,
+
+    pub const Cursor = world.part.Cursor;
+    pub const makeCursor = world.part.makeCursor;
+    pub const setCursorImage = world.part.setCursorImage;
+    pub const freeCursor = world.part.freeCursor;
+    pub const confine = world.part.confine;
 
     pub fn open(
         gpa: std.mem.Allocator,

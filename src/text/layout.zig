@@ -124,7 +124,7 @@ pub const Text = struct {
                 entry.value_ptr.*.destroy(t.gpa);
                 map.removeByPtr(entry.key_ptr);
             };
-            if (map.count() != before) map.rehash(units.Hashed{});
+            if (map.count() != before) units.rehash(map);
         }
     }
 

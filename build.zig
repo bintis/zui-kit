@@ -1,16 +1,27 @@
 // Copyright (c) 2026 Bintis@Xiryn
 // SPDX-License-Identifier: MIT
 const std = @import("std");
+pub const addHeader = @import("build-support/header.zig").addHeader;
+pub const Header = @import("build-support/header.zig").Header;
 const window_build = @import("src/window/build.zig");
 const backdrop_build = @import("src/backdrop/build.zig");
 pub const webview = @import("src/webview/build.zig");
 const locale_build = @import("src/locale/build.zig");
+const sources = @import("build-support/sources.zig");
 const lint = @import("build-support/line-limit.zig");
 
+pub const Extra = struct { world: bool = false, bundled_libs: bool = false };
+
 pub fn notices(b: *std.Build, dir: []const u8) void {
+    noticesWith(b, dir, .{});
+}
+
+pub fn noticesWith(b: *std.Build, dir: []const u8, extra: Extra) void {
     locale_build.notices(b, dir);
-    window_build.notices(b, dir);
-    const credit = b.dependency("zui_kit", .{}).path("src/glass/licenses/LIQUID-GLASS.txt");
+    window_build.notices(b, dir, extra.world);
+    const kit = b.dependency("zui_kit", .{});
+    if (extra.bundled_libs) sources.notices(b, kit.builder, dir);
+    const credit = kit.path("src/glass/licenses/LIQUID-GLASS.txt");
     const target = b.pathJoin(&.{ dir, "glass", "LIQUID-GLASS.txt" });
     b.getInstallStep().dependOn(&b.addInstallFileWithDir(credit, .prefix, target).step);
 }
@@ -47,9 +58,12 @@ const FeatureFlags = struct {
     flex_shrink: bool,
     borrowed_catalogs: bool = false,
     release_fontconfig: bool = false,
+    world: bool = false,
 };
 
-fn resolveFeatures(b: *std.Build) *std.Build.Step.Options {
+const Setup = struct { features: *std.Build.Module, extra: Extra };
+
+fn resolveSetup(b: *std.Build) Setup {
     const profile = b.option(
         FeatureProfile,
         "profile",
@@ -108,17 +122,26 @@ fn resolveFeatures(b: *std.Build) *std.Build.Step.Options {
     const opts = b.addOptions();
     opts.addOption(bool, "lean", profile == .minimal);
     opts.addOption(u32, "rest_ms", b.option(u32, "rest_ms", "Rest delay in ms") orelse 500);
+    var flags = base;
     inline for (@typeInfo(FeatureFlags).@"struct".field_names) |name| {
-        const val = b.option(bool, name, "Enable " ++ name ++ " component") orelse
+        @field(flags, name) = b.option(bool, name, "Enable " ++ name ++ " component") orelse
             @field(base, name);
-        opts.addOption(bool, name, val);
+        opts.addOption(bool, name, @field(flags, name));
     }
-    return opts;
+    const from_source = b.option(
+        bool,
+        "bundled_libs",
+        "Build zlib, libpng, libjpeg-turbo, FreeType and HarfBuzz from source",
+    ) orelse false;
+    return .{
+        .features = opts.createModule(),
+        .extra = .{ .world = flags.world, .bundled_libs = from_source },
+    };
 }
 
 const Bundle = struct {
     kit: *std.Build.Module,
-    kit_options: *std.Build.Module,
+    setup: Setup,
     pictures: *std.Build.Module,
     loop: *std.Build.Module,
     unicode: *std.Build.Module,
@@ -136,7 +159,7 @@ const Bundle = struct {
 };
 
 pub fn linkCom(b: *std.Build, module: *std.Build.Module, header: std.Build.LazyPath) void {
-    const win = b.addTranslateC(.{
+    const win = addHeader(b, .{
         .root_source_file = header,
         .target = module.resolved_target.?,
         .optimize = module.optimize.?,
@@ -151,8 +174,8 @@ pub fn linkCom(b: *std.Build, module: *std.Build.Module, header: std.Build.LazyP
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
-    const kit_options = resolveFeatures(b).createModule();
-    const main = createBundle(b, target, optimize, true, kit_options);
+    const setup = resolveSetup(b);
+    const main = createBundle(b, target, optimize, true, setup);
 
     const kit_tests = b.addRunArtifact(b.addTest(.{ .root_module = main.kit }));
     const loop_tests = b.addRunArtifact(b.addTest(.{ .root_module = main.loop }));
@@ -218,7 +241,7 @@ pub fn build(b: *std.Build) void {
         .os_tag = .windows,
         .abi = .gnu,
     });
-    const win_bundle = createBundle(b, win_target, optimize, false, kit_options);
+    const win_bundle = createBundle(b, win_target, optimize, false, setup);
     const win_mod = b.createModule(.{
         .root_source_file = b.path("src/windows_check.zig"),
         .target = win_target,
@@ -226,7 +249,13 @@ pub fn build(b: *std.Build) void {
         .link_libc = true,
     });
     wireCheck(b, win_mod, win_bundle, "ZUI_WINDOWS_");
-    const win_test = b.addTest(.{ .root_module = win_mod });
+    const win_test = b.addTest(.{
+        .root_module = win_mod,
+        .test_runner = if (setup.extra.world) .{
+            .path = b.path("src/world_runner.zig"),
+            .mode = .simple,
+        } else null,
+    });
     const check_windows = b.step("check-windows", "Compile zui-kit for x86_64-windows-gnu");
     check_windows.dependOn(&win_test.step);
     const win_parts = [_][2][]const u8{
@@ -237,7 +266,7 @@ pub fn build(b: *std.Build) void {
     for (win_parts) |part| partCheck(b, check_windows, win_bundle, part[0], part[1], false);
 
     const mac_target = b.resolveTargetQuery(.{ .cpu_arch = .aarch64, .os_tag = .macos });
-    const mac_bundle = createBundle(b, mac_target, optimize, false, kit_options);
+    const mac_bundle = createBundle(b, mac_target, optimize, false, setup);
     const mac_mod = b.createModule(.{
         .root_source_file = b.path("src/macos_check.zig"),
         .target = mac_target,
@@ -261,8 +290,8 @@ pub fn build(b: *std.Build) void {
     const mac_backdrop = "src/backdrop/macos_check.zig";
     partCheck(b, check_macos, mac_bundle, "backdrop-macos-check", mac_backdrop, true);
 
-    addIosChecks(b, optimize, kit_options);
-    addAndroidChecks(b, optimize, kit_options);
+    addIosChecks(b, optimize, setup);
+    addAndroidChecks(b, optimize, setup);
     const check = lint.addCheck(b);
     check.dependOn(test_step);
     check.dependOn(check_windows);
@@ -317,9 +346,10 @@ fn createBundle(
     target: std.Build.ResolvedTarget,
     optimize: std.builtin.OptimizeMode,
     export_modules: bool,
-    kit_options: *std.Build.Module,
+    setup: Setup,
 ) Bundle {
     const env = &b.graph.environ_map;
+    const kit_options = setup.features;
     const windows = target.result.os.tag == .windows;
     const apple = target.result.os.tag.isDarwin();
     const android = target.result.abi.isAndroid();
@@ -378,8 +408,13 @@ fn createBundle(
         "ZUI_WINDOWS_PICTURES";
     const own_pic = if (native) env.get(pic_env) else null;
     if (own_pic) |root| pictures.addLibraryPath(.{ .cwd_relative = b.pathJoin(&.{ root, "lib" }) });
+    const from_source = setup.extra.bundled_libs and !apple and !android and own_pic == null;
+    if (from_source) if (sources.pictures(b, target, optimize)) |library| {
+        pictures.linkLibrary(library);
+    };
     const all_dec: []const []const u8 = &.{ "png", "z", "turbojpeg" };
-    const decoders = if ((apple or android) and own_pic == null) all_dec[0..0] else all_dec;
+    const no_dec = from_source or ((apple or android) and own_pic == null);
+    const decoders = if (no_dec) all_dec[0..0] else all_dec;
     for (decoders) |name| {
         pictures.linkSystemLibrary(name, .{ .use_pkg_config = if (native) .no else .yes });
     }
@@ -395,7 +430,7 @@ fn createBundle(
     tui_mod.addImport("unicode", unicode_mod);
     tui_mod.addImport("pictures", pictures);
 
-    const zui_mod = resolveZui(b, target, optimize);
+    const zui_mod = resolveZui(b, target, optimize, setup.extra.world);
     const kit = makeMod(
         b,
         export_modules,
@@ -433,7 +468,7 @@ fn createBundle(
     kit.addImport("environ", environ_mod);
     kit.addImport("dbus", dbus_mod);
 
-    const text_c = b.addTranslateC(.{
+    const text_c = addHeader(b, .{
         .root_source_file = b.path("src/text/c.h"),
         .target = target,
         .optimize = optimize,
@@ -476,7 +511,7 @@ fn createBundle(
 
     var bundle: Bundle = .{
         .kit = kit,
-        .kit_options = kit_options,
+        .setup = setup,
         .pictures = pictures,
         .loop = loop_mod,
         .unicode = unicode_mod,
@@ -492,12 +527,12 @@ fn createBundle(
     };
 
     if (apple) {
-        linkArchives(b, kit, text_c, prefixOf(target));
+        linkArchives(b, kit, text_c, prefixOf(target), setup.extra);
         return bundle;
     }
 
     if (android) {
-        linkArchives(b, kit, text_c, prefixOf(target));
+        linkArchives(b, kit, text_c, prefixOf(target), setup.extra);
         if (libcOf(b, target)) |installation| {
             if (installation.crt_dir) |dir| kit.addLibraryPath(.{ .cwd_relative = dir });
         }
@@ -506,20 +541,23 @@ fn createBundle(
     }
 
     if (!windows) {
-        window_build.link(b, kit, "src/window", target, optimize);
-        linkArchives(b, kit, null, null);
-        for ([_][]const u8{ "png", "z", "turbojpeg", "m", "dl" }) |name| {
+        window_build.link(b, kit, "src/window", target, optimize, setup.extra.world);
+        linkArchives(b, kit, null, null, setup.extra);
+        const system: []const []const u8 = &.{ "png", "z", "turbojpeg", "m", "dl" };
+        for (if (setup.extra.bundled_libs) system[3..] else system) |name| {
             kit.linkSystemLibrary(name, .{});
         }
         return bundle;
     }
 
-    const win_mod = b.addTranslateC(.{
+    const win_c = addHeader(b, .{
         .root_source_file = b.path("src/window/win.h"),
         .target = target,
         .optimize = optimize,
         .link_libc = true,
-    }).createModule();
+    });
+    if (setup.extra.world) win_c.defineCMacro("ZUI_WORLD", "1");
+    const win_mod = win_c.createModule();
     kit.addImport("win", win_mod);
     const com_mod = makeMod(
         b,
@@ -534,7 +572,7 @@ fn createBundle(
     kit.addImport("com", com_mod);
     bundle.win = win_mod;
     bundle.com = com_mod;
-    linkArchives(b, kit, text_c, "ZUI_WINDOWS_");
+    linkArchives(b, kit, text_c, "ZUI_WINDOWS_", setup.extra);
     for (win_libs) |name| {
         kit.linkSystemLibrary(name, .{});
     }
@@ -578,12 +616,12 @@ fn wireCheck(b: *std.Build, mod: *std.Build.Module, bundle: Bundle, prefix: []co
     mod.addImport("pictures", bundle.pictures);
     mod.addImport("backdrop", bundle.backdrop);
     mod.addImport("zui", bundle.zui);
-    mod.addImport("kit_options", bundle.kit_options);
+    mod.addImport("kit_options", bundle.setup.features);
     mod.addImport("text_c", bundle.text_c);
     if (bundle.objc) |m| mod.addImport("objc", m);
     if (bundle.win) |m| mod.addImport("win", m);
     if (bundle.com) |m| mod.addImport("com", m);
-    linkArchives(b, mod, null, prefix);
+    linkArchives(b, mod, null, prefix, bundle.setup.extra);
     if (std.mem.eql(u8, prefix, "ZUI_WINDOWS_")) {
         for (win_libs) |name| {
             mod.linkSystemLibrary(name, .{});
@@ -613,15 +651,18 @@ fn resolveZui(
     b: *std.Build,
     target: std.Build.ResolvedTarget,
     optimize: std.builtin.OptimizeMode,
+    world: bool,
 ) *std.Build.Module {
     const env = &b.graph.environ_map;
     const zui_root = env.get("ZUI_ROOT");
-    const paths: ?[2]std.Build.LazyPath = if (zui_root) |root| .{
+    const paths: ?[3]std.Build.LazyPath = if (zui_root) |root| .{
         .{ .cwd_relative = b.pathJoin(&.{ root, "src/root.zig" }) },
         .{ .cwd_relative = b.pathJoin(&.{ root, "src/gpu/vulkan.h" }) },
+        .{ .cwd_relative = b.pathJoin(&.{ root, "src/gpu/direct/direct.h" }) },
     } else if (b.lazyDependency("zui", .{})) |dep| .{
         dep.path("src/root.zig"),
         dep.path("src/gpu/vulkan.h"),
+        dep.path("src/gpu/direct/direct.h"),
     } else null;
     if (paths) |pair| {
         const zui = b.createModule(.{
@@ -631,7 +672,7 @@ fn resolveZui(
             .link_libc = true,
         });
         const android = target.result.abi.isAndroid();
-        const vulkan = b.addTranslateC(.{
+        const vulkan = addHeader(b, .{
             .root_source_file = pair[1],
             .target = target,
             .optimize = optimize,
@@ -644,6 +685,12 @@ fn resolveZui(
         if (android) vulkan_mod.link_libc = true;
         zui.addImport("vulkan", vulkan_mod);
         const os = target.result.os.tag;
+        if (world and os == .windows) zui.addImport("direct", addHeader(b, .{
+            .root_source_file = pair[2],
+            .target = target,
+            .optimize = optimize,
+            .link_libc = true,
+        }).createModule());
         if (os == .linux and !android) {
             zui.linkSystemLibrary("freetype", .{});
         } else {
@@ -673,10 +720,20 @@ fn resolveZui(
 fn linkArchives(
     b: *std.Build,
     item: *std.Build.Module,
-    headers: ?*std.Build.Step.TranslateC,
+    headers: ?*Header,
     prefix: ?[]const u8,
+    extra: Extra,
 ) void {
     const env = &b.graph.environ_map;
+    const target = item.resolved_target.?;
+    const windows = target.result.os.tag == .windows;
+    if (extra.bundled_libs and windows and env.get("ZUI_WINDOWS_FREETYPE") == null) {
+        const made = sources.text(b, target, item.optimize.?) orelse return;
+        item.linkLibrary(made.library);
+        const include = headers orelse return;
+        for (made.headers) |path| include.addIncludePath(path);
+        return;
+    }
     for (archives) |part| {
         const own = if (prefix) |p| env.get(b.fmt("{s}{s}", .{ p, part.name })) else null;
         const named = prefix orelse "";
@@ -708,7 +765,7 @@ fn libcOf(b: *std.Build, target: std.Build.ResolvedTarget) ?std.zig.LibCInstalla
     return std.zig.LibCInstallation.parse(b.allocator, b.graph.io, path, &target.result) catch null;
 }
 
-fn addIosChecks(b: *std.Build, optimize: std.builtin.OptimizeMode, kit: *std.Build.Module) void {
+fn addIosChecks(b: *std.Build, optimize: std.builtin.OptimizeMode, setup: Setup) void {
     const frameworks = [_][]const u8{
         "UIKit",
         "QuartzCore",
@@ -724,7 +781,7 @@ fn addIosChecks(b: *std.Build, optimize: std.builtin.OptimizeMode, kit: *std.Bui
     }) |entry| {
         const query = std.Target.Query.parse(.{ .arch_os_abi = entry[1] }) catch unreachable;
         const target = b.resolveTargetQuery(query);
-        const bundle = createBundle(b, target, optimize, false, kit);
+        const bundle = createBundle(b, target, optimize, false, setup);
         const module = b.createModule(.{
             .root_source_file = b.path("src/ios_check.zig"),
             .target = target,
@@ -766,7 +823,7 @@ const android_libs = [_][]const u8{ "m", "dl", "android", "nativewindow", "log" 
 fn addLibcIncludes(
     b: *std.Build,
     target: std.Build.ResolvedTarget,
-    item: *std.Build.Step.TranslateC,
+    item: *Header,
 ) void {
     const variable = b.fmt("{s}LIBC", .{prefixOf(target)});
     const path = b.graph.environ_map.get(variable) orelse return;
@@ -789,7 +846,7 @@ fn addLibcIncludes(
 fn addAndroidChecks(
     b: *std.Build,
     optimize: std.builtin.OptimizeMode,
-    kit: *std.Build.Module,
+    setup: Setup,
 ) void {
     for ([_]struct { []const u8, std.Target.Cpu.Arch, []const u8 }{
         .{ "check-android", .aarch64, "arm64-v8a" },
@@ -813,7 +870,7 @@ fn addAndroidChecks(
             step.dependOn(&b.addFail(text).step);
             continue;
         };
-        const bundle = createBundle(b, target, optimize, false, kit);
+        const bundle = createBundle(b, target, optimize, false, setup);
         const module = b.createModule(.{
             .root_source_file = b.path("src/android_check.zig"),
             .target = target,

@@ -3,6 +3,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const linux = std.os.linux;
+const world = @import("features.zig").active.world;
 pub const Rect = @import("zui").Rect;
 pub const Color = [4]f32;
 pub const Hashed = struct {
@@ -147,9 +148,42 @@ const k32 = struct {
     extern "kernel32" fn GetCurrentProcess() callconv(.winapi) ?*anyopaque;
     extern "kernel32" fn GetProcessTimes(?*anyopaque, *u64, *u64, *u64, *u64) callconv(.winapi) i32;
 };
+const Cycles = struct {
+    const span_ns = 250 * std.time.ns_per_us;
+    var per_ms: std.atomic.Value(u64) = .init(0);
+
+    extern "kernel32" fn QueryThreadCycleTime(?*anyopaque, *u64) callconv(.winapi) i32;
+
+    fn spent() u64 {
+        var cycles: u64 = 0;
+        _ = QueryThreadCycleTime(k32.GetCurrentThread(), &cycles);
+        return cycles;
+    }
+
+    fn rate() u64 {
+        const known = per_ms.load(.monotonic);
+        if (known != 0) return known;
+        var best: u64 = 1;
+        for (0..4) |_| {
+            const from_ns = clock(.MONOTONIC);
+            const from = spent();
+            var passed_ns: u64 = 0;
+            while (passed_ns < span_ns) passed_ns = clock(.MONOTONIC) - from_ns;
+            best = @max(best, (spent() - from) * std.time.ns_per_ms / passed_ns);
+        }
+        per_ms.store(best, .monotonic);
+        return best;
+    }
+
+    fn elapsedNs() u64 {
+        const cycles_per_ms = rate();
+        return @intCast(@as(u128, spent()) * std.time.ns_per_ms / cycles_per_ms);
+    }
+};
 pub fn clock(comptime id: enum { MONOTONIC, THREAD_CPUTIME_ID, PROCESS_CPUTIME_ID }) u64 {
     if (builtin.os.tag == .windows) {
         if (id == .MONOTONIC) return @import("loop").monotonicNs();
+        if (world and id == .THREAD_CPUTIME_ID) return Cycles.elapsedNs();
         var times: [4]u64 = @splat(0);
         _ = if (id == .PROCESS_CPUTIME_ID)
             k32.GetProcessTimes(k32.GetCurrentProcess(), &times[0], &times[1], &times[2], &times[3])
@@ -436,6 +470,11 @@ pub fn fitMap(gpa: std.mem.Allocator, map: anytype) void {
     map.deinit(gpa);
     map.* = next;
     map.ensureTotalCapacityContext(gpa, room, Hashed{}) catch {};
+}
+pub inline fn rehash(map: anytype) void {
+    if (comptime @hasDecl(@TypeOf(map.*), "rehashContext")) {
+        map.rehash();
+    } else map.rehash(Hashed{});
 }
 pub fn writeFields(w: *std.Io.Writer, values: anytype) std.Io.Writer.Error!void {
     inline for (@typeInfo(@TypeOf(values)).@"struct".field_names) |name| {
@@ -745,6 +784,17 @@ test "ThreadCpu reads the CPU clock of the thread that adopted it" {
     const read = cpu.read() / std.time.ns_per_us;
     const after = clock(.THREAD_CPUTIME_ID) / std.time.ns_per_us + 1;
     try std.testing.expect(read + 1 >= before and read <= after);
+}
+
+test "the thread clock counts work that is shorter than a tick of the system timer" {
+    if (!world) return error.SkipZigTest;
+    const wall_from = clock(.MONOTONIC);
+    const from = clock(.THREAD_CPUTIME_ID);
+    const began = clock(.MONOTONIC);
+    while (clock(.MONOTONIC) - began < std.time.ns_per_ms) {}
+    const spent = clock(.THREAD_CPUTIME_ID) - from;
+    const wall = clock(.MONOTONIC) - wall_from;
+    try std.testing.expect(spent > 0 and spent <= wall + wall / 50);
 }
 
 test "an arena on pages grows in place and keeps its touched pages after a reset" {

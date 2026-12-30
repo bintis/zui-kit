@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: MIT
 const std = @import("std");
 const Build = std.Build;
+const addHeader = @import("zui_kit").addHeader;
+const Header = @import("zui_kit").Header;
 
 const FeatureProfile = enum { full, desktop, core, minimal };
 
@@ -107,6 +109,7 @@ fn resolveFeatures(b: *Build) *Build.Step.Options {
     };
     const opts = b.addOptions();
     opts.addOption(bool, "lean", profile == .minimal);
+    opts.addOption(bool, "world", false);
     opts.addOption(u32, "rest_ms", b.option(u32, "rest_ms", "Rest delay in ms") orelse 500);
     inline for (@typeInfo(FeatureFlags).@"struct".field_names) |name| {
         const val = b.option(bool, name, "Enable " ++ name ++ " component") orelse
@@ -126,7 +129,7 @@ fn pkgQuery(b: *Build, flag: []const u8, pkgs: []const []const u8) []const u8 {
 
 fn addPkgConfig(
     b: *Build,
-    c_step: ?*Build.Step.TranslateC,
+    c_step: ?*Header,
     mod: ?*Build.Module,
     pkgs: []const []const u8,
 ) void {
@@ -189,7 +192,7 @@ fn buildZuiModule(
         .optimize = optimize,
         .link_libc = true,
     });
-    const vk_c = b.addTranslateC(.{
+    const vk_c = addHeader(b, .{
         .root_source_file = zuiPath(b, "src/gpu/vulkan.h"),
         .target = target,
         .optimize = optimize,
@@ -250,7 +253,7 @@ fn buildKitModule(
     });
     dbus_mod.addImport("loop", loop_mod);
 
-    const text_c = b.addTranslateC(.{
+    const text_c = addHeader(b, .{
         .root_source_file = kitPath(b, "src/text/c.h"),
         .target = target,
         .optimize = optimize,
@@ -277,7 +280,7 @@ fn buildKitModule(
         const src = code_run.addOutputFileArg(b.fmt("{s}-protocol.c", .{stem}));
         kit.addCSourceFile(.{ .file = src, .flags = &.{"-std=c11"} });
     }
-    const wl_c = b.addTranslateC(.{
+    const wl_c = addHeader(b, .{
         .root_source_file = kitPath(b, "src/window/wayland.h"),
         .target = target,
         .optimize = optimize,
@@ -309,7 +312,7 @@ pub fn build(b: *Build) void {
     const kit_options = resolveFeatures(b).createModule();
     const built = buildKitModule(b, target, optimize, kit_options);
 
-    const tc = b.addTranslateC(.{
+    const tc = addHeader(b, .{
         .root_source_file = b.path("src/c.h"),
         .target = target,
         .optimize = optimize,

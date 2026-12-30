@@ -4,6 +4,7 @@ const std = @import("std");
 const loop = @import("loop");
 const objc = @import("objc");
 const api = @import("window.zig");
+const world = @import("world.zig");
 const appearance_mod = @import("appearance.zig");
 const ime = @import("macos_ime.zig");
 
@@ -133,6 +134,12 @@ pub const Window = struct {
     cursor_shape: api.CursorShape = .default,
     current_appearance: api.Appearance = .{},
     ime: ime.State = .{},
+
+    pub const Cursor = world.part.Cursor;
+    pub const makeCursor = world.part.makeCursor;
+    pub const setCursorImage = world.part.setCursorImage;
+    pub const freeCursor = world.part.freeCursor;
+    pub const confine = world.part.confine;
 
     pub fn open(
         gpa: std.mem.Allocator,

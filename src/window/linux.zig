@@ -13,6 +13,8 @@ const keyboard = @import("keyboard.zig");
 const clipboard = @import("clipboard.zig");
 const input_method = @import("input_method.zig");
 const panel = @import("panel.zig");
+const world = @import("world.zig");
+const engine = world.part;
 
 fn ignore() callconv(.c) void {}
 
@@ -65,6 +67,11 @@ const Commit = struct {
     done_ns: u64 = 0,
 };
 
+const Displayed = if (world.on) engine.Displayed else u64;
+const Pointed = if (world.on) engine.Pointed else u32;
+const Step = enum { size, screen };
+const steps: [2]Step = if (world.on) .{ .screen, .size } else .{ .size, .screen };
+
 pub const Window = struct {
     gpa: std.mem.Allocator,
     events: loop.EventLoop,
@@ -91,7 +98,7 @@ pub const Window = struct {
     cursor_manager: ?*c.struct_wp_cursor_shape_manager_v1 = null,
     cursor_device: ?*c.struct_wp_cursor_shape_device_v1 = null,
     cursor_shape: w.CursorShape = .default,
-    pointer_serial: u32 = 0,
+    pointed: Pointed = if (world.on) .{} else 0,
     layer_shell: ?*c.struct_zwlr_layer_shell_v1 = null,
     effects: ?*c.struct_ext_background_effect_manager_v1 = null,
     effect: ?*c.struct_ext_background_effect_surface_v1 = null,
@@ -136,7 +143,7 @@ pub const Window = struct {
     own_callback: ?*c.struct_wl_callback = null,
     frame_pending: bool = false,
     own_pending: bool = false,
-    image_ns: u64 = 0,
+    displayed: Displayed = if (world.on) .{} else 0,
     frames: @import("../units.zig").FrameGate = .{},
     serial: u32 = 0,
     focused: bool = false,
@@ -159,6 +166,12 @@ pub const Window = struct {
     commit_at: usize = 0,
     first_ns: u64 = 0,
     asked_ns: u64 = 0,
+
+    pub const Cursor = engine.Cursor;
+    pub const makeCursor = engine.makeCursor;
+    pub const setCursorImage = engine.setCursorImage;
+    pub const freeCursor = engine.freeCursor;
+    pub const confine = engine.confine;
 
     pub fn open(
         gpa: std.mem.Allocator,
@@ -242,6 +255,7 @@ pub const Window = struct {
         clipboard.deinit(win);
         input_method.deinit(win);
         panel.deinit(win);
+        if (world.on) engine.deinit(win);
         if (win.token) |t| c.xdg_activation_token_v1_destroy(t);
         if (win.cursor_device) |d| c.wp_cursor_shape_device_v1_destroy(d);
         if (win.cursor_manager) |m| c.wp_cursor_shape_manager_v1_destroy(m);
@@ -355,6 +369,10 @@ pub const Window = struct {
         if (win.hidden or (win.frame_wanted and delay_ms > 0)) return;
         win.frame_wanted = true;
         win.draw_now = win.draw_now or !win.mapped or win.frame_callback == null;
+        if (world.on) win.displayed.due_ns = if (win.draw_now and delay_ms > 0)
+            win.events.now() + delay_ms * std.time.ns_per_ms
+        else
+            0;
         if (win.draw_now) if (win.timer) |t| win.events.arm(t, delay_ms);
     }
 
@@ -378,7 +396,11 @@ pub const Window = struct {
             win.own_callback = null;
         }
         win.own_pending = false;
-        if (committed) win.image_ns = units.clock(.MONOTONIC);
+        if (committed) if (world.on) {
+            win.displayed.image_ns = units.clock(.MONOTONIC);
+        } else {
+            win.displayed = units.clock(.MONOTONIC);
+        };
         if (win.wl_surface == null) return;
         if (committed) {
             const first = !win.hidden and !win.mapped and win.first_ns == 0;
@@ -483,31 +505,33 @@ pub const Window = struct {
                 c.zxdg_toplevel_decoration_v1_set_mode(win.decoration, if (p.decorations) 2 else 1);
             }
         }
-        if (!win.presentation_set or win.resizable != p.resizable or
-            win.fullscreen_requested != p.fullscreen)
-        {
-            c.xdg_toplevel_set_max_size(tl, 0, 0);
-            c.xdg_toplevel_set_min_size(tl, @intCast(win.min_width), @intCast(win.min_height));
-            if (!p.resizable and !p.fullscreen) {
-                c.xdg_toplevel_set_min_size(tl, @intCast(win.width), @intCast(win.height));
-                c.xdg_toplevel_set_max_size(tl, @intCast(win.width), @intCast(win.height));
-            }
-        }
-        if (!win.presentation_set or win.fullscreen_requested != p.fullscreen) {
-            if (win.presentation_set) {
-                if (p.fullscreen) {
-                    win.windowed_width = win.width;
-                    win.windowed_height = win.height;
-                } else {
-                    win.width = win.windowed_width;
-                    win.height = win.windowed_height;
+        inline for (steps) |step| switch (step) {
+            .size => if (!win.presentation_set or win.resizable != p.resizable or
+                win.fullscreen_requested != p.fullscreen)
+            {
+                c.xdg_toplevel_set_max_size(tl, 0, 0);
+                c.xdg_toplevel_set_min_size(tl, @intCast(win.min_width), @intCast(win.min_height));
+                if (!p.resizable and !p.fullscreen) {
+                    c.xdg_toplevel_set_min_size(tl, @intCast(win.width), @intCast(win.height));
+                    c.xdg_toplevel_set_max_size(tl, @intCast(win.width), @intCast(win.height));
                 }
-            }
-            if (p.fullscreen)
-                c.xdg_toplevel_set_fullscreen(tl, null)
-            else
-                c.xdg_toplevel_unset_fullscreen(tl);
-        }
+            },
+            .screen => if (!win.presentation_set or win.fullscreen_requested != p.fullscreen) {
+                if (win.presentation_set) {
+                    if (p.fullscreen) {
+                        win.windowed_width = win.width;
+                        win.windowed_height = win.height;
+                    } else {
+                        win.width = win.windowed_width;
+                        win.height = win.windowed_height;
+                    }
+                }
+                if (p.fullscreen)
+                    c.xdg_toplevel_set_fullscreen(tl, null)
+                else
+                    c.xdg_toplevel_unset_fullscreen(tl);
+            },
+        };
         win.resizable = p.resizable;
         win.decorations = p.decorations;
         win.fullscreen_requested = p.fullscreen;
@@ -582,6 +606,7 @@ pub const Window = struct {
 
     pub fn setCursor(win: *Window, shape: w.CursorShape) void {
         win.cursor_shape = shape;
+        if (world.on) win.pointed.held.cursor.image = null;
         win.applyCursor();
     }
 
@@ -609,7 +634,7 @@ pub const Window = struct {
         return clipboard.writeImage(win, img);
     }
 
-    fn ensureCursorDevice(win: *Window) void {
+    pub fn ensureCursorDevice(win: *Window) void {
         if (win.cursor_device != null) return;
         const mgr = win.cursor_manager orelse return;
         const ptr = win.pointer orelse return;
@@ -617,11 +642,12 @@ pub const Window = struct {
     }
 
     fn applyCursor(win: *Window) void {
+        if (world.on) return engine.applyCursor(win);
         win.ensureCursorDevice();
         const dev = win.cursor_device orelse return;
-        if (win.pointer_serial == 0) return;
+        if (win.pointed == 0) return;
         const shape = waylandShape(win.cursor_shape);
-        c.wp_cursor_shape_device_v1_set_shape(dev, win.pointer_serial, shape);
+        c.wp_cursor_shape_device_v1_set_shape(dev, win.pointed, shape);
         win.flush();
     }
 
@@ -715,6 +741,13 @@ fn deliver(win: *Window) void {
     if (win.leaving) win.hide();
     win.settle();
     if (win.frame_wanted and win.draw_now and win.sent_valid) {
+        if (world.on) {
+            const left_ns = win.displayed.due_ns -| win.events.now();
+            if (left_ns > 0) {
+                if (win.timer) |timer| win.events.arm(timer, loop.ceilMs(left_ns));
+                return;
+            }
+        }
         win.frame_wanted = false;
         win.draw_now = false;
         win.emitFrame();
@@ -763,6 +796,10 @@ fn global(win: *Window, registry: Registry, id: u32, iface: Name, version: u32) 
         const interface = &@field(c, g[0] ++ "_interface");
         if (equal(n, g[0])) bind(&@field(win, g[1]), registry, id, interface, @min(version, g[2]));
     }
+    if (world.on and equal(n, "zwp_pointer_constraints_v1")) {
+        const manager = &win.pointed.held.constraints;
+        bind(manager, registry, id, &c.zwp_pointer_constraints_v1_interface, 1);
+    }
     if (equal(n, "xdg_wm_base")) {
         bind(&win.base, registry, id, &c.xdg_wm_base_interface, @min(version, 2));
         _ = c.xdg_wm_base_add_listener(win.base, &base_listener, win);
@@ -773,7 +810,7 @@ fn global(win: *Window, registry: Registry, id: u32, iface: Name, version: u32) 
         win.seat_version = @min(version, 8);
         bind(&win.seat, registry, id, &c.wl_seat_interface, win.seat_version);
         _ = c.wl_seat_add_listener(win.seat, &seat_listener, win);
-    } else if (win.trace and equal(n, "wp_presentation")) {
+    } else if ((world.on or win.trace) and equal(n, "wp_presentation")) {
         bind(&win.presentation, registry, id, &c.wp_presentation_interface, 1);
     } else if (equal(n, "wl_data_device_manager")) {
         bind(&win.clip.manager, registry, id, &c.wl_data_device_manager_interface, 1);
@@ -907,7 +944,8 @@ fn frameDone(data: ?*anyopaque, callback: ?*c.struct_wl_callback, _: u32) callco
     const now_ns = units.clock(.MONOTONIC);
     const waited_ns = now_ns -| win.asked_ns;
     const period_ns = @max(win.periodNs(), std.time.ns_per_ms);
-    const newer = win.own_callback != null and now_ns -| win.image_ns < period_ns / 4;
+    const newer = win.own_callback != null and
+        now_ns -| (if (world.on) win.displayed.image_ns else win.displayed) < period_ns / 4;
     if (!newer) win.draw_now = win.frame_wanted;
     const input_us = (now_ns -| win.input_ns) / std.time.ns_per_us;
     const sent_us = (win.asked_ns -| win.input_ns) / std.time.ns_per_us;
@@ -966,10 +1004,11 @@ fn commitDropped(data: ?*anyopaque, feedback: Feedback) callconv(.c) void {
 
 fn writeShown(win: *Window, feedback: Feedback, shown: [2]u64) void {
     for (&win.commits) |*at| if (at.feedback == feedback) {
-        if (at.sent_ns != 0) std.debug.print("shown\tinput_ns={d}\tcommit_ns={d}\tcb_ns={d}" ++
-            "\tat_ns={d}\tflags={d}\n", .{
-            at.input_ns, at.sent_ns, at.done_ns, shown[0], shown[1],
-        });
+        if (world.on and at.sent_ns != 0) win.displayed.add(shown[0], at.sent_ns, shown[1]);
+        if ((!world.on or win.trace) and at.sent_ns != 0) std.debug.print(
+            "shown\tinput_ns={d}\tcommit_ns={d}\tcb_ns={d}\tat_ns={d}\tflags={d}\n",
+            .{ at.input_ns, at.sent_ns, at.done_ns, shown[0], shown[1] },
+        );
         at.* = .{};
     };
     c.wp_presentation_feedback_destroy(feedback);
@@ -1039,11 +1078,14 @@ const token_listener = listener(c.struct_xdg_activation_token_v1_listener, .{ .d
 
 fn seatCaps(data: ?*anyopaque, seat: ?*c.struct_wl_seat, caps: u32) callconv(.c) void {
     const win = self(data);
+    if (world.on) engine.tellSeat(caps);
     if (caps & 1 != 0 and win.pointer == null) {
         win.pointer = c.wl_seat_get_pointer(seat);
         _ = c.wl_pointer_add_listener(win.pointer, &pointer_listener, win);
         win.ensureCursorDevice();
+        if (world.on) engine.applyConfine(win);
     } else if (caps & 1 == 0) {
+        if (world.on) engine.release(win);
         if (win.cursor_device) |d| c.wp_cursor_shape_device_v1_destroy(d);
         win.cursor_device = null;
         if (win.pointer) |p| c.wl_pointer_destroy(p);
@@ -1091,7 +1133,7 @@ fn pointerEnter(
     win.popup.hover_dismiss = panel.owns(win, surface);
     if (win.popup.hover_dismiss) return;
     win.serial = serial;
-    win.pointer_serial = serial;
+    if (world.on) win.pointed.held.serial = serial else win.pointed = serial;
     win.x = fixed(x);
     win.y = fixed(y);
     win.applyCursor();
@@ -1100,13 +1142,14 @@ fn pointerEnter(
 
 fn pointerLeave(data: ?*anyopaque, _: ?*anyopaque, _: u32, _: ?*anyopaque) callconv(.c) void {
     const win = self(data);
-    win.pointer_serial = 0;
+    if (world.on) win.pointed.held.serial = 0 else win.pointed = 0;
     if (win.popup.hover_dismiss) win.popup.hover_dismiss = false else win.emit(.leave);
 }
 
 fn pointerMotion(data: ?*anyopaque, _: ?*anyopaque, ms: u32, x: i32, y: i32) callconv(.c) void {
     const win = self(data);
     win.moved_ms = ms;
+    if (world.on) win.pointed.add(ms, @truncate(units.clock(.MONOTONIC) / std.time.ns_per_ms));
     if (win.popup.hover_dismiss) return;
     win.x = fixed(x);
     win.y = fixed(y);
@@ -1255,7 +1298,7 @@ const touch_listener = listener(c.struct_wl_touch_listener, .{
     .cancel = &touchCancel,
 });
 
-fn waylandShape(shape: w.CursorShape) u32 {
+pub fn waylandShape(shape: w.CursorShape) u32 {
     return switch (shape) {
         .default => c.WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_DEFAULT,
         .pointer => c.WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_POINTER,
@@ -1348,6 +1391,35 @@ test "a draw-now request draws at once, also in the input turn; a plain request 
     try std.testing.expectEqual(@as(u32, 2), seen.count);
 }
 
+test "a delayed frame waits for its time also when other events come first" {
+    if (!world.on) return error.SkipZigTest;
+    var clock: loop.ManualClock = .{};
+    var events = try loop.Loop.init(std.testing.allocator, .{ .clock = .{ .manual = &clock } });
+    defer events.deinit();
+    const Frames = struct {
+        fn event(context: *anyopaque, got: w.Event) void {
+            const count: *u32 = @ptrCast(@alignCast(context));
+            count.* += @intFromBool(got == .frame);
+        }
+    };
+    var seen: u32 = 0;
+    var win = try @import("../fixtures.zig").idleWindow(&events);
+    win.sink = .{ .context = &seen, .event = Frames.event };
+    win.live = true;
+    win.sent_valid = true;
+    win.frame_callback = null;
+    win.requestFrame(4);
+    for (0..3) |_| deliver(&win);
+    try std.testing.expectEqual(@as(u32, 0), seen);
+    events.now_ns += 4 * std.time.ns_per_ms;
+    deliver(&win);
+    try std.testing.expectEqual(@as(u32, 1), seen);
+    win.requestFrame(4);
+    win.requestFrame(0);
+    deliver(&win);
+    try std.testing.expectEqual(@as(u32, 2), seen);
+}
+
 test "an input that waits in the socket reaches the app before the frame that a timer draws" {
     const linux = std.os.linux;
     const Tag = std.meta.Tag(w.Event);
@@ -1413,7 +1485,8 @@ test "a frame callback that comes just after a newer image waits for the callbac
     for ([_]u64{ std.math.maxInt(u64), 0 }, [_]bool{ false, true }) |image_ns, draws| {
         win.frame_callback = c.wl_surface_frame(surface);
         win.own_callback = c.wl_surface_frame(surface);
-        win.image_ns, win.frame_wanted, win.draw_now = .{ image_ns, true, false };
+        if (world.on) win.displayed.image_ns = image_ns else win.displayed = image_ns;
+        win.frame_wanted, win.draw_now = .{ true, false };
         frameDone(&win, win.frame_callback, 0);
         try std.testing.expectEqual(draws, win.draw_now);
         ownDone(&win, win.own_callback, 0);

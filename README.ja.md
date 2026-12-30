@@ -6,9 +6,11 @@
 
 [![Release](https://img.shields.io/github/v/release/bintis/zui-kit?include_prereleases&style=flat-square)](https://github.com/bintis/zui-kit/releases/latest)
 [![License: MIT](https://img.shields.io/github/license/bintis/zui-kit?style=flat-square)](./LICENSE)
-[![Zig](https://img.shields.io/badge/Zig-0.18.0--dev.1452%2B1261d08ff-f7a41d?style=flat-square)](https://ziglang.org/)
+[![Zig](https://img.shields.io/badge/Zig-0.18.0--dev.2038%2Ba539e62dd-f7a41d?style=flat-square)](https://ziglang.org/)
 
 [zui](https://github.com/bintis/zui) の上に構築された、高速・省メモリ・クロスプラットフォームな再利用可能 Zig UI コンポーネント＆アプリケーションツールキット。
+
+**バージョン `0.1.2` · 固定した Zig バージョン `0.18.0-dev.2038+a539e62dd` · [zui](https://github.com/bintis/zui) `0.1.5`**
 
 </div>
 
@@ -53,6 +55,11 @@
 
 個別指定可能な 12 のブール機能フラグ：`glass`、`surfaces`、`rich_text`、`markdown`、`code_view`、`diff_view`、`terminal`、`charts`、`overlays_extra`、`widgets_extra`、`image_formats`、`webview_multi`。
 
+2 つのスイッチはすべてのプロファイルで無効です。有効にしないプログラムには、そのコードは含まれません：
+
+- `-Dworld=true`：`zui` の `world` と `direct` を使って独自の 3D シーンを描画するプログラム向けです。独自のカーソル画像、ウィンドウ内へのポインター制限、画像の表示時刻とポインターイベントの時刻を追加します。
+- `-Dbundled_libs=true`：Linux と Windows では zlib、libpng、libjpeg-turbo を、Windows ではさらに FreeType と HarfBuzz をソースからビルドします。この場合、Windows 向けビルドに `ZUI_WINDOWS_PICTURES`、`ZUI_WINDOWS_FREETYPE`、`ZUI_WINDOWS_HARFBUZZ` は不要です。
+
 ## ディレクトリ構成
 
 ```text
@@ -80,13 +87,14 @@ Benchmark/           240Hz gui-bench Wayland + Vulkan ベンチマークスイ�
 [GitHub Releases](https://github.com/bintis/zui-kit/releases/latest) からソースパッケージ（`.tar.gz` / `.zip`）をダウンロードするか、`zig fetch` で依存関係に追加してください：
 
 ```sh
-zig fetch --save https://github.com/bintis/zui-kit/releases/download/v0.1.0/zui-kit-0.1.0.tar.gz
+zig fetch --save https://github.com/bintis/zui-kit/releases/download/v0.1.2/zui-kit-0.1.2.tar.gz
 ```
 
 ローカル開発では [build.zig.zon](./build.zig.zon) が隣接ディレクトリ `../zui` から [zui](https://github.com/bintis/zui) を参照します。別パスを使う場合は環境変数 `ZUI_ROOT` を設定してください。
 
 動作要件：
-- Zig `0.18.0-dev.1452+1261d08ff`
+- Zig `0.18.0-dev.2038+a539e62dd`。各リリースはこの固定バージョンでビルドしてテストします。ビルドできる最も古いバージョンは `0.18.0-dev.1452+1261d08ff` で、Nix の開発シェルが提供するのはこのバージョンです。
+- 新しい Zig での初回ビルドにはネットワークが必要です。新しい Zig には C トランスレーターが内蔵されていないため、ビルドは公式パッケージ [`translate_c`](https://codeberg.org/ziglang/translate-c) を取得します。サーバーが接続を拒否した場合は、ビルドをもう一度実行してください。
 - [zui](https://github.com/bintis/zui) 依存および Vulkan ヘッダ（必要に応じて `ZUI_VULKAN_INCLUDE` を指定）
 - Linux ビルド要件（`pkg-config` および `wayland-scanner` 経由）：`wayland-client`、`wayland-protocols`、`wlr-protocols`、`xkbcommon`、`freetype2`、`harfbuzz`、`fontconfig`、`libpng`、`zlib`、`libturbojpeg`（Linux `webview` 利用時は追加で `wpe-webkit-2.0`、`wpe-platform-2.0`）
 - クロスビルド・静的ライブラリ／SDK 用環境変数（すべて `ZUI_*`）：`ZUI_ROOT`、`ZUI_VULKAN_INCLUDE`、`ZUI_FREETYPE`、`ZUI_HARFBUZZ`、`ZUI_WINDOWS_FREETYPE`、`ZUI_WINDOWS_HARFBUZZ`、`ZUI_WINDOWS_PICTURES`、`ZUI_WINDOWS_WEBVIEW2`、`ZUI_MACOS_FREETYPE`、`ZUI_MACOS_HARFBUZZ`、`ZUI_MACOS_PICTURES`
@@ -108,6 +116,8 @@ zig build gen -Ducd=<dir>
 ## バージョン管理
 
 バージョン番号は [build.zig.zon](./build.zig.zon) の `.version` で一元管理され、ソースアーカイブは [GitHub Releases](https://github.com/bintis/zui-kit/releases) を通じて配布されます。
+
+[.zigversion](./.zigversion) に固定した Zig バージョンを記録しています。いずれかの README にプロジェクトのバージョンと固定した Zig バージョンの両方が書かれていない場合、Release ワークフローは停止します。
 
 ## コントリビューション
 
