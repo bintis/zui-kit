@@ -1843,6 +1843,8 @@ test "a press and a release ask for a frame at once and keep the look while an a
         try std.testing.expect(i.stateOf(1, "go").pressed);
         win.frame_wanted = false;
     }
+    i.event(arena, .{ .press = .{ .x = 50, .y = 60, .button = 1 } });
+    try std.testing.expect(!i.waiting and i.released == null and !i.stateOf(1, "go").pressed);
     rules[0].act, list[0].active = .{ .both, true };
     i.event(arena, .{ .press = at });
     i.event(arena, .{ .release = at });
