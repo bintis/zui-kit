@@ -165,6 +165,10 @@ pub fn textRect(n: *const Node, box: *const Box) Rect {
     return r;
 }
 
+pub fn upright(n: *const Node) bool {
+    return n.style.writing_mode != .horizontal;
+}
+
 pub fn track(n: *const Node, box: *const Box) Rect {
     const s = n.style;
     const pad = layout.padEdges(s);
@@ -174,6 +178,10 @@ pub fn track(n: *const Node, box: *const Box) Rect {
     const label: f32 = if (paintOf(n).hide_label) 0 else s.font_size * line_height;
     const top = box.rect.y + pad[0] + label;
     const room = @max(0, box.rect.h - pad[0] - pad[2] - label);
+    if (upright(n)) {
+        const x = box.rect.x + (box.rect.w + pad[3] - pad[1] - height) / 2;
+        return .{ .x = x, .y = top + thumb / 2, .w = height, .h = @max(0, room - thumb) };
+    }
     const left = box.rect.x + pad[3] + thumb / 2;
     const w = @max(0, box.rect.w - pad[1] - pad[3] - thumb);
     return .{ .x = left, .y = top + (room - height) / 2, .w = w, .h = height };
@@ -615,8 +623,11 @@ pub fn draw(
         .range => |w| part: {
             const spec = pt.range;
             const tr = track(n, box);
+            const up = upright(n);
+            const sides: [2]f32 = if (up) .{ tr.h, tr.w } else .{ tr.w, tr.h };
+            const long, const thick = sides;
             const span = w.max - w.min;
-            const value, const due = ranged(w, units.clock(.MONOTONIC), tr.w * p.scale);
+            const value, const due = ranged(w, units.clock(.MONOTONIC), long * p.scale);
             p.due_ns = @min(p.due_ns, if (state.pressed) std.math.maxInt(u64) else due);
             const moved = (if (state.pressed) w.value else value) - w.min;
             const frac: f32 = if (span > 0) @floatCast(std.math.clamp(moved / span, 0, 1)) else 0;
@@ -624,7 +635,7 @@ pub fn draw(
             const knob = if (spec) |g| g.thumb else s.foreground;
             const rest: f32 = if (spec) |g| g.thumb_size else 14;
             const active: f32 = if (spec) |g| g.active_thumb_size else rest;
-            if (wet) break :part liquid.slider(p, scene, n, &.{
+            if (wet and !up) break :part liquid.slider(p, scene, n, &.{
                 .track = tr,
                 .value = frac,
                 .size = if (rest > 0) rest else active,
@@ -636,11 +647,16 @@ pub fn draw(
             const size = if (rest == 0 or state.pressed) active else rest;
             const seen: f32 = if (rest > 0 or state.hovered or state.pressed) 1 else 0;
             const lead = if (frac > 0) s.foreground else dim(s.foreground, 0);
-            const round: @Vector(4, f32) = @splat(tr.h / 2);
+            const round: @Vector(4, f32) = @splat(thick / 2);
+            const run = @max(long * frac, thick);
+            const at_x = if (up) tr.x + tr.w / 2 else tr.x + tr.w * frac;
+            const at_y = if (up) tr.y + tr.h * (1 - frac) else tr.y + tr.h / 2;
+            var filled = tr;
+            if (up) filled.y += tr.h - run;
+            if (up) filled.h = run else filled.w = run;
             p.fill(tr, round, back);
-            p.fill(.{ .x = tr.x, .y = tr.y, .w = @max(tr.w * frac, tr.h), .h = tr.h }, round, lead);
-            const left = tr.x + tr.w * frac - size / 2;
-            const dot: Rect = .{ .x = left, .y = tr.y + (tr.h - size) / 2, .w = size, .h = size };
+            p.fill(filled, round, lead);
+            const dot: Rect = .{ .x = at_x - size / 2, .y = at_y - size / 2, .w = size, .h = size };
             if (rest > 0) p.shadow(dot, @splat(size / 2), tokens.shadow.dark.thumb);
             p.fill(dot, @splat(size / 2), dim(knob, seen));
         },
@@ -850,6 +866,14 @@ test "a range track keeps room for the label and the thumb" {
     const node = fixtures.node("", fixtures.slider(), &style);
     const box: Box = .{ .rect = .{ .x = 0, .y = 0, .w = 214, .h = 60 } };
     try fixtures.expectRect(.{ .x = 12, .y = 36, .w = 190, .h = 4 }, track(&node, &box));
+    const paint: types.Paint = .{
+        .hide_label = true,
+        .range = .{ .track_height = 4, .thumb_size = 10, .active_thumb_size = 10 },
+    };
+    const tall: types.Style = .{ .writing_mode = .vertical_rl, .paint = &paint };
+    const level = fixtures.node("", fixtures.slider(), &tall);
+    const narrow = fixtures.box(2, 6, 20, 52, 0);
+    try fixtures.expectRect(.{ .x = 10, .y = 11, .w = 4, .h = 42 }, track(&level, &narrow));
 }
 
 test "a secret value shows one bullet for each character" {

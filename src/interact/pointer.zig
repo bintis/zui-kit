@@ -33,6 +33,7 @@ pub const Drag = struct {
     local: bool = false,
     head: ?Head = null,
     told: f64 = 0,
+    notch: f32 = 0,
     width: f32 = 0,
     to: u32 = 0,
     wet: bool = false,
@@ -245,17 +246,41 @@ fn rangeAt(i: *Interact, arena: Allocator, h: Hit) void {
     const sc = i.scenes[h.s];
     const w = sc.list[h.n].widget.range;
     const tr = controls.track(&sc.list[h.n], &sc.boxes[h.n]);
-    const ratio: f64 = std.math.clamp((i.point[0] - tr.x) / @max(tr.w, 1), 0, 1);
+    const share = if (controls.upright(&sc.list[h.n]))
+        (tr.y + tr.h - i.point[1]) / @max(tr.h, 1)
+    else
+        (i.point[0] - tr.x) / @max(tr.w, 1);
+    const ratio: f64 = std.math.clamp(share, 0, 1);
     const spot = w.min + ratio * (w.max - w.min);
     if (spot == w.value) return;
     slide(i, sc, h.n, spot);
     i.repaint();
-    const v = units.snapClamp(spot, w.min, w.max, w.step);
+    tell(i, arena, h, units.snapClamp(spot, w.min, w.max, w.step));
+}
+
+fn tell(i: *Interact, arena: Allocator, h: Hit, v: f64) void {
     if (v == i.drag.told) return;
     i.drag.told = v;
     var buf: [32]u8 = undefined;
     const text = std.fmt.bufPrint(&buf, "{d}", .{v}) catch return;
     i.send(arena, h.s, h.n, .edit, .{ .text = text });
+}
+
+fn turn(i: *Interact, arena: Allocator, h: Hit, lines: f32) void {
+    const sc = i.scenes[h.s];
+    const w = sc.list[h.n].widget.range;
+    const notches = i.drag.notch + lines;
+    const whole = @trunc(notches);
+    i.drag.notch = notches - whole;
+    const v = units.snapClamp(w.value - whole * w.step, w.min, w.max, w.step);
+    if (whole == 0 or v == w.value) return;
+    slide(i, sc, h.n, v);
+    i.drag.told = w.value;
+    tell(i, arena, h, v);
+    const handler = sc.handler orelse return i.redraw();
+    _ = handler.finish_live(handler.context);
+    handler.clear_live(handler.context);
+    i.redraw();
 }
 
 pub fn barAt(i: *Interact, h: Hit, pressed: bool, slack: f32) void {
@@ -817,11 +842,17 @@ pub fn motion(i: *Interact, arena: Allocator, p: window.Pointer) void {
     dragMove(i, arena);
 }
 
-pub fn scroll(i: *Interact, s: window.Scroll) bool {
+pub fn scroll(i: *Interact, arena: Allocator, s: window.Scroll) bool {
     const p = [2]f32{ s.x, s.y };
     const held = if (i.wheel) |w| std.meta.eql(w.at, p) else false;
     if (!held) i.wheel = .{ .at = p, .on = i.hit(p) };
     const h = i.wheel.?.on orelse return false;
+    if (s.wheel and !i.down) if (ancestor(i, h, isRange)) |r| {
+        if (controls.upright(&i.scenes[r.s].list[r.n])) {
+            turn(i, arena, r, s.lines[1]);
+            return false;
+        }
+    };
     var delta = [2]f32{ s.dx, s.dy };
     var lines = s.lines;
     if (s.modifiers.shift and delta[0] == 0) delta, lines = .{ .{ s.dy, 0 }, .{ s.lines[1], 0 } };
@@ -1349,6 +1380,58 @@ test "a range drag follows the pointer, sends each step once, the release sends 
     }
 }
 
+test "an upright range is full at its top, and each wheel notch moves it one step" {
+    const gpa = std.testing.allocator;
+    var state = std.heap.ArenaAllocator.init(gpa);
+    defer state.deinit();
+    const arena = state.allocator();
+    const rules = [_]Stub.Rule{.{ .id = "level", .event = .edit, .act = .call }};
+    var v: Stub = .{ .rules = &rules };
+    const paint: types.Paint = .{
+        .hide_label = true,
+        .range = .{ .track_height = 4, .thumb_size = 10, .active_thumb_size = 10 },
+    };
+    const tall: types.Style = .{ .writing_mode = .vertical_rl, .paint = &paint };
+    var knob = fixtures.slider();
+    knob.range.step = 0.02;
+    var list = [_]root.Node{fixtures.node("level", knob, &tall)};
+    var boxes = [_]root.Box{fixtures.box(2, 6, 20, 52, 0)};
+    const scenes = [_]root.Scene{
+        .{ .id = 1, .handler = v.handler(), .list = &list, .boxes = &boxes },
+    };
+    var events: @import("loop").Loop = try .init(gpa, .{});
+    defer events.deinit();
+    var win = try fixtures.idleWindow(&events);
+    var l: layout.Layout = .{ .gpa = gpa, .texts = undefined };
+    defer {
+        l.gpa.free(l.hover.id);
+        l.gpa.free(l.host.id);
+    }
+    const i = try Interact.open(gpa, &win, undefined, undefined, &l, v.sink());
+    defer i.close();
+    i.scenes = &scenes;
+    for ([_]f32{ 53, 32, 11 }, [_][]const u8{ "", "0.5", "1" }) |y, sent| {
+        press(i, arena, .{ .x = 4, .y = y, .button = 1 });
+        release(i, arena, .{ .x = 4, .y = y, .button = 1 });
+        try std.testing.expectEqualStrings(sent, v.last());
+    }
+    const values = [_][]const u8{ "1", "0.98", "0.98", "0.96", "0.98" };
+    for ([_]f32{ -1, 1, 0.5, 0.5, -1 }, values) |by, sent| {
+        const notch: window.Scroll = .{
+            .x = 4,
+            .y = 32,
+            .dx = 0,
+            .dy = by,
+            .lines = .{ 0, by },
+            .wheel = true,
+            .modifiers = .{},
+        };
+        try std.testing.expect(!scroll(i, arena, notch));
+        try std.testing.expectEqualStrings(sent, v.last());
+        try std.testing.expect(v.live == null);
+    }
+}
+
 test "a wheel that scrolls the page closes the menu that a secondary press opened at the pointer" {
     const Layout = @import("../layout/layout.zig").Layout;
     const scrolling: types.Style = .{ .scroll_y = true };
@@ -1828,7 +1911,7 @@ test "a grid scroll that moves the rows under a hovered tile leaves no tile hove
         .wheel = false,
         .modifiers = .{},
     };
-    try std.testing.expect(scroll(&i, wheel));
+    try std.testing.expect(scroll(&i, arena, wheel));
     try std.testing.expectEqual(50, map.get(key).?.scroll[1]);
     try std.testing.expect(i.hover == null);
     try std.testing.expectEqualStrings("", l.hover.id);
@@ -1898,7 +1981,7 @@ test "a press on a thumb that slid on the GPU holds the list, a drag moves the t
     var state = std.heap.ArenaAllocator.init(gpa);
     defer state.deinit();
     const arena = state.allocator();
-    try std.testing.expect(scroll(&i, .{
+    try std.testing.expect(scroll(&i, arena, .{
         .x = 50,
         .y = 20,
         .dx = 40,

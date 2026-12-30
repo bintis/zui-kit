@@ -603,8 +603,8 @@ pub const Interact = struct {
             },
             .scroll => |s| {
                 const calm = !i.stale;
-                lost = ptr.scroll(i, s);
-                const slid = calm and i.stale and !i.layout.stale;
+                lost = ptr.scroll(i, arena, s);
+                const slid = lost and calm and i.stale and !i.layout.stale;
                 if (slid and i.layout.motions.items.len == 0)
                     i.stale, i.unhovered, i.gap_ns = .{ false, true, 0 };
             },
