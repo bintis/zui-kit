@@ -143,7 +143,7 @@ pub const Atlas = struct {
     }
 
     fn sized(a: *const Atlas, size: f32) u32 {
-        return @intFromFloat(size * a.painter.scale * 64 + 0.5);
+        return @intFromFloat(size * a.painter.scale * a.painter.swell.by[1] * 64 + 0.5);
     }
 
     pub fn post(a: *Atlas, l: *const Layout, size: f32, soon: bool) void {
@@ -363,6 +363,7 @@ pub const Atlas = struct {
         ahead: bool,
     ) void {
         const scale = a.painter.scale;
+        const pin, const by = .{ a.painter.swell.at, a.painter.swell.by };
         const build = a.painter.scene.textures.builds[a.painter.scene.index];
         if (build != a.build) {
             a.tell();
@@ -426,14 +427,16 @@ pub const Atlas = struct {
             for (l.slots[0..count], 0..) |slot, at| {
                 if (slot.page != index) continue;
                 const g = if (at < end) &l.glyphs[at] else &tail.?;
-                const gx = @round((origin[0] + g.x) * scale);
-                const gy = @round((origin[1] + g.y) * scale);
+                const gx = @round((pin[0] + (origin[0] + g.x - pin[0]) * by[1]) * scale);
+                const gy = @round((pin[1] + (origin[1] + g.y - pin[1]) * by[1]) * scale);
+                const left = (gx + @as(f32, @floatFromInt(slot.left))) / scale;
+                const top = (gy - @as(f32, @floatFromInt(slot.top))) / scale;
                 a.quads.appendAssumeCapacity(.{
                     .dest = .{
-                        .x = (gx + @as(f32, @floatFromInt(slot.left))) / scale,
-                        .y = (gy - @as(f32, @floatFromInt(slot.top))) / scale,
-                        .w = @as(f32, @floatFromInt(slot.w)) / scale,
-                        .h = @as(f32, @floatFromInt(slot.h)) / scale,
+                        .x = pin[0] + (left - pin[0]) / by[0],
+                        .y = pin[1] + (top - pin[1]) / by[1],
+                        .w = @as(f32, @floatFromInt(slot.w)) / scale / by[0],
+                        .h = @as(f32, @floatFromInt(slot.h)) / scale / by[1],
                     },
                     .source = .{
                         .x = @floatFromInt(slot.x),

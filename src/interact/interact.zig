@@ -915,7 +915,10 @@ pub const Interact = struct {
         const shuts = out.changed and node.active;
         if (ev == .press and out.pending and !shuts) i.waiting = true;
         if (out.changed and !i.waiting) i.hold_ns = 0;
-        const opens = ev == .press and (node.widget == .choice or node.widget == .menu);
+        const opens = ev == .press and switch (node.widget) {
+            .choice, .menu, .file_picker => true,
+            else => false,
+        };
         const quiet = !out.handled and !out.changed and !out.pending;
         if (sc.handler != null and !opens and quiet) return;
         i.touchPress(i.released);
@@ -1233,6 +1236,32 @@ test "a press asks for a paint only where a pressed look is drawn, and always fo
     i.assign(&i.press, 1, "link");
     i.touchPress(i.press);
     try std.testing.expect(i.takeArrival());
+}
+
+test "a press on a picker, a choice or a menu reaches the driver with no action of the page" {
+    var stub: ptr.Stub = .{ .rules = &.{} };
+    var state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer state.deinit();
+    for ([_]struct { types.Widget, []const u8 }{
+        .{ .{ .file_picker = .{ .mode = .directory } }, "go" },
+        .{ .{ .choice = .{} }, "go" },
+        .{ .{ .menu = .{} }, "go" },
+        .{ .{ .button = "" }, "" },
+    }) |case| {
+        const list = [_]Node{fixtures.node("go", case[0], &fixtures.plain)};
+        const scenes = [_]Scene{
+            .{ .id = 1, .handler = stub.handler(), .list = &list, .boxes = &.{} },
+        };
+        var probe: kbd.Probe = .{};
+        var i = fixtures.interact(std.testing.allocator, .{ .scenes = &scenes, .sink = .{
+            .context = &probe,
+            .outcome = kbd.Probe.outcome,
+            .key = kbd.Probe.taken,
+            .picture = kbd.Probe.picture,
+        } });
+        i.send(state.allocator(), 0, 0, .press, .{});
+        try std.testing.expectEqualStrings(case[1], probe.sent);
+    }
 }
 
 test "a popup that takes the focus inside a focus width box asks for a layout pass" {
