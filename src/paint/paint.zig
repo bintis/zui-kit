@@ -26,6 +26,7 @@ pub const Motion = struct {
     repeat: u16 = 1,
     alternate: bool = false,
 };
+pub const Swell = struct { at: [2]f32 = .{ 0, 0 }, by: [2]f32 = .{ 1, 1 } };
 pub const small_picture_limit: u64 = 3 << 23;
 
 pub fn curveOf(t: types.Transition) zui.Curve {
