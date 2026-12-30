@@ -172,9 +172,10 @@ test "a custom widget participates in layout measurement and variable-height win
     const h1: f32 = 120;
     const h2: f32 = 60;
     var wl = @import("list.zig").flat(3, 0);
-    wl.variable_height = true;
     wl.estimate = 30;
-    const wrap: types.Style = .{ .width = 300, .height = 400, .scroll_y = true, .gap = 10 };
+    const follow: types.ScrollFollow = .{ .identity = "", .reach = true };
+    const wrap: types.Style =
+        .{ .width = 300, .height = 400, .scroll_y = true, .gap = 10, .scroll_follow = follow };
     const w0: types.Widget = .{
         .custom = .{ .context = &h0, .measure = Custom.measure, .draw = Custom.draw },
     };
@@ -202,10 +203,10 @@ test "a custom widget participates in layout measurement and variable-height win
         .area = .{ .x = 0, .y = 0, .w = 300, .h = 400 },
         .now_ns = 0,
     });
-    try fixtures.expectRect(.{ .x = 0, .y = 0, .w = 300, .h = 40 }, boxes[1].rect);
-    try fixtures.expectRect(.{ .x = 0, .y = 50, .w = 300, .h = 120 }, boxes[2].rect);
-    try fixtures.expectRect(.{ .x = 0, .y = 180, .w = 300, .h = 60 }, boxes[3].rect);
-    try std.testing.expectApproxEqAbs(@as(f32, 240), boxes[0].content[1], 0.01);
+    try fixtures.expectRect(.{ .x = 0, .y = 200, .w = 300, .h = 40 }, boxes[1].rect);
+    try fixtures.expectRect(.{ .x = 0, .y = 250, .w = 300, .h = 120 }, boxes[2].rect);
+    try fixtures.expectRect(.{ .x = 0, .y = 380, .w = 300, .h = 60 }, boxes[3].rect);
+    try std.testing.expectApproxEqAbs(@as(f32, 640), boxes[0].content[1], 0.01);
 }
 
 fn adopt(all: []types.Node) void {

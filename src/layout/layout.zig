@@ -867,6 +867,8 @@ pub const Ctx = struct {
         const frames = c.arena.alloc(Rect, k.len) catch return .{};
         const across = s.row and !s.wrap;
         const wrapped = s.wrap and !across;
+        const reaches = if (s.scroll_follow) |f| f.reach else false;
+        const variable = reaches and !s.wrap and !s.row;
         const fixed = wl.per_row > 0;
         const a: usize = if (across) 0 else 1;
         const tile_grid = s.wrap and s.gap == tokens.look.dark.grid[0];
@@ -882,7 +884,12 @@ pub const Ctx = struct {
             e.room = room;
             e.pitch = 0;
         }
-        e.pitch = if (fixed) first[a] else @max(e.pitch, first[a]);
+        if (variable and e.pitch == 0 and k.len > 0) {
+            const plain_h = c.dims(k[0], 1e6, ch)[1];
+            e = c.entry(i);
+            e.pitch = plain_h;
+        }
+        if (!variable) e.pitch = if (fixed) first[a] else @max(e.pitch, first[a]);
         const g = list.geometry(wl, .{
             .gap = gap,
             .main = e.pitch,
@@ -894,30 +901,34 @@ pub const Ctx = struct {
         if (k.len > 0) e.nodes = @max(e.nodes, c.all[k[0]].end - k[0]);
         e.dense = @as(f32, @floatFromInt(e.nodes * g.cols)) / @max(1, g.pitch);
         var far: f32 = 0;
-        const stacked = !s.wrap;
-        const variable = wl.variable_height and g.cols == 1 and stacked and !across;
-        if (variable) e.heights.reset(c.l.gpa, g.total, g.pitch, s.gap);
+        if (variable) e.heights.reset(c.l.gpa, g.total, g.pitch, s.gap) else e.heights.count = 0;
+        const eye = if (e.rows) |r| r.top else 0;
+        const above = if (variable) e.heights.prefix(eye) else 0;
         const head: f32 = if (wl.columns.len > 0 and !across) head_band else 0;
         var run: ?f32 = null;
         var after: u64 = 0;
         const span = @min(if (across) cw else ch, 1e6);
-        const near = e.rows orelse Rows{
-            .first = 0,
-            .end = if (variable) e.heights.visible(0, span)[1] else list.visible(g, 0, span)[1],
-        };
+        var near = e.rows orelse Rows{ .first = 0, .end = list.visible(g, 0, span)[1] };
+        if (variable and (e.rows == null or near.end <= near.first)) {
+            const lines = list.visible(g, 0, span)[1];
+            const lead = if (wl.anchor) |an| an.index -| lines / 2 else 0;
+            near = .{ .first = lead, .end = lead + lines };
+        }
         for (k, frames) |kid, *f| {
             const r = c.all[kid].row;
             const outside = r + 2 * g.cols < near.first or r >= near.end + 2 * g.cols;
             const d = if (wrapped or outside) first else c.dims(kid, cw, ch);
-            if (variable and !outside) e = c.entry(i);
-            if (variable and !outside) e.heights.setHeight(r, d[1]);
-            const at = if (variable)
-                e.heights.prefix(r)
-            else if (stacked)
-                run orelse list.start(g, r)
-            else
-                list.start(g, r);
-            if (stacked and !variable) {
+            if (variable) {
+                if (!outside) e = c.entry(i);
+                if (!outside) e.heights.setHeight(r, d[1]);
+                const at, const held = e.heights.rowAt(r);
+                const tall = if (outside) held else d[1];
+                f.* = .{ .x = 0, .y = at + head, .w = d[0], .h = tall };
+                far = @max(far, d[0]);
+                continue;
+            }
+            const at = run orelse list.start(g, r);
+            if (!s.wrap) {
                 run = at + d[a] + s.gap;
                 after = r + 1;
             }
@@ -933,14 +944,9 @@ pub const Ctx = struct {
         }
         const tail = g.extent + (if (run) |end| end - list.start(g, after) else 0);
         if (across) return .{ .frames = frames, .extent = far, .right = tail, .geo = g };
-        if (variable) return .{
-            .frames = frames,
-            .extent = e.heights.totalExtent() + head,
-            .right = far,
-            .geo = g,
-        };
-        const extent = @max(0, tail) + head;
-        return .{ .frames = frames, .extent = extent, .right = far, .geo = g };
+        if (variable and s.scroll_y) list.shiftView(c.l, e, e.heights.prefix(eye) - above);
+        const extent = if (variable) e.heights.totalExtent() else @max(0, tail);
+        return .{ .frames = frames, .extent = extent + head, .right = far, .geo = g };
     }
 
     fn stack(c: *Ctx, i: u32, cw: f32, ch: f32) Flow {
@@ -1148,8 +1154,11 @@ pub const Ctx = struct {
             const cols = n.widget.window_list.columns.len;
             const across = s.row and !s.wrap;
             const head: f32 = if (cols > 0 and !across) head_band else 0;
-            const at = list.start(fl.geo, an.index);
-            const len = @max(0, fl.geo.pitch - s.gap);
+            const reaches = if (s.scroll_follow) |f| f.reach else false;
+            const at, const len = if (reaches and c.entry(i).heights.count != 0)
+                c.entry(i).heights.rowAt(an.index)
+            else
+                [2]f32{ list.start(fl.geo, an.index), @max(0, fl.geo.pitch - s.gap) };
             return if (across) .{ .x = at, .w = len } else .{ .y = at + head, .h = len };
         };
         for (k, fl.frames) |kid, fr| {
@@ -1642,12 +1651,10 @@ pub const Ctx = struct {
             const a: usize = if (across) 0 else 1;
             const lead_pad = if (a == 0) pad[3] else pad[0];
             const off = scroll[a] - lead_pad - space[0][a];
-            const variable = n.widget.window_list.variable_height and fl.geo.cols == 1 and !across;
-            var r = if (variable)
-                e.heights.visible(span[0] + off, span[1] + off)
-            else
-                list.visible(fl.geo, span[0] + off, span[1] + off);
-            if (fl.geo.cols == 1 and !across and !variable) for (c.kids(i), fl.frames) |kid, f| {
+            e.geo = fl.geo;
+            var r = list.rowsAt(e, span[0] + off, span[1] + off);
+            const even = e.heights.count == 0;
+            if (fl.geo.cols == 1 and !across and even) for (c.kids(i), fl.frames) |kid, f| {
                 if (f.y + f.h <= span[0] + off or f.y >= span[1] + off) continue;
                 r = .{ @min(r[0], c.all[kid].row), @max(r[1], c.all[kid].row + 1) };
             };
@@ -1656,17 +1663,13 @@ pub const Ctx = struct {
             const lag = if (box) |b| if (b.glide[a].active) 0 else b.scroll[a] - b.base[a] else 0;
             const near = (if (across) eye.x - shown.x else eye.y - shown.y) + off + lag;
             const from = near + fl.geo.pitch / 2;
-            const top = if (variable)
-                e.heights.visible(from, from)
-            else
-                list.visible(fl.geo, from, from);
+            const top = list.rowsAt(e, from, from);
             e.rows = .{
                 .first = if (full) 0 else r[0],
                 .end = if (full) fl.geo.total else r[1],
                 .top = top[0],
             };
-            e.geo = fl.geo;
-            e.under = if (across or variable or full) 0 else c.scroller(next.frame);
+            e.under = if (across or full) 0 else c.scroller(next.frame);
             if (c.sc.map.getPtr(e.under)) |by| e.spans = .{
                 span[0] + off - by.reach[1][0],
                 span[1] + off - by.reach[1][1],
