@@ -202,7 +202,12 @@ pub fn MeterOf(comptime Part: type) type {
 }
 pub threadlocal var meter: Meter = .{};
 const read_least_ns = 50 * std.time.ns_per_us;
+pub const Laid = struct {
+    scene: u32 = 0,
+    why: enum { none, measured, fluid, moved, unsettled, changed, lit } = .none,
+};
 pub const Parts = struct {
+    laid: [8]Laid = @splat(.{}),
     due_ns: u64 = 0,
     at_ns: u64 = 0,
     seen: u64 = 0,
@@ -215,6 +220,14 @@ pub const Parts = struct {
     pub fn start(p: *Parts, at_ns: u64, due_ns: u64) void {
         const seen = p.seen;
         p.* = .{ .due_ns = due_ns, .at_ns = at_ns, .seen = seen };
+    }
+
+    pub fn lay(p: *Parts, laid: Laid) void {
+        if (p.due_ns == 0) return;
+        for (&p.laid) |*one| if (one.why == .none) {
+            one.* = laid;
+            return;
+        };
     }
 
     fn enter(p: *Parts, phase: Phase) Phase {
