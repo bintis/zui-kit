@@ -577,7 +577,10 @@ pub const Interact = struct {
         const tap = e == .press or e == .release or e == .key;
         if (urgent) i.hold_ns = if (tap) std.math.maxInt(u64) else 0;
         const began = e == .touch and e.touch.phase == .down;
-        if (urgent and (e == .press or e == .key or began)) i.waiting, i.known = .{ false, false };
+        if (urgent and (e == .press or e == .key or began)) {
+            if (i.waiting) i.unpress();
+            i.waiting, i.known = .{ false, false };
+        }
         if (i.down and (e == .leave or (e == .press and e.press.button == 1))) {
             i.used = true;
             ptr.release(i, arena, .{ .x = i.point[0], .y = i.point[1], .button = 1 });
@@ -783,6 +786,11 @@ pub const Interact = struct {
     pub fn touchPress(i: *Interact, ref: ?Ref) void {
         if (pressShows(i, ref)) return i.repaint();
         if (ref != null) i.win.requestFrame(0);
+    }
+
+    pub fn unpress(i: *Interact) void {
+        i.touchPress(i.released);
+        i.assign(&i.released, 0, null);
     }
 
     pub fn repaint(i: *Interact) void {
@@ -993,7 +1001,7 @@ fn showsPress(node: *const Node) bool {
     return switch (node.widget) {
         .range => |w| w.rate > 0 or if (spec) |g| g.thumb_size != g.active_thumb_size else false,
         .custom => true,
-        else => if (paint) |p| !p.hide_lift else true,
+        else => if (paint) |p| !p.hide_lift or p.press_fill != null else true,
     };
 }
 
