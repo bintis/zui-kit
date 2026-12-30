@@ -61,21 +61,57 @@ const Axis = struct {
 pub const Displayed = struct {
     count: u32 = 0,
     dropped: u32 = 0,
+    direct: u32 = 0,
     longest_ns: u64 = 0,
+    wait_ns: u64 = 0,
     last_ns: u64 = 0,
 
-    fn add(s: *Displayed, at_ns: u64) void {
+    fn add(s: *Displayed, at_ns: u64, sent_ns: u64, flags: u64) void {
         if (at_ns == 0) {
             s.dropped += 1;
             return;
         }
         if (s.last_ns != 0) s.longest_ns = @max(s.longest_ns, at_ns -| s.last_ns);
         s.last_ns = at_ns;
+        s.wait_ns = @max(s.wait_ns, at_ns -| sent_ns);
+        s.direct += @intFromBool(flags & c.WP_PRESENTATION_FEEDBACK_KIND_ZERO_COPY != 0);
         s.count += 1;
     }
 
     pub fn take(s: *Displayed) Displayed {
         defer s.* = .{ .last_ns = s.last_ns };
+        return s.*;
+    }
+};
+
+pub const Pointed = struct {
+    count: u32 = 0,
+    cursors: u32 = 0,
+    late: u32 = 0,
+    latest_ms: u32 = 0,
+    holes: u32 = 0,
+    longest_ms: u32 = 0,
+    last_ms: u32 = 0,
+
+    const late_ms = 8;
+    const still_ms = 150;
+
+    fn add(s: *Pointed, sent_ms: u32, now_ms: u32) void {
+        const late_by = now_ms -% sent_ms;
+        const known = late_by < std.math.maxInt(u32) / 2;
+        s.latest_ms = if (known) @max(s.latest_ms, late_by) else s.latest_ms;
+        s.late += @intFromBool(known and late_by >= late_ms);
+        const gap_ms = sent_ms -% s.last_ms;
+        if (s.last_ms != 0 and gap_ms < still_ms) {
+            s.holes += @intFromBool(gap_ms >= late_ms);
+            s.longest_ms = @max(s.longest_ms, gap_ms);
+        }
+        s.last_ms = sent_ms;
+        s.count += 1;
+    }
+
+    pub fn take(s: *Pointed) Pointed {
+        defer s.* = .{ .last_ms = s.last_ms };
         return s.*;
     }
 };
@@ -180,6 +216,7 @@ pub const Window = struct {
     commits: [4]Commit = @splat(.{}),
     commit_at: usize = 0,
     displayed: Displayed = .{},
+    pointed: Pointed = .{},
     due_ns: u64 = 0,
     first_ns: u64 = 0,
 
@@ -654,6 +691,7 @@ pub const Window = struct {
 
     fn applyCursor(win: *Window) void {
         if (win.pointer_serial == 0) return;
+        win.pointed.cursors += 1;
         if (win.cursor.image) |*image| return cursors.show(win, image);
         win.ensureCursorDevice();
         const dev = win.cursor_device orelse return;
@@ -964,7 +1002,7 @@ fn commitDropped(data: ?*anyopaque, feedback: Feedback) callconv(.c) void {
 
 fn writeShown(win: *Window, feedback: Feedback, shown: [2]u64) void {
     for (&win.commits) |*at| if (at.feedback == feedback) {
-        if (at.sent_ns != 0) win.displayed.add(shown[0]);
+        if (at.sent_ns != 0) win.displayed.add(shown[0], at.sent_ns, shown[1]);
         if (win.trace and at.sent_ns != 0) std.debug.print("shown\tinput_ns={d}" ++
             "\tcommit_ns={d}\tcb_ns={d}\tat_ns={d}\tflags={d}\n", .{
             at.input_ns, at.sent_ns, at.done_ns, shown[0], shown[1],
@@ -1124,6 +1162,7 @@ fn pointerLeave(data: ?*anyopaque, _: ?*anyopaque, _: u32, _: ?*anyopaque) callc
 fn pointerMotion(data: ?*anyopaque, _: ?*anyopaque, ms: u32, x: i32, y: i32) callconv(.c) void {
     const win = self(data);
     win.moved_ms = ms;
+    win.pointed.add(ms, @truncate(units.clock(.MONOTONIC) / std.time.ns_per_ms));
     if (win.popup.hover_dismiss) return;
     win.x = fixed(x);
     win.y = fixed(y);
@@ -1389,6 +1428,16 @@ test "a delayed frame waits for its time also when other events come first" {
     win.requestFrame(0);
     deliver(&win);
     try std.testing.expectEqual(@as(u32, 2), seen);
+}
+
+test "the pointer counts late moves and holes between them" {
+    var pointed: Pointed = .{};
+    for ([_][2]u32{ .{ 100, 101 }, .{ 101, 103 }, .{ 131, 151 }, .{ 900, 900 } }) |move| {
+        pointed.add(move[0], move[1]);
+    }
+    const got = pointed.take();
+    try std.testing.expectEqual([4]u32{ 4, 1, 20, 1 }, .{ got.count, got.late, got.latest_ms, got.holes });
+    try std.testing.expect(got.longest_ms == 30 and pointed.count == 0 and pointed.last_ms == 900);
 }
 
 test "a delayed request with no frame callback arms the timer once and asks for no callback" {
