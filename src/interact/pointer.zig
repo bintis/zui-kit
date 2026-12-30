@@ -1911,7 +1911,7 @@ test "a grid scroll that moves the rows under a hovered tile leaves no tile hove
         .wheel = false,
         .modifiers = .{},
     };
-    try std.testing.expect(scroll(&i, arena, wheel));
+    try std.testing.expect(scroll(&i, state.allocator(), wheel));
     try std.testing.expectEqual(50, map.get(key).?.scroll[1]);
     try std.testing.expect(i.hover == null);
     try std.testing.expectEqualStrings("", l.hover.id);
