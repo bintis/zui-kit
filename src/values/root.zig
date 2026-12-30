@@ -198,7 +198,6 @@ pub const WindowList = struct {
     per_row: u32 = 0,
     anchor: ?WindowAnchor = null,
     columns: []const WindowColumn = &.{},
-    variable_height: bool = false,
 };
 
 pub const Modifier = enum { control, alt, shift, super };

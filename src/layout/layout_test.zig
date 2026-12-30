@@ -1771,14 +1771,67 @@ test "a scroll area keeps its new place when a list in it makes the map grow" {
     }
 }
 
+test "rows with different heights touch, and the followed row stays in the middle" {
+    var l: Layout = .{ .gpa = std.testing.allocator, .texts = undefined, .reduced = true };
+    defer dropScenes(&l);
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const pane: types.Style = .{ .width = 200, .height = 200, .scroll_y = true, .scroll_follow = .{
+        .identity = "f",
+        .enabled = true,
+        .@"align" = 0.5,
+        .reach = true,
+    } };
+    const tall = [_]types.Style{
+        .{ .width = 200, .height = 40 },
+        .{ .width = 200, .height = 20 },
+        .{ .width = 200, .height = 20 },
+    };
+    var names: [90][2]u8 = undefined;
+    var all: [91]Node = undefined;
+    all[0] = fixtures.node("lines", .{ .window_list = list.flat(90, 0) }, &pane);
+    for (all[1..], &names, 0..) |*n, *name, row| {
+        name.* = .{ @intCast('a' + row / 10), @intCast('0' + row % 10) };
+        n.* = fixtures.node(name, .container, &tall[row % tall.len]);
+        n.row = row;
+    }
+    adopt(&all);
+    const area: Rect = .{ .x = 0, .y = 0, .w = 200, .h = 200 };
+    const task: Arrange = .{ .scene = 1, .list = &all, .area = area, .now_ns = 0 };
+    for ([_]u32{ 20, 4, 60 }, [_]u32{ 1, 3, 3 }) |active, turns| {
+        all[0].widget.window_list.anchor = .{ .request = 0, .index = active };
+        var boxes: []const Box = &.{};
+        for (0..turns) |_| boxes = l.arrange(arena.allocator(), task);
+        const at = boxes[active + 1].rect;
+        try std.testing.expectApproxEqAbs(100, at.y + at.h / 2, 0.5);
+        var end = at.y;
+        for (boxes[active + 1 ..], active..) |b, row| {
+            if (b.rect.y >= 200 or !b.shown) break;
+            try std.testing.expectApproxEqAbs(end, b.rect.y, 0.01);
+            try std.testing.expectEqual(tall[row % tall.len].height.?, b.rect.h);
+            end += b.rect.h;
+        }
+        try std.testing.expect(end >= 200);
+    }
+    const e = l.find(1, "lines").?;
+    e.paused = true;
+    e.scroll[1] -= 700;
+    const was = l.arrange(arena.allocator(), task);
+    const top: usize = @intCast(l.find(1, "lines").?.rows.?.top + 1);
+    const now = l.arrange(arena.allocator(), task);
+    try std.testing.expect(was[top].shown and now[top].shown);
+    try std.testing.expectApproxEqAbs(was[top].rect.y, now[top].rect.y, 0.5);
+}
+
 test "a list keeps its row heights when a list in a row makes the map grow" {
     var l: Layout = .{ .gpa = std.testing.allocator, .texts = undefined };
     defer dropScenes(&l);
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
-    const pane: types.Style = .{ .width = 200, .height = 400, .scroll_y = true };
-    var rows = list.flat(2, 0);
-    rows.variable_height = true;
+    const follow: types.ScrollFollow = .{ .identity = "", .reach = true };
+    const pane: types.Style =
+        .{ .width = 200, .height = 400, .scroll_y = true, .scroll_follow = follow };
+    const rows = list.flat(2, 0);
     var all = [_]Node{
         fixtures.node("list", .{ .window_list = rows }, &pane),
         fixtures.node("r0", .container, &fixtures.plain),
