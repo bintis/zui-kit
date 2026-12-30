@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 const std = @import("std");
 const loop = @import("loop");
+const zui = @import("zui");
 const api = @import("window.zig");
 const appearance_mod = @import("appearance.zig");
 const world = @import("world.zig");
@@ -85,6 +86,7 @@ pub const u32x = struct {
         ?H,
         ?H,
     ) callconv(.winapi) ?H;
+    extern "user32" fn GetWindowTextW(H, [*]u16, i32) callconv(.winapi) i32;
     extern "user32" fn DestroyWindow(H) callconv(.winapi) i32;
     extern "user32" fn DefWindowProcW(H, u32, usize, isize) callconv(.winapi) isize;
     extern "user32" fn ShowWindow(H, i32) callconv(.winapi) i32;
@@ -164,6 +166,8 @@ const wm_mousewheel = 0x020a;
 const wm_xbuttondown = 0x020b;
 const wm_xbuttonup = 0x020c;
 const wm_mousehwheel = 0x020e;
+const wm_sizing = 0x0214;
+const wm_exitsizemove = 0x0232;
 const wm_dropfiles = 0x0233;
 const wm_mouseleave = 0x02a3;
 const wm_dpichanged = 0x02e0;
@@ -175,6 +179,7 @@ const ws_sysmenu: u32 = 0x00080000;
 const ws_thickframe: u32 = 0x00040000;
 const ws_minimizebox: u32 = 0x00020000;
 const ws_maximizebox: u32 = 0x00010000;
+const ws_ex_noredirectionbitmap: u32 = 0x00200000;
 pub const swp_nosize: u32 = 0x0001;
 const swp_nomove: u32 = 0x0002;
 pub const swp_nozorder: u32 = 0x0004;
@@ -203,6 +208,8 @@ pub const Window = struct {
     instance: ?H = null,
     hwnd: H = undefined,
     created: bool = false,
+    unbacked: bool = false,
+    sizing: bool = false,
     pace: ?Pace = null,
     tick: ?loop.Timer = null,
     soon: ?loop.Timer = null,
@@ -292,24 +299,7 @@ pub const Window = struct {
         const title = try std.unicode.utf8ToUtf16LeAllocZ(w.gpa, options.title);
         defer w.gpa.free(title);
         const placed: i32 = @bitCast(ws_popup);
-        w.hwnd = u32x.CreateWindowExW(
-            w.extendedStyle(),
-            class_name,
-            title,
-            w.style(),
-            placed,
-            placed,
-            @intCast(options.width),
-            @intCast(options.height),
-            null,
-            null,
-            w.instance,
-            null,
-        ) orelse return error.Unavailable;
-        w.created = true;
-        _ = u32x.SetWindowLongPtrW(w.hwnd, gwlp_userdata, @bitCast(@intFromPtr(w)));
-        w.dpi = u32x.GetDpiForWindow(w.hwnd);
-        if (w.dpi == 0) w.dpi = 96;
+        try w.create(title, placed, placed, @intCast(options.width), @intCast(options.height));
         w.placeClient(options.width, options.height);
         w.readClient();
         if (options.panel)
@@ -317,7 +307,6 @@ pub const Window = struct {
         else if (world.on and !w.decorations)
             engine.placeMiddle(w);
         w.current_appearance = appearance_mod.detect();
-        u32x.DragAcceptFiles(w.hwnd, 1);
         const tick = w.events.addTimer(.init(w, frameReady)) catch return error.Unavailable;
         w.tick = tick;
         w.pace = Pace.init(w.events, w.hwnd, .init(w, frameReady), tick, options.trace);
@@ -329,6 +318,55 @@ pub const Window = struct {
             .decorations = options.decorations,
             .fullscreen = true,
         });
+    }
+
+    fn create(w: *Window, title: [*:0]const u16, x: i32, y: i32, wide: i32, high: i32) !void {
+        w.unbacked = drawsDirect();
+        w.hwnd = u32x.CreateWindowExW(
+            w.extendedStyle(),
+            class_name,
+            title,
+            w.style(),
+            x,
+            y,
+            wide,
+            high,
+            null,
+            null,
+            w.instance,
+            null,
+        ) orelse return error.Unavailable;
+        w.created = true;
+        _ = u32x.SetWindowLongPtrW(w.hwnd, gwlp_userdata, @bitCast(@intFromPtr(w)));
+        w.dpi = u32x.GetDpiForWindow(w.hwnd);
+        if (w.dpi == 0) w.dpi = 96;
+        u32x.DragAcceptFiles(w.hwnd, 1);
+    }
+
+    pub fn outmoded(w: *const Window) bool {
+        return w.unbacked != drawsDirect();
+    }
+
+    pub fn rebuild(w: *Window) api.Error!void {
+        const old = w.hwnd;
+        var title: [256]u16 = undefined;
+        const length: usize = @intCast(@max(0, u32x.GetWindowTextW(old, &title, title.len)));
+        title[length] = 0;
+        var area: Box = .{};
+        _ = u32x.GetWindowRect(old, &area);
+        const wide, const high = .{ area.right - area.left, area.bottom - area.top };
+        _ = u32x.SetWindowLongPtrW(old, gwlp_userdata, 0);
+        w.create(title[0..length :0], area.left, area.top, wide, high) catch
+            return error.Unavailable;
+        if (world.on) w.pace.?.window = w.hwnd;
+        _ = u32x.DestroyWindow(old);
+        w.reframe();
+        w.readClient();
+    }
+
+    fn reframe(w: *Window) void {
+        const flags = swp_nomove | swp_nosize | swp_nozorder | swp_noactivate | swp_framechanged;
+        _ = u32x.SetWindowPos(w.hwnd, null, 0, 0, 0, 0, flags);
     }
 
     fn teardown(w: *Window) void {
@@ -392,9 +430,7 @@ pub const Window = struct {
                 flags,
             );
         } else {
-            const flags = swp_nomove | swp_nosize | swp_nozorder |
-                swp_noactivate | swp_framechanged;
-            _ = u32x.SetWindowPos(w.hwnd, null, 0, 0, 0, 0, flags);
+            w.reframe();
             w.placeClient(w.base[0], w.base[1]);
         }
         w.readClient();
@@ -600,7 +636,8 @@ pub const Window = struct {
     }
 
     fn extendedStyle(w: *const Window) u32 {
-        return if (w.panel) 0x88 else 0x40000;
+        const plain: u32 = if (w.panel) 0x88 else 0x40000;
+        return plain | if (w.unbacked) ws_ex_noredirectionbitmap else 0;
     }
 
     fn placeClient(w: *Window, width: u32, height: u32) void {
@@ -843,8 +880,13 @@ pub const Window = struct {
                 if (!w.minimized) {
                     w.readClient();
                     w.emit(.{ .resize = w.size() });
+                    if (w.sizing and w.shown) w.emit(.{ .frame = loop.monotonicNs() });
                 }
                 if (world.on and w.kept.confined) engine.clip(w, true);
+            },
+            wm_sizing, wm_exitsizemove => {
+                w.sizing = id == wm_sizing;
+                return null;
             },
             wm_dpichanged => {
                 const dpi: u16 = @truncate(wparam >> 16);
@@ -959,6 +1001,13 @@ pub const Window = struct {
         return u32x.DefWindowProcW(hwnd, id, wparam, lparam);
     }
 };
+
+fn drawsDirect() bool {
+    if (comptime !zui.features.active.direct) return false;
+    const running = zui.graphicsName();
+    if (!std.mem.eql(u8, running, "none")) return std.mem.startsWith(u8, running, "Direct3D");
+    return zui.graphics == .d3d12 or zui.graphics == .d3d11;
+}
 
 pub fn edgePart(area: Box, x: i32, y: i32, border: i32) isize {
     const top = y < area.top + border;
