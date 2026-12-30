@@ -274,12 +274,124 @@ pub fn hold(l: *layout.Layout, scene: u32, from: usize) void {
 pub fn reveal(l: *layout.Layout, scene: u32, kept: bool) void {
     const sc = l.scenes.getPtr(scene) orelse return;
     const sent = sc.ahead orelse return;
-    if (!kept) return l.forget(scene);
+    if (!kept) return renew(l, scene);
     l.motions.appendSlice(l.gpa, sent) catch {
         l.stale = true;
     };
     l.gpa.free(sent);
     sc.ahead = null;
+}
+
+pub fn renew(l: *layout.Layout, scene: u32) void {
+    const sc = l.scenes.getPtr(scene) orelse return;
+    var fresh: @TypeOf(sc.*) = .{};
+    var seats = false;
+    var entries = sc.map.iterator();
+    while (entries.next()) |kv| {
+        var e = kv.value_ptr.*;
+        if (e.heights.count != 0 or (e.seat == null and e.rows == null)) continue;
+        seats = seats or e.seat != null;
+        e.heights, e.seen, e.tags = .{ .{}, 0, .{ 0, 0 } };
+        fresh.map.put(l.gpa, kv.key_ptr.*, e) catch break;
+    }
+    l.release(sc);
+    sc.* = fresh;
+    if (!seats) l.forget(scene);
+}
+
+pub const Seat = struct {
+    scene: u32,
+    key: u64,
+    node: u32,
+    seen: [3]u64,
+    entry: layout.Entry,
+};
+
+fn seated(held: *const layout.Entry, s: *const types.Style) ?layout.Entry {
+    const led = if (s.scroll_follow) |f| f.enabled and !held.paused else false;
+    if (led or held.heights.count != 0) return null;
+    var e = held.*;
+    for (&e.scroll, &e.glide) |*at, *glide| {
+        if (glide.active) at.* = @floatCast(glide.to);
+        glide.* = .{};
+    }
+    if (e.scroll[0] == 0 and e.scroll[1] == 0) return null;
+    e.seat = if (s.scroll_y) e.scroll[1] else null;
+    e.goal, e.kept, e.base, e.heights = .{ null, e.scroll[1], e.scroll, .{} };
+    e.drift, e.jumped, e.locate, e.owes = .{ false, false, false, false };
+    return e;
+}
+
+pub fn keepSeats(
+    l: *const layout.Layout,
+    gpa: std.mem.Allocator,
+    scene: u32,
+    nodes: []const types.Node,
+    out: *std.ArrayList(Seat),
+) std.mem.Allocator.Error!void {
+    const sc = l.scenes.getPtr(scene) orelse return;
+    for (nodes, 0..) |*node, n| {
+        if (!node.style.scroll_x and !node.style.scroll_y) continue;
+        const key = layout.hash(0, node.id);
+        const by = seated(sc.map.getPtr(key) orelse continue, node.style) orelse continue;
+        for (nodes[n..node.end], n..) |*each, at| {
+            if (at != n and each.widget != .window_list) continue;
+            const id = layout.hash(0, each.id);
+            var e = if (at == n) by else (sc.map.getPtr(id) orelse continue).*;
+            const apart = e.under != key and e.under != 0;
+            if (at != n and (apart or e.rows == null or e.heights.count != 0)) continue;
+            e.seen, e.tags, e.heights = .{ 0, .{ 0, 0 }, .{} };
+            const rows = e.rows orelse layout.Rows{ .first = 0, .end = 0 };
+            const top = by.scroll[1];
+            const r = if (e.under == key)
+                rowsAt(&e, top + e.spans[0], top + e.spans[1])
+            else
+                [2]u64{ rows.first, rows.end };
+            try out.append(gpa, .{
+                .scene = scene,
+                .key = id,
+                .node = @intCast(at),
+                .seen = .{ r[0], r[1], rows.top },
+                .entry = e,
+            });
+        }
+    }
+}
+
+pub fn sit(l: *layout.Layout, scene: u32, seat: *const Seat) void {
+    const got = l.scenes.getOrPut(l.gpa, scene) catch return;
+    if (!got.found_existing) got.value_ptr.* = .{};
+    got.value_ptr.map.put(l.gpa, seat.key, seat.entry) catch return;
+}
+
+fn geometryIn(c: *layout.Ctx, i: u32, fl: anytype, at: u32) ?Geometry {
+    if (i == at) return fl.geo;
+    for (c.kids(i), fl.frames) |kid, f| if (kid <= at and at < c.all[kid].end) {
+        const pad = layout.padded(c.l, c.all[kid].style);
+        const w, const h = .{ f.w - pad[1] - pad[3], f.h - pad[0] - pad[2] };
+        return geometryIn(c, kid, c.flow(kid, @max(0, w), @max(0, h)), at);
+    };
+    return null;
+}
+
+pub fn reseat(c: *layout.Ctx, i: u32, fl: anytype) *layout.Entry {
+    const id = c.all[i].id;
+    const key = layout.hash(0, id);
+    for (c.all[i..c.all[i].end], i..) |*node, at| {
+        if (node.widget != .window_list) continue;
+        const old = c.sc.map.get(layout.hash(0, node.id)) orelse continue;
+        const rows = old.rows orelse continue;
+        if (old.under != key or old.heights.count != 0) continue;
+        const now = geometryIn(c, i, fl, @intCast(at)) orelse continue;
+        if (now.cols == old.geo.cols and @abs(now.pitch - old.geo.pitch) <= slack) continue;
+        const by = c.entry(i);
+        by.seat = by.seat.? + start(now, rows.top) - start(old.geo, rows.top);
+    }
+    const e = c.entry(i);
+    e.scroll[1] = c.l.snap(e.seat.?);
+    const line = "scene {d}: {s} takes its kept place {d:.1} of {d:.1}";
+    if (c.sc.tick == 1) log.info(line, .{ c.scene, id, e.scroll[1], e.limit[1] });
+    return e;
 }
 
 pub fn foresee(l: *layout.Layout, now_ns: u64) bool {
@@ -412,7 +524,8 @@ pub fn parkView(l: *layout.Layout, scene: u32) bool {
         const old = @min(by.kept, by.limit[1]);
         const at = if (completeAt(l, scene, key, old)) old else nearestTo(l, scene, key, by, to);
         if (!completeAt(l, scene, key, at)) continue;
-        by.goal, by.scroll[1], glide.active = .{ by.goal orelse to, at, false };
+        by.goal, by.seat = .{ by.goal orelse to, null };
+        by.scroll[1], glide.active = .{ at, false };
         stays = true;
     }
     l.stale = l.stale or stays;
@@ -446,7 +559,7 @@ pub fn advanceGoal(l: *layout.Layout, scene: u32, key: u64, e: *layout.Entry, no
 
 pub fn leavePlace(l: *const layout.Layout, scene: u32, key: u64, e: *layout.Entry) void {
     if (completeAt(l, scene, key, e.scroll[1])) e.kept = l.snap(e.scroll[1]);
-    e.goal = null;
+    e.goal, e.seat = .{ null, null };
 }
 
 fn boundTo(l: *const layout.Layout, scene: u32, key: u64, e: *layout.Entry, to: f32) f32 {
@@ -548,6 +661,7 @@ pub fn regrid(
     const last = g.total -| 1;
     const grown = start(g, last) + g.pitch - start(e.geo, last) - e.geo.pitch;
     to.limit[1] = @max(0, to.limit[1] + grown);
+    if (to.seat != null) to.scroll[1] += start(g, old.top) - start(e.geo, old.top);
     to.scroll[1] = @min(to.scroll[1], to.limit[1]);
     layout.aim(&to, 1, 0, e.dense);
     const r = visible(g, to.reach[1][0] + e.spans[0], to.reach[1][1] + e.spans[1]);
@@ -1030,6 +1144,65 @@ test "a change of the column count gives the rows that the next layout shows" {
             try std.testing.expectEqual([2]u64{ shown.first, shown.end }, told);
         };
     };
+}
+
+test "a kept seat puts a new scene at its scroll place in its first layout" {
+    const fixtures = @import("../fixtures.zig");
+    const gpa = std.testing.allocator;
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const wrap: types.Style = .{ .width = 1000, .height = 400, .scroll_y = true };
+    const lines: types.Style = .{ .row = true, .wrap = true, .full_width = true, .gap = 10 };
+    const tile: types.Style = .{ .full_width = true, .height = 100 };
+    const l = try layout.Layout.open(gpa, undefined);
+    defer l.close();
+    var wl = flat(1000, 0);
+    wl.per_row, wl.estimate = .{ 8, 110 };
+    var all = [_]types.Node{
+        fixtures.node("wrap", .container, &wrap),
+        fixtures.node("list", .{ .window_list = wl }, &lines),
+        fixtures.node("tile", .container, &tile),
+    };
+    for (&all) |*node| node.end = 3;
+    all[1].parent, all[2].parent = .{ 0, 1 };
+    var task: layout.Arrange = .{
+        .scene = 1,
+        .list = &all,
+        .area = .{ .x = 0, .y = 0, .w = 1000, .h = 500 },
+        .now_ns = 0,
+    };
+    _ = l.arrange(arena.allocator(), task);
+    var seats: std.ArrayList(Seat) = .empty;
+    defer seats.deinit(gpa);
+    try keepSeats(l, gpa, 1, &all, &seats);
+    try std.testing.expectEqual(0, seats.items.len);
+    l.scrollTo(1, "wrap", .{ 0, 2225 }, 0);
+    _ = l.arrange(arena.allocator(), task);
+    const left = l.rows(1, "list").?;
+    try keepSeats(l, gpa, 1, &all, &seats);
+    try std.testing.expectEqual(2, seats.items.len);
+    const seen = seats.items[1].seen;
+    try std.testing.expect(seen[0] <= 160 and seen[1] >= 192 and seen[2] == left.top);
+    l.forget(1);
+    task.scene = 2;
+    for (seats.items) |*seat| sit(l, 2, seat);
+    all[1].widget.window_list.total = 8;
+    _ = l.arrange(arena.allocator(), task);
+    try std.testing.expectEqual(0, l.find(2, "wrap").?.scroll[1]);
+    all[1].widget.window_list.total = 1000;
+    _ = l.arrange(arena.allocator(), task);
+    try std.testing.expectEqual(2225, l.find(2, "wrap").?.scroll[1]);
+    try std.testing.expectEqual(left.top, l.rows(2, "list").?.top);
+    renew(l, 2);
+    all[1].widget.window_list.per_row = 4;
+    _ = l.arrange(arena.allocator(), task);
+    try std.testing.expectEqual(4425, l.find(2, "wrap").?.scroll[1]);
+    try std.testing.expectEqual(left.top, l.rows(2, "list").?.top);
+    l.scrollTo(2, "wrap", .{ 0, 500 }, 0);
+    _ = l.arrange(arena.allocator(), task);
+    try std.testing.expectEqual(500, l.find(2, "wrap").?.scroll[1]);
+    renew(l, 2);
+    try std.testing.expect(l.find(2, "wrap") == null);
 }
 
 test "a crowded grid at rest gets one wheel notch past its view, a sparse grid a quarter view" {

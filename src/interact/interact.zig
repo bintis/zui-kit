@@ -577,7 +577,10 @@ pub const Interact = struct {
         const tap = e == .press or e == .release or e == .key;
         if (urgent) i.hold_ns = if (tap) std.math.maxInt(u64) else 0;
         const began = e == .touch and e.touch.phase == .down;
-        if (urgent and (e == .press or e == .key or began)) i.waiting, i.known = .{ false, false };
+        if (urgent and (e == .press or e == .key or began)) {
+            if (i.waiting) i.unpress();
+            i.waiting, i.known = .{ false, false };
+        }
         if (i.down and (e == .leave or (e == .press and e.press.button == 1))) {
             i.used = true;
             ptr.release(i, arena, .{ .x = i.point[0], .y = i.point[1], .button = 1 });
@@ -603,8 +606,8 @@ pub const Interact = struct {
             },
             .scroll => |s| {
                 const calm = !i.stale;
-                lost = ptr.scroll(i, s);
-                const slid = calm and i.stale and !i.layout.stale;
+                lost = ptr.scroll(i, arena, s);
+                const slid = lost and calm and i.stale and !i.layout.stale;
                 if (slid and i.layout.motions.items.len == 0)
                     i.stale, i.unhovered, i.gap_ns = .{ false, true, 0 };
             },
@@ -785,6 +788,11 @@ pub const Interact = struct {
         if (ref != null) i.win.requestFrame(0);
     }
 
+    pub fn unpress(i: *Interact) void {
+        i.touchPress(i.released);
+        i.assign(&i.released, 0, null);
+    }
+
     pub fn repaint(i: *Interact) void {
         i.arrival = true;
         i.win.requestFrame(0);
@@ -915,7 +923,10 @@ pub const Interact = struct {
         const shuts = out.changed and node.active;
         if (ev == .press and out.pending and !shuts) i.waiting = true;
         if (out.changed and !i.waiting) i.hold_ns = 0;
-        const opens = ev == .press and (node.widget == .choice or node.widget == .menu);
+        const opens = ev == .press and switch (node.widget) {
+            .choice, .menu, .file_picker => true,
+            else => false,
+        };
         const quiet = !out.handled and !out.changed and !out.pending;
         if (sc.handler != null and !opens and quiet) return;
         i.touchPress(i.released);
@@ -993,7 +1004,7 @@ fn showsPress(node: *const Node) bool {
     return switch (node.widget) {
         .range => |w| w.rate > 0 or if (spec) |g| g.thumb_size != g.active_thumb_size else false,
         .custom => true,
-        else => if (paint) |p| !p.hide_lift else true,
+        else => if (paint) |p| !p.hide_lift or p.press_fill != null else true,
     };
 }
 
@@ -1233,6 +1244,32 @@ test "a press asks for a paint only where a pressed look is drawn, and always fo
     i.assign(&i.press, 1, "link");
     i.touchPress(i.press);
     try std.testing.expect(i.takeArrival());
+}
+
+test "a press on a picker, a choice or a menu reaches the driver with no action of the page" {
+    var stub: ptr.Stub = .{ .rules = &.{} };
+    var state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer state.deinit();
+    for ([_]struct { types.Widget, []const u8 }{
+        .{ .{ .file_picker = .{ .mode = .directory } }, "go" },
+        .{ .{ .choice = .{} }, "go" },
+        .{ .{ .menu = .{} }, "go" },
+        .{ .{ .button = "" }, "" },
+    }) |case| {
+        const list = [_]Node{fixtures.node("go", case[0], &fixtures.plain)};
+        const scenes = [_]Scene{
+            .{ .id = 1, .handler = stub.handler(), .list = &list, .boxes = &.{} },
+        };
+        var probe: kbd.Probe = .{};
+        var i = fixtures.interact(std.testing.allocator, .{ .scenes = &scenes, .sink = .{
+            .context = &probe,
+            .outcome = kbd.Probe.outcome,
+            .key = kbd.Probe.taken,
+            .picture = kbd.Probe.picture,
+        } });
+        i.send(state.allocator(), 0, 0, .press, .{});
+        try std.testing.expectEqualStrings(case[1], probe.sent);
+    }
 }
 
 test "a popup that takes the focus inside a focus width box asks for a layout pass" {

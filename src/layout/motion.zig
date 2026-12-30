@@ -134,6 +134,17 @@ pub fn resizes(s: *const types.Style) bool {
     return grows or moved or s.scale != null;
 }
 
+pub fn swell(s: *const types.Style, r: Rect) paint.Swell {
+    const m = s.motion orelse return .{};
+    const grow = if (m.hover) |h| h.grow else return .{};
+    if (grow[0] == 0 and grow[1] == 0) return .{};
+    const o = s.origin orelse [2]f32{ 0.5, 0.5 };
+    const size = s.scale orelse [2]f32{ 1, 1 };
+    const wide = size[0] * (1 + grow[0] / @max(1, r.w));
+    const tall = size[1] * (1 + grow[1] / @max(1, r.h));
+    return .{ .at = .{ r.x + r.w * o[0], r.y + r.h * o[1] }, .by = .{ wide, tall } };
+}
+
 pub fn lookOf(p: Pose, goal: Pose) Look {
     const x = p.rect.x + p.translation[0] - goal.rect.x - goal.translation[0];
     const y = p.rect.y + p.translation[1] - goal.rect.y - goal.translation[1];

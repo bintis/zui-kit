@@ -7,6 +7,7 @@ const types = @import("../types.zig");
 const window = @import("window.zig");
 
 const Allocator = std.mem.Allocator;
+const log = std.log.scoped(.dialog);
 
 pub const Request = struct {
     mode: types.FilePickerMode,
@@ -71,10 +72,16 @@ const linux_impl = if (builtin.os.tag == .linux) struct {
                 return;
             };
             const chosen = plan orelse {
+                log.warn("no zenity and no kdialog in PATH: {s}", .{path_env});
                 cb.done(cb.context, &.{});
                 return;
             };
-            if (!d.spawnChild(chosen.exe, chosen.argv, cb)) {
+            const environ = withoutLibraryPath(arena, std.mem.span(std.c.environ)) catch {
+                cb.done(cb.context, &.{});
+                return;
+            };
+            if (!d.spawnChild(chosen.exe, chosen.argv, environ, cb)) {
+                log.warn("{s} did not start", .{chosen.exe});
                 cb.done(cb.context, &.{});
             }
         }
@@ -98,11 +105,11 @@ const linux_impl = if (builtin.os.tag == .linux) struct {
             d: *Impl,
             exe: [*:0]const u8,
             argv: [:null]const ?[*:0]const u8,
+            environ: [:null]const ?[*:0]const u8,
             cb: Callback,
         ) bool {
             var fds: [2]linux.fd_t = undefined;
             if (linux.errno(linux.pipe2(&fds, .{ .CLOEXEC = true })) != .SUCCESS) return false;
-            const envp: [*:null]const ?[*:0]const u8 = @ptrCast(std.c.environ);
             const rc = linux.fork();
             if (linux.errno(rc) != .SUCCESS) {
                 _ = linux.close(fds[0]);
@@ -123,21 +130,11 @@ const linux_impl = if (builtin.os.tag == .linux) struct {
                     dup2Retry(fd_in, 0);
                     if (fd_in > 2) _ = linux.close(fd_in);
                 }
-                const dev_err = linux.openat(
-                    linux.AT.FDCWD,
-                    "/dev/null",
-                    .{ .ACCMODE = .WRONLY },
-                    0,
-                );
-                if (linux.errno(dev_err) == .SUCCESS) {
-                    const fd_err: linux.fd_t = @intCast(dev_err);
-                    dup2Retry(fd_err, 2);
-                    if (fd_err > 2) _ = linux.close(fd_err);
-                }
-                _ = linux.execve(exe, argv.ptr, envp);
+                _ = linux.execve(exe, argv.ptr, environ.ptr);
                 linux.exit_group(127);
             }
             _ = linux.close(fds[1]);
+            log.info("{s} started as process {d}", .{ exe, pid });
             return d.attachPipe(fds[0], pid, cb);
         }
 
@@ -200,8 +197,12 @@ const linux_impl = if (builtin.os.tag == .linux) struct {
             var owned = d.buf;
             d.buf = .empty;
             defer owned.deinit(d.gpa);
-            const ok = if (pid > 0) reap(pid) else true;
-            if (!ok) {
+            const code: ?u8 = if (pid > 0) reap(pid) else 0;
+            if ((code orelse 255) > 1)
+                log.warn("process {d} failed with code {?d}", .{ pid, code })
+            else
+                log.info("process {d} ended with code {?d}", .{ pid, code });
+            if (code != 0) {
                 cb.done(cb.context, &.{});
                 return;
             }
@@ -219,6 +220,18 @@ const linux_impl = if (builtin.os.tag == .linux) struct {
         exe: [*:0]const u8,
         argv: [:null]const ?[*:0]const u8,
     };
+
+    fn withoutLibraryPath(
+        arena: Allocator,
+        environ: []const ?[*:0]const u8,
+    ) Allocator.Error![:null]const ?[*:0]const u8 {
+        var kept: std.ArrayList(?[*:0]const u8) = .empty;
+        for (environ) |entry| {
+            const text = std.mem.span(entry orelse continue);
+            if (!std.mem.startsWith(u8, text, "LD_LIBRARY_PATH=")) try kept.append(arena, entry);
+        }
+        return kept.toOwnedSliceSentinel(arena, null);
+    }
 
     fn copyZ(arena: Allocator, parts: []const []const u8) Allocator.Error![:0]u8 {
         return std.mem.concatWithSentinel(arena, u8, parts, 0);
@@ -364,18 +377,18 @@ const linux_impl = if (builtin.os.tag == .linux) struct {
         }
     }
 
-    fn reap(pid: linux.pid_t) bool {
+    fn reap(pid: linux.pid_t) ?u8 {
         var info: linux.siginfo_t = undefined;
         @memset(std.mem.asBytes(&info), 0);
         while (true) {
             switch (linux.errno(linux.waitid(.PID, pid, &info, linux.W.EXITED, null))) {
                 .SUCCESS => {
                     const raw: u32 = @bitCast(info.fields.common.second.sigchld.status);
-                    return info.code == @backingInt(linux.CLD.EXITED) and
-                        @as(u8, @truncate(raw)) == 0;
+                    const exited = info.code == @backingInt(linux.CLD.EXITED);
+                    return if (exited) @truncate(raw) else null;
                 },
                 .INTR => continue,
-                else => return false,
+                else => return null,
             }
         }
     }
@@ -754,6 +767,39 @@ test "parseLines extracts non-empty newline separated paths" {
     try std.testing.expectEqualStrings("/tmp/one", out.items[0]);
     try std.testing.expectEqualStrings("/tmp/two", out.items[1]);
     try std.testing.expectEqualStrings("/tmp/three", out.items[2]);
+}
+
+test "a dialog program runs without LD_LIBRARY_PATH and a failed program gives no path" {
+    if (builtin.os.tag != .linux) return;
+    var state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer state.deinit();
+    const Sink = struct {
+        events: *loop.Loop,
+        count: usize = 0,
+        first: [2]u8 = @splat(0),
+
+        fn done(ctx: *anyopaque, paths: []const []const u8) void {
+            const s: *@This() = @ptrCast(@alignCast(ctx));
+            s.count = paths.len;
+            if (paths.len > 0) s.first = paths[0][0..2].*;
+            s.events.stop();
+        }
+    };
+    const given = [_]?[*:0]const u8{ "LD_LIBRARY_PATH=/b", "A=1" };
+    const environ = try linux_impl.withoutLibraryPath(state.allocator(), &given);
+    for ([_][*:0]const u8{ "echo \"/$A$LD_LIBRARY_PATH\"", "echo /2; exit 3" }, 0..) |script, nth| {
+        var raw: loop.Loop = try .init(std.testing.allocator, .{});
+        defer raw.deinit();
+        var dlg = Dialog.init(std.testing.allocator, loop.EventLoop.from(&raw));
+        defer dlg.deinit();
+        var sink: Sink = .{ .events = &raw };
+        const argv = [_:null]?[*:0]const u8{ "sh", "-c", script };
+        const cb: Callback = .{ .context = &sink, .done = Sink.done };
+        try std.testing.expect(dlg.spawnChild("/bin/sh", &argv, environ, cb));
+        try raw.run();
+        try std.testing.expectEqual(1 - nth, sink.count);
+        if (nth == 0) try std.testing.expectEqualStrings("/1", &sink.first);
+    }
 }
 
 test "linux dialog reads pipe paths on the event loop without threads" {

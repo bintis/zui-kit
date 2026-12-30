@@ -114,6 +114,7 @@ pub const Paint = struct {
     thumb_drag: bool = true,
     hide_lift: bool = false,
     hover_ink: ?Color = null,
+    press_fill: ?Color = null,
     disabled_alpha: ?f32 = null,
     blur: f32 = 0,
     backdrop_blur: f32 = 0,
