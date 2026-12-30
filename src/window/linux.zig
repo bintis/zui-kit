@@ -58,6 +58,28 @@ const Axis = struct {
     pending: bool = false,
 };
 
+pub const Shown = struct {
+    count: u32 = 0,
+    dropped: u32 = 0,
+    longest_ns: u64 = 0,
+    last_ns: u64 = 0,
+
+    fn add(s: *Shown, at_ns: u64) void {
+        if (at_ns == 0) {
+            s.dropped += 1;
+            return;
+        }
+        if (s.last_ns != 0) s.longest_ns = @max(s.longest_ns, at_ns -| s.last_ns);
+        s.last_ns = at_ns;
+        s.count += 1;
+    }
+
+    pub fn take(s: *Shown) Shown {
+        defer s.* = .{ .last_ns = s.last_ns };
+        return s.*;
+    }
+};
+
 const Commit = struct {
     feedback: ?*c.struct_wp_presentation_feedback = null,
     callback: ?*c.struct_wl_callback = null,
@@ -157,6 +179,8 @@ pub const Window = struct {
     input_ns: u64 = 0,
     commits: [4]Commit = @splat(.{}),
     commit_at: usize = 0,
+    shown: Shown = .{},
+    due_ns: u64 = 0,
     first_ns: u64 = 0,
 
     pub const Cursor = cursors.Cursor;
@@ -345,6 +369,10 @@ pub const Window = struct {
         if (win.hidden or (win.frame_wanted and delay_ms > 0)) return;
         win.frame_wanted = true;
         win.draw_now = win.draw_now or !win.mapped or win.frame_callback == null;
+        win.due_ns = if (win.draw_now and delay_ms > 0)
+            win.events.now() + delay_ms * std.time.ns_per_ms
+        else
+            0;
         if (win.draw_now) if (win.timer) |t| win.events.arm(t, delay_ms);
     }
 
@@ -709,6 +737,11 @@ fn deliver(win: *Window) void {
     }
     win.settle();
     if (win.frame_wanted and win.draw_now and win.sent_valid) {
+        const left_ns = win.due_ns -| win.events.now();
+        if (left_ns > 0) {
+            if (win.timer) |t| win.events.arm(t, loop.ceilMs(left_ns));
+            return;
+        }
         win.frame_wanted = false;
         win.draw_now = false;
         win.emitFrame();
@@ -771,7 +804,7 @@ fn global(win: *Window, registry: Registry, id: u32, iface: Name, version: u32) 
         win.seat_version = @min(version, 8);
         bind(&win.seat, registry, id, &c.wl_seat_interface, win.seat_version);
         _ = c.wl_seat_add_listener(win.seat, &seat_listener, win);
-    } else if (win.trace and equal(n, "wp_presentation")) {
+    } else if (equal(n, "wp_presentation")) {
         bind(&win.presentation, registry, id, &c.wp_presentation_interface, 1);
     } else if (equal(n, "wl_data_device_manager")) {
         bind(&win.clip.manager, registry, id, &c.wl_data_device_manager_interface, 1);
@@ -931,8 +964,9 @@ fn commitDropped(data: ?*anyopaque, feedback: Feedback) callconv(.c) void {
 
 fn writeShown(win: *Window, feedback: Feedback, shown: [2]u64) void {
     for (&win.commits) |*at| if (at.feedback == feedback) {
-        if (at.sent_ns != 0) std.debug.print("shown\tinput_ns={d}\tcommit_ns={d}\tcb_ns={d}" ++
-            "\tat_ns={d}\tflags={d}\n", .{
+        if (at.sent_ns != 0) win.shown.add(shown[0]);
+        if (win.trace and at.sent_ns != 0) std.debug.print("shown\tinput_ns={d}" ++
+            "\tcommit_ns={d}\tcb_ns={d}\tat_ns={d}\tflags={d}\n", .{
             at.input_ns, at.sent_ns, at.done_ns, shown[0], shown[1],
         });
         at.* = .{};
@@ -1327,6 +1361,33 @@ test "a draw-now request draws at once, also in the input turn; a plain request 
     win.draw_now = true;
     ready(&win, .{});
     try std.testing.expectEqual(@as(u32, 2), seen.count);
+}
+
+test "a delayed frame waits for its time also when other events come first" {
+    var clock: loop.ManualClock = .{};
+    var events = try loop.Loop.init(std.testing.allocator, .{ .clock = .{ .manual = &clock } });
+    defer events.deinit();
+    const Frames = struct {
+        fn event(context: *anyopaque, got: w.Event) void {
+            const count: *u32 = @ptrCast(@alignCast(context));
+            count.* += @intFromBool(got == .frame);
+        }
+    };
+    var seen: u32 = 0;
+    var win = try @import("../fixtures.zig").idleWindow(&events);
+    win.sink = .{ .context = &seen, .event = Frames.event };
+    win.live = true;
+    win.sent_valid = true;
+    win.requestFrame(4);
+    for (0..3) |_| deliver(&win);
+    try std.testing.expectEqual(@as(u32, 0), seen);
+    events.now_ns += 4 * std.time.ns_per_ms;
+    deliver(&win);
+    try std.testing.expectEqual(@as(u32, 1), seen);
+    win.requestFrame(4);
+    win.requestFrame(0);
+    deliver(&win);
+    try std.testing.expectEqual(@as(u32, 2), seen);
 }
 
 test "a delayed request with no frame callback arms the timer once and asks for no callback" {
