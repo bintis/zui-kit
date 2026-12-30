@@ -1346,13 +1346,9 @@ pub const Ctx = struct {
         if (at_pointer and shut and pointed.shown) c.l.pointed = .{};
         if (at_pointer and !shut) c.l.pointed.shown = true;
         if (shut) return;
-        var outer = n.parent;
-        while (outer != types.none and c.all[outer].widget != .popup) outer = c.all[outer].parent;
+        const outer = list.outerOf(c.all, i);
         const beside = outer != types.none and !at_pointer;
-        const on_row = beside and c.hover >= n.parent and c.hover < c.all[n.parent].end;
-        const idle = c.hover == types.none or c.hover == outer;
-        const kept = idle and c.sc.map.contains(hash(0, n.id));
-        if (beside and !on_row and !kept) return;
+        if (beside and !list.unfolds(c, i, outer)) return;
         const tied = beside or (absolute(n.style) and n.parent != types.none);
         const host = if (tied) c.boxes[n.parent].rect else at;
         const level = if (beside) host else at;
@@ -1506,13 +1502,10 @@ pub const Ctx = struct {
 
     fn unfolded(c: *Ctx, outer: u32, j: u32) bool {
         const n = &c.all[j];
-        const opener = &c.all[n.parent];
         const pointed = c.l.pointed;
-        if (pointed.scene == c.scene and pointed.key == hash(0, opener.id)) return false;
-        const on_row = c.hover >= n.parent and c.hover < opener.end;
-        const idle = c.hover == types.none or c.hover == outer;
-        const kept = idle and c.sc.map.contains(hash(0, n.id));
-        return n.widget.popup.open and (on_row or kept);
+        const key = hash(0, c.all[n.parent].id);
+        if (pointed.scene == c.scene and pointed.key == key) return false;
+        return n.widget.popup.open and list.unfolds(c, j, outer);
     }
 
     fn place(c: *Ctx, i: u32, target: Rect, pass: Pass) void {

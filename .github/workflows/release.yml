@@ -98,6 +98,13 @@ jobs:
             README.ja.md \
             README.zh-CN.md \
             "$stage/"
+          read -r zui hash <.zuiversion
+          url="https://github.com/bintis/zui/releases/download/v${zui}/zui-${zui}.tar.gz"
+          sed -i "s|\.path = \"\.\./zui\",|.url = \"${url}\", .hash = \"${hash}\",|" "$stage/build.zig.zon"
+          if ! grep -qF "$hash" "$stage/build.zig.zon" || grep -qF '"../' "$stage/build.zig.zon"; then
+            echo "::error::build.zig.zon of the archive does not name the zui release"
+            exit 1
+          fi
           tar -C dist -czf "zui-kit-${VERSION}.tar.gz" "zui-kit-${VERSION}"
           (cd dist && zip -rq "../zui-kit-${VERSION}.zip" "zui-kit-${VERSION}")
           sha256sum "zui-kit-${VERSION}.tar.gz" "zui-kit-${VERSION}.zip" > SHA256SUMS.txt

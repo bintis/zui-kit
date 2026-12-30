@@ -336,13 +336,14 @@ pub const Ring = struct {
         if (comptime !keeps) return never;
         const now_ns = units.clock(.MONOTONIC);
         const gap_ns: u64 = if (r.rested.swap(false, .acq_rel)) rest_gap_ns else idle_gap_ns;
-        const again = now_ns -| r.passed_ns >= gap_ns;
-        if (again) r.passed_ns = now_ns;
+        if (now_ns -| r.passed_ns >= gap_ns) for (&r.sources) |*source| {
+            const parts = source.parts.load(.acquire);
+            if (parts != 0) source.left, r.passed_ns = .{ parts, now_ns };
+        };
         var due_ns: u64 = never;
         for (&r.sources) |*source| {
             const parts = source.parts.load(.acquire);
             if (parts == 0) continue;
-            if (again) source.left = parts;
             while (source.left != 0) : (source.left -= 1) {
                 if (units.clock(.MONOTONIC) -| now_ns >= part_ns) return now_ns + look_ns;
                 const at: i64 = @as(i64, parts - source.left) * part_bytes;
@@ -770,6 +771,21 @@ test "the data thread asks for a whole font file in short steps and again at a l
     r.rested.store(true, .release);
     _ = r.readFiles();
     try testing.expect(r.passed_ns > passed_ns);
+}
+
+test "a step that ends in the first font file leaves the later files to the next steps" {
+    if (!keeps) return error.SkipZigTest;
+    const gpa = testing.allocator;
+    const r = try gpa.create(Ring);
+    defer gpa.destroy(r);
+    r.* = .{};
+    const parts: u32 = 1 << 14;
+    for (r.sources[0..2]) |*source| source.parts.store(parts, .release);
+    try testing.expect(r.readFiles() < r.passed_ns + idle_gap_ns);
+    try testing.expect(r.sources[0].left != 0);
+    try testing.expectEqual(parts, r.sources[1].left);
+    while (r.readFiles() != r.passed_ns + idle_gap_ns) {}
+    for (r.sources[0..2]) |*source| try testing.expectEqual(@as(u32, 0), source.left);
 }
 
 test "a full ring keeps the jobs of this frame and takes back an older waiting job" {

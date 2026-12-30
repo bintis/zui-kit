@@ -144,6 +144,7 @@ pub const Window = struct {
     frame_pending: bool = false,
     own_pending: bool = false,
     displayed: Displayed = if (world.on) .{} else 0,
+    turning: bool = false,
     frames: @import("../units.zig").FrameGate = .{},
     serial: u32 = 0,
     focused: bool = false,
@@ -366,6 +367,7 @@ pub const Window = struct {
     }
 
     pub fn requestFrame(win: *Window, delay_ms: u64) void {
+        win.turning = false;
         if (win.hidden or (win.frame_wanted and delay_ms > 0)) return;
         win.frame_wanted = true;
         win.draw_now = win.draw_now or !win.mapped or win.frame_callback == null;
@@ -419,7 +421,11 @@ pub const Window = struct {
     }
 
     fn emitFrame(win: *Window) void {
-        if (win.wl_surface) |s| if (win.frame_callback == null) {
+        const told_ns = win.frames.vsync_ns orelse 0;
+        const steady = win.turning and win.mapped;
+        const quiet = steady and win.events.now() -| told_ns < std.time.ns_per_s;
+        win.turning = false;
+        if (if (quiet) null else win.wl_surface) |s| if (win.frame_callback == null) {
             win.frame_callback = c.wl_surface_frame(s);
             _ = c.wl_callback_add_listener(win.frame_callback, &frame_listener, win);
             win.frame_pending = true;
@@ -661,12 +667,17 @@ pub const Window = struct {
         win.events.setInterest(&win.watcher, if (blocked) .read_write else .read);
     }
 
-    fn receive(win: *Window) bool {
+    pub fn told(win: *const Window) bool {
+        if (!win.live) return false;
         const linux = std.os.linux;
-        const d = win.display;
-        const fd = c.wl_display_get_fd(d);
+        const fd = c.wl_display_get_fd(win.display);
         var fds = [1]linux.pollfd{.{ .fd = fd, .events = linux.POLL.IN, .revents = 0 }};
-        if (linux.poll(&fds, fds.len, 0) == 1) {
+        return linux.poll(&fds, fds.len, 0) == 1;
+    }
+
+    fn receive(win: *Window) bool {
+        const d = win.display;
+        if (win.told()) {
             while (c.wl_display_prepare_read(d) != 0) {
                 if (c.wl_display_dispatch_pending(d) < 0) return false;
             }
@@ -1460,7 +1471,9 @@ test "an input that waits in the socket reaches the app before the frame that a 
     const id = c.wl_proxy_get_id(@ptrCast(win.pointer));
     const move = [_]u32{ id, (20 << 16) | 2, 7, 4 << 8, 5 << 8 };
     try std.testing.expectEqual(@sizeOf(@TypeOf(move)), linux.write(ends[1], @ptrCast(&move), 20));
+    try std.testing.expect(win.told());
     deliver(&win);
+    try std.testing.expect(!win.told());
     try std.testing.expectEqualSlices(Tag, &.{ .motion, .frame }, seen.tags[0..seen.count]);
     try std.testing.expectEqual([2]f32{ 4, 5 }, [2]f32{ win.x, win.y });
 }
@@ -1491,6 +1504,17 @@ test "a frame callback that comes just after a newer image waits for the callbac
         try std.testing.expectEqual(draws, win.draw_now);
         ownDone(&win, win.own_callback, 0);
         try std.testing.expect(win.draw_now and win.own_callback == null);
+    }
+    win.wl_surface = surface;
+    const now_ns = win.events.now();
+    for ([_]bool{ true, true, false }, [_]u64{ now_ns, 0, now_ns }) |turning, told_ns| {
+        win.turning, win.frames.vsync_ns = .{ turning, told_ns };
+        win.emitFrame();
+        const quiet = turning and told_ns != 0;
+        try std.testing.expectEqual(quiet, win.frame_callback == null);
+        try std.testing.expect(!win.turning);
+        if (win.frame_callback) |cb| c.wl_callback_destroy(cb);
+        win.frame_callback = null;
     }
 }
 

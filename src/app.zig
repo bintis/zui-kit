@@ -184,6 +184,7 @@ pub const Driver = struct {
     insets: [4]f32 = @splat(0),
     keyboard: units.Rect = .{},
     due_ns: u64 = never,
+    next_ns: u64 = 0,
     fed_ns: u64 = never,
     sent: [3]u64 = @splat(0),
     ends: [2]u64 = @splat(0),
@@ -249,12 +250,12 @@ pub const Driver = struct {
         errdefer events.removeTimer(d.release_timer.?);
         d.wake = try loop.Waker.create(gpa);
         errdefer d.wake.release();
-        try events.watch(&d.wake_watcher, d.wake.fd, .read, .init(d, decodeStep));
-        errdefer events.unwatch(&d.wake_watcher);
         const sink: window.Sink = .{ .context = d, .event = onEventCb };
         var shown = options.window;
         shown.trace = options.trace;
         d.window = try window.Window.open(gpa, events, shown, sink);
+        errdefer d.window.close();
+        try events.watch(&d.wake_watcher, d.wake.fd, .read, .init(d, decodeStep));
     }
 
     pub fn close(d: *Driver) void {
@@ -749,23 +750,25 @@ pub const Driver = struct {
         if (d.release_timer) |t| d.events.arm(t, ms);
     }
 
-    fn waken(d: *Driver, now: i64) ?i64 {
-        if (!d.ready) return null;
+    fn waken(d: *Driver) u64 {
+        if (!d.ready) return never;
         const mono = units.clock(.MONOTONIC);
         d.due_ns = @min(d.due_ns, d.painter.due_ns);
         if (d.painter.due_ns <= mono) d.interact.arrival, d.painter.due_ns = .{ true, never };
-        if (d.due_ns == never) return null;
-        if (d.due_ns > mono) return now + @as(i64, @intCast(loop.ceilMs(d.due_ns - mono)));
+        if (d.due_ns == never or d.due_ns > mono) return d.due_ns;
         d.due_ns = never;
         d.window.requestFrame(0);
-        return null;
+        const i = d.interact;
+        const calm = !d.stale and !i.stale and !i.arrival and i.hover_ns == 0;
+        if (@hasField(window.Window, "turning"))
+            d.window.turning = calm and d.painter.turns and !d.painter.moving();
+        return never;
     }
 
     pub fn timed(d: *Driver) void {
         const now = wallMs();
         var next: ?i64 = if (d.host.timed) |f| f(d.host.context, now) else null;
-        const woken = d.waken(now);
-        if (woken) |at| next = @min(next orelse at, at);
+        const woken_ns = d.waken();
         const due = d.tip_tracker.due_ms != 0 and now >= d.tip_tracker.due_ms;
         const theme = if (due) d.hostTheme() else null;
         const changed = if (due) d.tip_tracker.poll(
@@ -778,8 +781,10 @@ pub const Driver = struct {
         ) else false;
         const tip_due = d.tip_tracker.due_ms;
         if (tip_due != 0) next = @min(next orelse tip_due, tip_due);
-        if (next) |at| d.events.armAt(d.change_timer, if (woken != at) units.clock(.MONOTONIC) +|
-            @as(u64, @intCast(@max(1, at - now))) *| std.time.ns_per_ms else d.due_ns);
+        d.next_ns = if (next) |at| units.clock(.MONOTONIC) +|
+            @as(u64, @intCast(@max(1, at - now))) *| std.time.ns_per_ms else never;
+        const at_ns = @min(d.next_ns, woken_ns);
+        if (at_ns != never) d.events.armAt(d.change_timer, at_ns);
         d.tipped = d.tipped or changed;
         if (changed) d.window.requestFrame(0);
     }
@@ -999,7 +1004,11 @@ pub const Driver = struct {
         if (!i.takeArrival() and !whole) return d.settle(i.show(), begun, ns);
         if (d.decoder) |q| q.paint +%= 1;
         d.interact.texts.trimLayouts(384);
-        if (!whole) return d.settle(d.interact.paint(), begun, ns);
+        if (!whole) {
+            if (!d.painter.answers) d.painter.spare = d.window;
+            defer d.painter.spare = null;
+            return d.settle(d.interact.paint(), begun, ns);
+        }
         if (!d.arrange(style, ns)) return;
         if (pointer.parks(i) and !d.arrange(style, ns)) return;
         const rested = composes and d.wide_ns == i.input_ns and i.hover_ns == 0;
@@ -1200,9 +1209,11 @@ pub const Driver = struct {
         const turn_ns = if (d.painter.turns) paced_ns else never;
         const step_ns = @min(d.painter.shown.step_ns +| ns, turn_ns);
         if (!d.painter.moving()) d.due_ns = @min(d.due_ns, step_ns);
-        if (@min(d.due_ns, d.painter.due_ns) != never) d.events.armAt(d.change_timer, ns);
+        if (d.images.next != .motion) d.next_ns = ns;
+        const soon_ns = @min(d.due_ns, d.painter.due_ns);
+        if (soon_ns != never) d.events.armAt(d.change_timer, @max(ns, @min(soon_ns, d.next_ns)));
         const going = d.painter.moving() or @min(step_ns, d.painter.due_ns) != never;
-        d.text.fonts.releaseInked(going or again);
+        d.text.fonts.releaseInked(going or again or d.interact.down);
         d.restAgain(ns, going, again or late);
         if (again or d.retry()) {
             if (d.release_timer) |t| d.events.disarm(t);

@@ -781,6 +781,26 @@ pub fn hoverOf(l: *const layout.Layout, scene: u32, nodes: []const types.Node) u
     return indexOf(nodes, if (l.hover.scene == scene) l.hover.id else host);
 }
 
+pub fn outerOf(nodes: []const types.Node, n: u32) u32 {
+    var at = nodes[n].parent;
+    while (at != types.none and nodes[at].widget != .popup) at = nodes[at].parent;
+    return at;
+}
+
+pub fn unfolds(c: *const layout.Ctx, n: u32, outer: u32) bool {
+    const up = c.all[n].parent;
+    if (c.hover >= up and c.hover < c.all[up].end) return true;
+    const idle = c.hover == types.none or c.hover == outer;
+    return idle and c.sc.map.contains(layout.hash(0, c.all[n].id));
+}
+
+fn sideOpen(c: *const layout.Ctx, n: u32) ?bool {
+    const node = &c.all[n];
+    if (node.widget != .popup or !node.widget.popup.open) return null;
+    const outer = outerOf(c.all, n);
+    return if (outer == types.none) null else unfolds(c, n, outer);
+}
+
 pub const Settled = struct { base: u64 = 0, lit: u64 = 0 };
 
 pub fn settled(
@@ -814,19 +834,19 @@ pub fn settled(
     var still = true;
     var moves = sc.moves.valueIterator();
     while (moves.next()) |s| {
-        const tracks = s.layout.active ++ s.presence.active;
-        if (s.cpu or s.looped or s.opacity.active) return .{};
-        if (std.mem.indexOfScalar(bool, &tracks, true) != null) return .{};
-        still = still and !s.hover.active;
+        if (s.cpu or s.looped) return .{};
+        if (std.mem.indexOfScalar(bool, &s.layout.active, true) != null) return .{};
+        const enters = s.enters(now);
+        if (enters and (s.exiting or s.sent.opacity <= 0.001)) return .{};
+        still = still and !enters and !s.hover.active;
     }
     var fonts: u32 = 0;
     var c: layout.Ctx = undefined;
-    c.all, c.hover = .{ nodes, hoverOf(l, scene, nodes) };
+    c.sc, c.all, c.hover = .{ sc, nodes, hoverOf(l, scene, nodes) };
     sc.hover = c.hover;
     for (nodes, boxes, 0..) |*node, *box, n| {
         if (node.widget == .custom and node.widget.custom.measure != null) return .{};
-        const opened = node.widget == .popup and node.widget.popup.open;
-        if (opened) lit = layout.hash(lit, std.mem.asBytes(&c.hover));
+        if (sideOpen(&c, @intCast(n))) |on| lit = layout.hash(lit, std.mem.asBytes(&on));
         if (node.style.motion) |m| if (m.hover) |*h| if (c.hovered(@intCast(n), h.ancestor)) {
             lit = layout.hash(lit, std.mem.asBytes(&n));
         };
@@ -859,7 +879,11 @@ pub fn relight(
     c.l, c.sc, c.all, c.scene = .{ l, sc, nodes, scene };
     c.at_ns, c.now, c.hover = .{ at_ns, @as(f64, @floatFromInt(at_ns)) / 1e6, sc.hover };
     for ([_]bool{ false, true }) |go| for (nodes, 0..) |*node, n| {
-        if (node.widget == .popup and node.widget.popup.open) return false;
+        if (node.widget == .popup) {
+            const on = sideOpen(&c, @intCast(n)) orelse continue;
+            if (on != boxes[n].shown) return false;
+            continue;
+        }
         const m = node.style.motion orelse continue;
         const h = m.hover orelse continue;
         const s = sc.moves.getPtr(layout.hash(0, node.id)) orelse continue;
