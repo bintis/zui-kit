@@ -282,7 +282,7 @@ pub const State = struct {
             }
             if (h.opacity) |o| opacity *= o[0] + (o[1] - o[0]) * hv;
             for (&tone, [2]f32{ h.saturation, h.brightness }) |*v, lit| v.* = 1 + (lit - 1) * hv;
-            if (s.hovered) z = h.z_index;
+            if (s.hovered) z = @max(z, h.z_index);
         } else for (0..2) |a| {
             move[a] += @floatCast(pres[a]);
             scale[a] *= @floatCast(pres[a + 2]);

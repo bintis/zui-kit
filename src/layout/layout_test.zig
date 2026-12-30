@@ -1198,6 +1198,32 @@ test "a hover step moves the boxes as a whole layout does, a new layer asks for 
     try std.testing.expect(!list.relight(&both[0], 1, &all, held[0], 0));
 }
 
+test "a hover does not take a node below the layer of its paint" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var l: Layout = .{ .gpa = std.testing.allocator, .texts = undefined };
+    defer dropScenes(&l);
+    defer l.gpa.free(l.hover.id);
+    const reveal: types.Motion = .{ .hover = .{ .ancestor = true, .opacity = .{ 0, 1 } } };
+    const over: types.Paint = .{ .z_index = 1000 };
+    const shade: types.Style =
+        .{ .width = 200, .height = 40, .paint = &over, .motion = &reveal };
+    var all = [_]Node{
+        fixtures.node("bar", .container, &fixtures.plain),
+        fixtures.node("shade", .container, &shade),
+        fixtures.button("close"),
+    };
+    adopt(&all);
+    all[1].end = 3;
+    all[2].parent = 1;
+    for ([_]?[]const u8{ null, "close" }) |at| {
+        l.mark(&l.hover, 1, at);
+        const boxes = arranged(&l, arena.allocator(), &all);
+        try std.testing.expectEqual(1000, boxes[1].layer);
+        try std.testing.expectEqual(1000, boxes[2].layer);
+    }
+}
+
 test "a hover after a scroll in the built reach keeps the boxes, a farther scroll does not" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();

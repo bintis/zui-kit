@@ -35,6 +35,7 @@ pub const quiet_ns = 2 * std.time.ns_per_s;
 const look_ns = 3 * std.time.ns_per_ms;
 const never = std.math.maxInt(u64);
 const fault_step = 256;
+const widest: f32 = 16384;
 
 pub const Error = loop.AddTimerError || loop.WatchError || loop.InitError || window.Error;
 
@@ -386,19 +387,12 @@ pub const Driver = struct {
         d.window.requestFrame(0);
     }
 
-    pub fn fitWindow(
-        d: *Driver,
-        list: []const types.Node,
-        boxes: []const layout_module.Box,
-    ) void {
-        if (list.len == 0 or boxes.len < list.len) return;
-        var fit: @Vector(2, f32) = .{ 0, 0 };
-        for (boxes[1..], list[1..]) |b, n| if (n.parent == 0) {
-            fit = .{ @max(fit[0], b.rect.x + b.rect.w), @max(fit[1], b.rect.y + b.rect.h) };
-        };
-        const padded = fit + @as(@Vector(2, f32), list[0].style.padding);
-        const edge = @ceil(padded * @as(@Vector(2, f32), @splat(d.painter.zoom)));
-        d.window.resize(@intFromFloat(edge[0]), @intFromFloat(edge[1]));
+    pub fn fitWindow(d: *Driver, root: interact_module.Scene, ns: u64) bool {
+        const area, const zoom = .{ d.painter.area, d.painter.zoom };
+        const size = wantedSize(d.layout, d.frame_arena.allocator(), root, area, ns);
+        const w, const h = .{ @ceil(size.w * zoom - 0.001), @ceil(size.h * zoom - 0.001) };
+        d.window.resize(@intFromFloat(w), @intFromFloat(h));
+        return !std.meta.eql(area, d.painter.area);
     }
 
     pub fn applyDisplay(d: *Driver, display: Display) bool {
@@ -1064,6 +1058,8 @@ pub const Driver = struct {
                 d.host.close(d.host.context, .requested);
                 return false;
             }
+            if (d.fit_content and scenes.items.len != 0 and d.fitWindow(scenes.items[0], ns))
+                return d.arrange(style, ns);
             scenes.ensureUnusedCapacity(arena, 1) catch {
                 d.window.presented(false);
                 return false;
@@ -1087,10 +1083,6 @@ pub const Driver = struct {
             });
         }
         d.interact.setScenes(scenes.items);
-        if (d.fit_content and scenes.items.len != 0) {
-            const root = scenes.items[0];
-            if (root.id != overlays.scene_id) d.fitWindow(root.list, root.boxes);
-        }
         d.painter.theme = style.theme;
         d.painter.look = look;
         d.coverBelow();
@@ -1426,6 +1418,28 @@ pub const Driver = struct {
     }
 };
 
+fn wantedSize(
+    l: *layout_module.Layout,
+    arena: Allocator,
+    root: interact_module.Scene,
+    area: units.Rect,
+    ns: u64,
+) units.Rect {
+    var task: layout_module.Arrange = .{
+        .scene = root.id,
+        .list = root.list,
+        .area = .{ .w = widest, .h = 0 },
+        .now_ns = ns,
+        .placing = false,
+    };
+    var size = l.arrange(arena, task)[0].rect;
+    if (size.w >= widest) {
+        task.area.w = area.w;
+        size = l.arrange(arena, task)[0].rect;
+    }
+    return .{ .w = size.w, .h = if (size.h > 0) size.h else area.h };
+}
+
 fn lookOf(stage: *const @FieldType(paint.Painter, "stage"), given: tokens.Look) tokens.Look {
     const ready = if (comptime features.active.glass) stage.ready else true;
     if (given.material == .liquid and ready) return given;
@@ -1500,6 +1514,69 @@ test "a liquid look is flat with the standard motions until the glass pipeline i
     }
     try std.testing.expectEqualDeep(wet, lookOf(&stage, wet));
     try std.testing.expectEqualDeep(tokens.look.light, lookOf(&stage, tokens.look.light));
+}
+
+test "a window that fits its content gets the size of the content from each size before it" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var lay: layout_module.Layout = .{ .gpa = a, .texts = undefined };
+    defer lay.scratch.deinit();
+    const across: types.Style = .{ .row = true, .gap = 1, .padding = .{ 2, 2 } };
+    const down: types.Style = .{ .gap = 1, .padding = .{ 2, 2 } };
+    const left: types.Style = .{ .width = 300, .gap = 1 };
+    const bar: types.Style = .{ .full_width = true, .height = 64 };
+    const lyrics: types.Style = .{ .full_width = true, .min_height = 362, .grow = 1 };
+    const queue: types.Style = .{
+        .width = 320,
+        .full_width = true,
+        .height_percent = 100,
+        .min_height = 427,
+        .grow = 1000000,
+    };
+    const State = struct { lyrics: bool, queue: ?[2]f32, w: f32, h: f32 };
+    const both: State = .{ .lyrics = true, .queue = .{ 303, 2 }, .w = 625, .h = 431 };
+    const below: State = .{ .lyrics = false, .queue = .{ 2, 67 }, .w = 324, .h = 496 };
+    const alone: State = .{ .lyrics = true, .queue = null, .w = 304, .h = 431 };
+    const none: State = .{ .lyrics = false, .queue = null, .w = 304, .h = 68 };
+    for ([_]f32{ 1, 1.1, 1.25, 1.7, 2 }) |zoom| {
+        var area: units.Rect = .{ .w = 625, .h = 431 };
+        for ([_]State{ both, below, both, alone, both, below, none, alone, none, both }) |state| {
+            const root = if (state.lyrics) &across else &down;
+            var list: [5]types.Node = undefined;
+            var n: u32 = 0;
+            for (
+                [_]*const types.Style{ root, &left, &bar, &lyrics, &queue },
+                [_][]const u8{ "root", "left", "bar", "lyrics", "queue" },
+                [_]u32{ types.none, 0, 1, 1, 0 },
+                [_]bool{ true, true, true, state.lyrics, state.queue != null },
+            ) |style, id, parent, shown| if (shown) {
+                list[n] = fixtures.node(id, .container, style);
+                list[n].parent = parent;
+                n += 1;
+                list[n - 1].end = n;
+            };
+            list[0].end = n;
+            list[1].end = 3 + @as(u32, @intFromBool(state.lyrics));
+            const scene: interact_module.Scene = .{ .id = 1, .list = list[0..n], .boxes = &.{} };
+            for (0..2) |_| {
+                const size = wantedSize(&lay, a, scene, area, 0);
+                try fixtures.expectRect(.{ .w = state.w, .h = state.h }, size);
+                area.w = @ceil(size.w * zoom - 0.001) / zoom;
+                area.h = @ceil(size.h * zoom - 0.001) / zoom;
+            }
+            const task: layout_module.Arrange =
+                .{ .scene = 1, .list = scene.list, .area = area, .now_ns = 0 };
+            const spot = lay.arrange(a, task)[n - 1].rect;
+            const at = state.queue orelse continue;
+            try std.testing.expectEqual(at, [2]f32{ spot.x, spot.y });
+        }
+    }
+    const wide: types.Style = .{ .full_width = true, .height_percent = 100 };
+    const filled = [_]types.Node{fixtures.node("root", .container, &wide)};
+    const scene: interact_module.Scene = .{ .id = 1, .list = &filled, .boxes = &.{} };
+    const area: units.Rect = .{ .w = 625, .h = 431 };
+    try fixtures.expectRect(area, wantedSize(&lay, a, scene, area, 0));
 }
 
 test "a press, and a move in a motion, draws at once, frames wait, a press closes an overlay" {
