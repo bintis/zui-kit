@@ -90,6 +90,11 @@ pub const HeightCache = struct {
         return @floatCast(@max(0, sum));
     }
 
+    pub fn rowAt(self: *const HeightCache, index: u64) [2]f32 {
+        const at = self.prefix(index);
+        return .{ at, @max(0, self.prefix(index + 1) - at - self.gap) };
+    }
+
     pub fn totalExtent(self: *const HeightCache) f32 {
         if (self.count == 0) return 0;
         return @max(0, self.prefix(self.count) - self.gap);
@@ -172,6 +177,23 @@ pub fn visible(g: Geometry, from: f32, to: f32) [2]u64 {
     const first: u64 = @intFromFloat(@min(@floor(@max(0, from - g.head) / g.pitch), max_r));
     const last: u64 = @intFromFloat(@min(@ceil(@max(0, to - g.head) / g.pitch), max_r));
     return .{ @min(first *| g.cols, g.total), @min(last *| g.cols, g.total) };
+}
+
+pub fn rowsAt(e: *const layout.Entry, from: f32, to: f32) [2]u64 {
+    return if (e.heights.count != 0) e.heights.visible(from, to) else visible(e.geo, from, to);
+}
+
+fn startAt(e: *const layout.Entry, index: u64) f32 {
+    return if (e.heights.count != 0) e.heights.prefix(index) else start(e.geo, index);
+}
+
+pub fn shiftView(l: *const layout.Layout, e: *layout.Entry, by: f32) void {
+    const step = l.snap(by);
+    e.scroll[1] += step;
+    e.base[1] += step;
+    for (&e.reach[1]) |*edge| edge.* += step;
+    e.glide[1].from += step;
+    e.glide[1].to += step;
 }
 
 pub fn cover(
@@ -275,9 +297,9 @@ pub fn foresee(l: *layout.Layout, now_ns: u64) bool {
             layout.current(&to, now);
             to.scroll[1] = std.math.clamp(to.scroll[1], 0, to.limit[1]);
             layout.aim(&to, 1, now, e.dense);
-            const r = visible(e.geo, to.reach[1][0] + e.spans[0], to.reach[1][1] + e.spans[1]);
+            const r = rowsAt(e, to.reach[1][0] + e.spans[0], to.reach[1][1] + e.spans[1]);
             const eye = e.spans[2] + if (to.glide[1].active) to.base[1] else to.scroll[1];
-            e.rows = .{ .first = r[0], .end = r[1], .top = visible(e.geo, eye, eye)[0] };
+            e.rows = .{ .first = r[0], .end = r[1], .top = rowsAt(e, eye, eye)[0] };
             changed = changed or r[0] != old.first or r[1] != old.end;
         }
     };
@@ -289,7 +311,7 @@ pub fn eyed(l: *const layout.Layout, scene: u32, id: []const u8) ?[2]u64 {
     const e = sc.map.getPtr(layout.hash(0, id)) orelse return null;
     const by = sc.map.getPtr(e.under) orelse return null;
     if (e.rows == null or (by.glide[1].active and by.paused)) return null;
-    return visible(e.geo, by.scroll[1] + e.spans[0], by.scroll[1] + e.spans[1]);
+    return rowsAt(e, by.scroll[1] + e.spans[0], by.scroll[1] + e.spans[1]);
 }
 
 pub fn barRows(l: *const layout.Layout, scene: u32, id: []const u8, spot: ?f32) ?[2]u64 {
@@ -300,7 +322,7 @@ pub fn barRows(l: *const layout.Layout, scene: u32, id: []const u8, spot: ?f32) 
     if (e.rows == null or limit <= 0) return null;
     const far = if (by.scroll[1] + 1 < limit) limit else 0;
     const at = if (spot) |to| std.math.clamp(l.snap(to), 0, limit) else far;
-    return visible(e.geo, at + e.spans[0], at + e.spans[1]);
+    return rowsAt(e, at + e.spans[0], at + e.spans[1]);
 }
 
 pub fn noteRows(e: *layout.Entry, wl: *const types.WindowList) void {
@@ -314,7 +336,7 @@ fn completeAt(l: *const layout.Layout, scene: u32, key: u64, at: f32) bool {
     const sc = l.scenes.getPtr(scene) orelse return true;
     var entries = sc.map.valueIterator();
     while (entries.next()) |e| if (e.under == key) {
-        const r = visible(e.geo, at + e.spans[0] + slack, at + e.spans[1] - slack);
+        const r = rowsAt(e, at + e.spans[0] + slack, at + e.spans[1] - slack);
         if (r[0] < r[1] and (r[0] < e.have[0] or r[1] > e.have[1])) return false;
     };
     return true;
@@ -326,8 +348,8 @@ fn nearestTo(l: *const layout.Layout, scene: u32, key: u64, by: *const layout.En
     var entries = sc.map.valueIterator();
     while (entries.next()) |e| if (e.under == key) {
         const first, const end = e.have;
-        const top = start(e.geo, first + e.geo.cols - 1) + e.geo.head - e.spans[0];
-        const bottom = start(e.geo, end) + e.geo.head - e.spans[1];
+        const top = startAt(e, first + e.geo.cols - 1) + e.geo.head - e.spans[0];
+        const bottom = startAt(e, end) + e.geo.head - e.spans[1];
         if (first > 0) low = @max(low, top + 2 * slack);
         if (end < e.geo.total) high = @min(high, bottom - 2 * slack);
     };
