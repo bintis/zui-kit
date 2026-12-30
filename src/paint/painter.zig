@@ -114,6 +114,7 @@ pub const Painter = struct {
     icon_scale: f32 = 0,
     beyond: bool = false,
     begun_ns: u64 = 0,
+    lap_ns: u64 = 0,
     paint_cpu: u64 = 0,
     image: [3]u64 = @splat(0),
     changed: struct { usize, Rect } = .{ 0, .{} },
@@ -180,8 +181,12 @@ pub const Painter = struct {
         const lost = &p.lost_covers[0];
         lost.count, lost.first_ns, lost.told = .{ 0, std.math.maxInt(u64), false };
         p.begun_ns = units.clock(.MONOTONIC);
+        p.lap_ns = p.begun_ns;
         p.paint_cpu = units.clock(.THREAD_CPUTIME_ID);
-        work[8] -%= units.faults(.thread);
+        const use: units.ThreadUse = .now();
+        units.parts.saw(use.read);
+        units.parts.use = use;
+        work[8] -%= use.pages;
         p.covers_until_ns = if (p.answers) p.begun_ns + cover_wait_ns else 0;
         p.due_ns = std.math.maxInt(u64);
         for (damage) |rect| {
@@ -210,6 +215,11 @@ pub const Painter = struct {
         work[7] -%= units.clock(.THREAD_CPUTIME_ID);
         p.scene.end();
         work[7] +%= units.clock(.THREAD_CPUTIME_ID);
+        p.lap(.ends, 0);
+    }
+
+    pub fn lap(p: *Painter, at: @FieldType(units.Waited, "at"), scene: u32) void {
+        p.lap_ns = units.parts.wait(p.lap_ns, at, scene);
     }
 
     pub fn show(p: *Painter) void {
@@ -926,10 +936,13 @@ pub const Painter = struct {
         const from_ns = units.clock(.MONOTONIC);
         const most_ns: u64 = if (p.answers) cover_wait_ns else cover_wait_ns / 3;
         if (p.isShut(from_ns) or from_ns -| p.begun_ns >= most_ns) return false;
-        const file = pictures.BlockFile.find(p.gpa, path) orelse return false;
+        const found = pictures.BlockFile.find(p.gpa, path);
+        const found_ns = units.parts.wait(from_ns, .cover_open, 0);
+        const file = found orelse return false;
         defer file.end();
         const size = [2]u32{ file.shape.width, file.shape.height };
         const made = p.canvas.pictureRead(key, size, file.shape.levels, file) catch false;
+        _ = units.parts.wait(found_ns, .cover_copy, 0);
         if (!made) return false;
         work[3] += units.clock(.MONOTONIC) -| from_ns;
         return true;
@@ -970,7 +983,11 @@ pub const Painter = struct {
         var rest = std.mem.splitScalar(u8, keys, 0);
         var key = rest.first();
         if (dest.w <= 0 or dest.h <= 0) return p.canvas.atlas.pictureSize(key) != null;
-        const ready = p.canvas.pictureUse(key) != null or p.other(&rest, &key, dest);
+        const sends = p.canvas.atlas.textures.uploads.items.len != 0;
+        const from_ns = if (sends) units.clock(.MONOTONIC) else 0;
+        const held = p.canvas.pictureUse(key) != null;
+        if (sends) _ = units.parts.wait(from_ns, .cover_upload, 0);
+        const ready = held or p.other(&rest, &key, dest);
         if (ready) p.canvas.atlas.textures.keep(key, p.levels[p.top].home);
         p.watch(keys, dest, ready);
         work[6] += 1;

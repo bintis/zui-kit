@@ -206,8 +206,17 @@ pub const Laid = struct {
     scene: u32 = 0,
     why: enum { none, measured, fluid, moved, unsettled, changed, lit } = .none,
 };
+pub const Waited = struct {
+    at: enum { none, asks, nodes, ends, cover_open, cover_copy, cover_upload } = .none,
+    scene: u32 = 0,
+    took_us: u64 = 0,
+    since: [4]u64 = @splat(0),
+};
+const wait_least_us = 1000;
 pub const Parts = struct {
     laid: [8]Laid = @splat(.{}),
+    waits: [8]Waited = @splat(.{}),
+    use: ThreadUse = .{},
     due_ns: u64 = 0,
     at_ns: u64 = 0,
     seen: u64 = 0,
@@ -228,6 +237,24 @@ pub const Parts = struct {
             one.* = laid;
             return;
         };
+    }
+
+    pub fn wait(p: *Parts, from_ns: u64, at: @FieldType(Waited, "at"), scene: u32) u64 {
+        if (p.due_ns == 0) return from_ns;
+        const now_ns = clock(.MONOTONIC);
+        const took_us = (now_ns -| from_ns) / std.time.ns_per_us;
+        if (took_us < wait_least_us) return now_ns;
+        const use: ThreadUse = .now();
+        for (&p.waits) |*one| if (one.at == .none) {
+            one.* = .{ .at = at, .scene = scene, .took_us = took_us, .since = .{
+                use.cpu_us -| p.use.cpu_us,
+                use.pages -| p.use.pages,
+                use.turns[0] -| p.use.turns[0],
+                use.blocks -| p.use.blocks,
+            } };
+            break;
+        };
+        return now_ns;
     }
 
     fn enter(p: *Parts, phase: Phase) Phase {
@@ -347,6 +374,7 @@ pub const ThreadUse = struct {
     cpu_us: u64 = 0,
     pages: u64 = 0,
     read: u64 = 0,
+    blocks: u64 = 0,
     turns: [2]u64 = @splat(0),
 
     pub fn now() ThreadUse {
@@ -359,6 +387,7 @@ pub const ThreadUse = struct {
             .cpu_us = @intCast(seconds * std.time.us_per_s + usage.utime.usec + usage.stime.usec),
             .pages = @intCast(usage.minflt + usage.majflt),
             .read = @intCast(usage.majflt),
+            .blocks = @intCast(usage.inblock),
             .turns = .{ @intCast(usage.nvcsw), @intCast(usage.nivcsw) },
         };
     }
