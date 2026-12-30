@@ -4,8 +4,8 @@ const std = @import("std");
 const c = @import("text_c");
 const paint = @import("../paint/paint.zig");
 const Fonts = @import("fonts.zig").Fonts;
-const Face = @import("fonts.zig").Face;
-const Layout = @import("lines.zig").Layout;
+const lines = @import("lines.zig");
+const Layout = lines.Layout;
 const units = @import("../units.zig");
 const outlines = @import("outline.zig");
 const raster = @import("raster.zig");
@@ -37,7 +37,16 @@ const Page = struct {
     live: bool = true,
     drawn: u64 = 0,
 };
-const Item = struct { page: i16, quad: paint.Quad };
+
+const Own = struct {
+    count: u32 = 0,
+    waiting: u32 = 0,
+    unseen: u32 = 0,
+    running: u32 = 0,
+    gone: u32 = 0,
+    first_ns: u64 = std.math.maxInt(u64),
+    last_ns: u64 = 0,
+};
 
 pub const Atlas = struct {
     gpa: Allocator,
@@ -49,11 +58,11 @@ pub const Atlas = struct {
     near: [1024]struct { u64, Slot } = @splat(.{ 0, .{} }),
     pixels: std.ArrayList(u8) = .empty,
     outline: outlines.Outline = .{},
-    queue: std.ArrayList(Item) = .empty,
     quads: std.ArrayList(paint.Quad) = .empty,
     stamp: u64 = 1,
     torn: bool = false,
     spent: u64 = 0,
+    own: Own = .{},
     build: u64 = 1,
 
     pub fn deinit(a: *Atlas) void {
@@ -65,7 +74,6 @@ pub const Atlas = struct {
         a.slots.deinit(a.gpa);
         a.pixels.deinit(a.gpa);
         a.outline.deinit(a.gpa);
-        a.queue.deinit(a.gpa);
         a.quads.deinit(a.gpa);
     }
 
@@ -135,63 +143,113 @@ pub const Atlas = struct {
     }
 
     fn sized(a: *const Atlas, size: f32) u32 {
-        return @intFromFloat(size * a.painter.scale * 64 + 0.5);
+        return @intFromFloat(size * a.painter.scale * a.painter.swell.by[1] * 64 + 0.5);
     }
 
-    pub fn post(a: *Atlas, l: *const Layout, size: f32) void {
+    pub fn post(a: *Atlas, l: *const Layout, size: f32, soon: bool) void {
         const q = a.jobs orelse return;
         const size26 = a.sized(size);
-        for (l.glyphs) |g| {
+        if (l.stamp == a.stamp ^ (@as(u64, size26) << 40)) return;
+        const dots: lines.PGlyph = .{ .face = l.dots.face, .id = l.dots.id, .x = 0, .y = 0 };
+        for (0..l.glyphs.len + 1) |at| {
+            const g = if (at < l.glyphs.len) &l.glyphs[at] else &dots;
             const key = keyOf(g.face, g.id, size26);
-            if (a.near[@intCast(key >> 54)][0] == key) continue;
+            const spot = &a.near[@intCast(key >> 54)];
+            if (spot[0] == key and spot[1].page != -1) continue;
             const job = a.fonts.faces.items[g.face].job(g.id, size26) orelse continue;
+            if (spot[0] == key and q.glyphs.holds(spot[1].x, job.font.?, g.id, size26)) continue;
             const entry = a.slots.getOrPut(a.gpa, key) catch |err| {
                 log.warn("glyph posts stop early: {t}", .{err});
                 break;
             };
             if (!entry.found_existing) entry.value_ptr.* = .{};
             const held = entry.value_ptr;
-            if (held.page != -1 or q.glyphs.holds(held.x, job.font.?, g.id, size26))
-                continue;
-            held.x = q.glyphs.post(q.gpa, job) orelse break;
+            if (held.page != -1) continue;
+            if (!q.glyphs.holds(held.x, job.font.?, g.id, size26))
+                held.x = q.glyphs.post(q.gpa, job) orelse break;
+            spot.* = .{ key, .{ .x = held.x } };
         }
-        q.glyphs.kick(q.data.?);
+        q.glyphs.kick(q.data.?, soon);
     }
 
-    pub fn rest(a: *Atlas) void {
+    pub fn rest(a: *Atlas, keep: bool) void {
+        a.quads.clearAndFree(a.gpa);
+        if (keep) return;
         const q = a.jobs orelse return;
         q.glyphs.rest(q.gpa);
         var it = a.slots.iterator();
         while (it.next()) |s| if (s.value_ptr.page == -1) a.slots.removeByPtr(s.key_ptr);
+        units.fitMap(a.gpa, &a.slots);
     }
 
-    fn rasterize(a: *Atlas, face: *Face, id: u32, size: u32, hint: u16, own: bool) Slot {
+    fn rasterize(a: *Atlas, at: usize, id: u32, size: u32, hint: u16, own: bool) Slot {
         const was = units.meter.enter(.glyph);
         defer _ = units.meter.enter(was);
         a.fonts.inked = true;
-        const job = face.job(id, size);
-        if (job) |w| if (a.jobs) |q| if (q.glyphs.take(hint, w.font.?, id, size, own)) |j| {
-            if (j) |done| {
+        const face = &a.fonts.faces.items[at];
+        face.used = true;
+        if (face.job(id, size)) |w| if (a.jobs) |q| {
+            const asked = own and q.glyphs.holds(hint, w.font.?, id, size);
+            const held = q.glyphs.take(hint, w.font.?, id, size, own) catch {
+                a.own.running += @intFromBool(own);
+                return .{};
+            };
+            if (held) |done| {
                 units.note("new_glyphs");
                 defer q.glyphs.finish(q.gpa, hint);
+                if (done.box.w == 0) return .{ .page = -2 };
                 return a.store(done.box, false, done.pixels.?, done.box.w);
             }
-        } else |_| return .{};
+            if (asked) {
+                const left = &q.glyphs.jobs[hint - 1];
+                a.own.waiting += 1;
+                a.own.unseen += @intFromBool(left.asked_ns == 0);
+                a.own.first_ns = @min(a.own.first_ns, left.posted_ns);
+            } else a.own.gone += @intFromBool(own and hint != 0);
+        };
         if (!own) return .{};
         units.note("new_glyphs");
         units.note("own");
-        const begun = units.clock(.MONOTONIC);
-        defer a.spent += units.clock(.MONOTONIC) -| begun;
-        defer if (units.meter.on) {
-            units.work.own_ns += units.clock(.MONOTONIC) -| begun;
-        };
+        const use: units.ThreadUse = .now();
+        const from_ns = units.clock(.MONOTONIC);
+        const slot = a.render(at, id, size);
+        const own_ns = units.clock(.MONOTONIC) -| from_ns;
+        a.spent += own_ns;
+        a.own.count += 1;
+        a.own.last_ns = from_ns + own_ns;
+        paint.Painter.work[2] += own_ns;
+        const line = "an own glyph took {d} us, cpu {d}, {d} read: glyph {d}, size {d}, {s}";
+        if (own_ns > std.time.ns_per_ms) {
+            const now: units.ThreadUse = .now();
+            const spent = .{ own_ns / std.time.ns_per_us, now.cpu_us -| use.cpu_us };
+            log.info(line, spent ++ .{ now.read -| use.read, id, size, face.path });
+        }
+        if (units.meter.on) units.work.own_ns += own_ns;
+        return slot;
+    }
+
+    fn tell(a: *Atlas) void {
+        const o = a.own;
+        a.own = .{};
+        if (o.count == 0) return;
+        const us = std.time.ns_per_us;
+        const line = "{d} own glyphs of a paint took {d} us, last at {d} ns: " ++
+            "{d} of waiting jobs, {d} of them not looked at, {d} of running jobs, " ++
+            "{d} of jobs taken back before, oldest waiting job {d} us";
+        const age_us = (o.last_ns -| o.first_ns) / us;
+        const jobs = .{ o.waiting, o.unseen, o.running, o.gone, age_us };
+        log.info(line, .{ o.count, a.spent / us, o.last_ns } ++ jobs);
+    }
+
+    fn render(a: *Atlas, at: usize, id: u32, size: u32) Slot {
+        const face = &a.fonts.faces.items[at];
         if (face.outline) |font| {
             const library = a.fonts.library;
             const box = a.outline.raster(a.gpa, library, font, id, size, &a.pixels) orelse
                 return .{ .page = -2 };
             return a.store(box, false, a.pixels.items.ptr, box.w);
         }
-        const ft = face.ft;
+        const ft = (a.fonts.faceAt(at) orelse return .{ .page = -2 }).ft;
         var reduce: f32 = 1;
         if (face.scalable) {
             if (face.size != size) {
@@ -295,35 +353,51 @@ pub const Atlas = struct {
         };
     }
 
-    pub fn draw(a: *Atlas, l: *Layout, origin: [2]f32, size: f32, color: Color, ahead: bool) void {
+    pub fn draw(
+        a: *Atlas,
+        l: *Layout,
+        cut: ?lines.Cut,
+        origin: [2]f32,
+        size: f32,
+        color: Color,
+        ahead: bool,
+    ) void {
         const scale = a.painter.scale;
+        const pin, const by = .{ a.painter.swell.at, a.painter.swell.by };
         const build = a.painter.scene.textures.builds[a.painter.scene.index];
-        if (build != a.build) a.spent = 0;
+        if (build != a.build) {
+            a.tell();
+            a.spent = 0;
+        }
         a.build = build;
         const size26 = a.sized(size);
-        const glyphs = l.glyphs;
-        const stamp = a.stamp ^ (@as(u64, size26) << 40);
-        if (l.stamp != stamp or l.slots.len != glyphs.len) {
-            if (l.slots.len != glyphs.len) l.slots = a.gpa.alloc(Slot, glyphs.len) catch return;
+        const end = if (cut) |part| part.glyphs else l.glyphs.len;
+        const tail = if (cut) |part| part.tail else null;
+        const count = end + @intFromBool(tail != null);
+        const drawn_as: u64 = if (tail != null) count else 0;
+        const mark = (@as(u64, size26) << 40) ^ (drawn_as << 20);
+        const stamp = a.stamp ^ mark;
+        if (l.stamp != stamp or l.slots.len == 0) {
+            if (l.slots.len == 0) l.slots = a.gpa.alloc(Slot, l.glyphs.len + 1) catch return;
             var open: usize = 0;
             const spare = !ahead or a.spent < glyph_budget_ns;
-            for (0..3) |pass| if (pass == 0 or (open != 0 and spare)) for (0..glyphs.len) |step| {
+            for (0..3) |pass| if (pass == 0 or (open != 0 and spare)) for (0..count) |step| {
                 if (step == 0) open = 0;
-                const at = if (pass == 1) glyphs.len - 1 - step else step;
-                const g = &glyphs[at];
+                const at = if (pass == 1) count - 1 - step else step;
+                const g = if (at < end) &l.glyphs[at] else &tail.?;
                 const held = &l.slots[at];
                 if (pass != 0 and held.page != -1) continue;
                 const key = keyOf(g.face, g.id, size26);
                 const spot = &a.near[@intCast(key >> 54)];
-                held.* = if (spot[0] == key) spot[1] else blk: {
+                held.* = if (spot[0] == key and spot[1].page != -1) spot[1] else blk: {
                     const entry = a.slots.getOrPut(a.gpa, key) catch break :blk .{ .page = -2 };
                     if (!entry.found_existing) entry.value_ptr.* = .{};
                     const old = entry.value_ptr;
                     const made = if (old.page != -1) old.* else made: {
-                        const face = a.fonts.faceAt(g.face) orelse break :blk .{ .page = -2 };
                         const own = pass == 1 and (!ahead or a.spent < glyph_budget_ns);
-                        if (pass == 2 and !ahead) if (a.jobs) |q| q.glyphs.wait(old.x);
-                        break :made a.rasterize(face, g.id, size26, old.x, own);
+                        const drawn = a.rasterize(g.face, g.id, size26, old.x, own);
+                        if (drawn.page != -1 or pass != 2 or ahead) break :made drawn;
+                        break :made a.rasterize(g.face, g.id, size26, 0, true);
                     };
                     if (made.page == -1) break :blk made;
                     a.slots.getPtr(key).?.* = made;
@@ -333,44 +407,44 @@ pub const Atlas = struct {
                 open += @intFromBool(held.page == -1);
                 if (held.page >= 0) a.pages.items[@intCast(held.page)].drawn = a.build;
             };
-            const kept = a.stamp ^ (@as(u64, size26) << 40) == stamp and open == 0;
+            const kept = a.stamp ^ mark == stamp and open == 0;
             a.torn = a.torn or !kept;
             l.stamp = if (kept) stamp else 0;
-            if (open != 0 and !spare) return a.post(l, size);
+            if (open != 0 and !spare) return a.post(l, size, true);
         }
-        a.queue.clearRetainingCapacity();
-        a.queue.ensureTotalCapacity(a.gpa, glyphs.len) catch return;
         var home: i16 = -1;
         var mixed = false;
-        for (glyphs, l.slots) |g, slot| {
+        for (l.slots[0..count]) |slot| {
             if (slot.page < 0) continue;
-            const gx = @round((origin[0] + g.x) * scale);
-            const gy = @round((origin[1] + g.y) * scale);
-            const quad: paint.Quad = .{
-                .dest = .{
-                    .x = (gx + @as(f32, @floatFromInt(slot.left))) / scale,
-                    .y = (gy - @as(f32, @floatFromInt(slot.top))) / scale,
-                    .w = @as(f32, @floatFromInt(slot.w)) / scale,
-                    .h = @as(f32, @floatFromInt(slot.h)) / scale,
-                },
-                .source = .{
-                    .x = @floatFromInt(slot.x),
-                    .y = @floatFromInt(slot.y),
-                    .w = @floatFromInt(slot.w),
-                    .h = @floatFromInt(slot.h),
-                },
-            };
             mixed = mixed or (home != -1 and home != slot.page);
             home = slot.page;
-            a.queue.appendAssumeCapacity(.{ .page = slot.page, .quad = quad });
         }
         if (home < 0) return;
-        a.quads.ensureTotalCapacity(a.gpa, a.queue.items.len) catch return;
+        a.quads.ensureTotalCapacity(a.gpa, count) catch return;
         for (a.pages.items, 0..) |*page, index| {
             if (!page.live or (!mixed and index != home)) continue;
             a.quads.clearRetainingCapacity();
-            for (a.queue.items) |item| {
-                if (item.page == index) a.quads.appendAssumeCapacity(item.quad);
+            for (l.slots[0..count], 0..) |slot, at| {
+                if (slot.page != index) continue;
+                const g = if (at < end) &l.glyphs[at] else &tail.?;
+                const gx = @round((pin[0] + (origin[0] + g.x - pin[0]) * by[1]) * scale);
+                const gy = @round((pin[1] + (origin[1] + g.y - pin[1]) * by[1]) * scale);
+                const left = (gx + @as(f32, @floatFromInt(slot.left))) / scale;
+                const top = (gy - @as(f32, @floatFromInt(slot.top))) / scale;
+                a.quads.appendAssumeCapacity(.{
+                    .dest = .{
+                        .x = pin[0] + (left - pin[0]) / by[0],
+                        .y = pin[1] + (top - pin[1]) / by[1],
+                        .w = @as(f32, @floatFromInt(slot.w)) / scale / by[0],
+                        .h = @as(f32, @floatFromInt(slot.h)) / scale / by[1],
+                    },
+                    .source = .{
+                        .x = @floatFromInt(slot.x),
+                        .y = @floatFromInt(slot.y),
+                        .w = @floatFromInt(slot.w),
+                        .h = @floatFromInt(slot.h),
+                    },
+                });
             }
             if (a.quads.items.len == 0) continue;
             page.used = true;
@@ -431,21 +505,21 @@ test "the render thread leaves a glyph to its waiting or running job and rasters
     var q: paint.decoder.Queue = .{ .gpa = gpa };
     var a: Atlas = .{ .gpa = gpa, .painter = undefined, .fonts = &f, .jobs = &q };
     const hint = q.glyphs.post(gpa, face.job(1, 26 * 64).?).?;
-    try std.testing.expectEqual(@as(i16, -1), a.rasterize(face, 1, 26 * 64, hint, false).page);
+    try std.testing.expectEqual(@as(i16, -1), a.rasterize(index, 1, 26 * 64, hint, false).page);
     try std.testing.expect(q.glyphs.holds(hint, font, 1, 26 * 64));
     q.glyphs.states[hint - 1].store(raster.running, .release);
     for ([_]bool{ false, true }) |own| {
-        try std.testing.expectEqual(@as(i16, -1), a.rasterize(face, 1, 26 * 64, hint, own).page);
+        try std.testing.expectEqual(@as(i16, -1), a.rasterize(index, 1, 26 * 64, hint, own).page);
         try std.testing.expectEqual(raster.running, q.glyphs.states[hint - 1].load(.acquire));
     }
     try std.testing.expect(q.glyphs.holds(hint, font, 1, 26 * 64));
     q.glyphs.states[hint - 1].store(raster.free, .release);
-    try std.testing.expectEqual(@as(i16, -1), a.rasterize(face, 2, 26 * 64, 0, false).page);
+    try std.testing.expectEqual(@as(i16, -1), a.rasterize(index, 2, 26 * 64, 0, false).page);
     try std.testing.expectEqual(@as(usize, 0), a.pixels.items.len);
     q.glyphs.close(gpa);
 }
 
-test "a draw takes each glyph from the job of its text, makes none itself and keeps the look" {
+test "a draw takes each glyph and the dots of a cut text from its job, also after a rest" {
     const testing = std.testing;
     const gpa = testing.allocator;
     const loop = @import("loop");
@@ -467,17 +541,25 @@ test "a draw takes each glyph from the job of its text, makes none itself and ke
     const was = units.meter.on;
     defer units.meter.on = was;
     units.meter.on = true;
-    var looks: [4][]const u8 = undefined;
+    var looks: [5][]const u8 = undefined;
     for ([_]bool{ false, true }) |helped| {
         const t = try @import("layout.zig").Text.open(gpa, &painter);
         defer t.close();
         var q: paint.decoder.Queue = .{ .gpa = gpa, .data = loop.WakerRef.from(waker) };
         if (helped) t.atlas.jobs = &q;
-        for ([_][]const u8{ "B", "l", "u", "e" }, &looks) |letter, *look| {
-            if (t.measure(letter, 500, &.{})[0] == 0) return error.SkipZigTest;
+        for ([_][]const u8{ "B", "l", "u", "e", "Blue" }, &looks, 0..) |letter, *look, at| {
+            const style: @import("text.zig").Style = .{ .wrap = at % 2 == 1 };
+            const room: units.Rect = .{ .w = 500, .h = 40 };
+            const wide = t.measure(letter, 500, &style)[0];
+            if (wide == 0) return error.SkipZigTest;
+            t.trim(false);
+            t.foreseen = t.turn;
+            t.postAs(0, letter, room, &style);
+            const held = t.layouts.count();
             _ = q.glyphs.serve(gpa, null, &q);
             _ = units.takeWork();
-            t.draw(letter, .{ .w = 500, .h = 40 }, &.{});
+            t.draw(letter, .{ .w = if (at == 4) wide - 1 else 500, .h = 40 }, &style);
+            try testing.expectEqual(held, t.layouts.count());
             const work = units.takeWork();
             const own: u64 = @intFromBool(!helped);
             try testing.expectEqual([2]u64{ 1, own }, [2]u64{ work.new_glyphs, work.own });

@@ -107,6 +107,7 @@ fn resolveFeatures(b: *Build) *Build.Step.Options {
     };
     const opts = b.addOptions();
     opts.addOption(bool, "lean", profile == .minimal);
+    opts.addOption(bool, "world", false);
     opts.addOption(u32, "rest_ms", b.option(u32, "rest_ms", "Rest delay in ms") orelse 500);
     inline for (@typeInfo(FeatureFlags).@"struct".field_names) |name| {
         const val = b.option(bool, name, "Enable " ++ name ++ " component") orelse

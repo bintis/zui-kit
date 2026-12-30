@@ -4,6 +4,7 @@ const std = @import("std");
 const loop = @import("loop");
 const objc = @import("objc");
 const api = @import("window.zig");
+const world = @import("world.zig");
 const units = @import("../units.zig");
 const apple_text = @import("apple_text.zig");
 const input = @import("uikit_input.zig");
@@ -282,6 +283,12 @@ pub const Window = struct {
     input_delegate: Id = null,
     text_tokenizer: Id = null,
 
+    pub const Cursor = world.part.Cursor;
+    pub const makeCursor = world.part.makeCursor;
+    pub const setCursorImage = world.part.setCursorImage;
+    pub const freeCursor = world.part.freeCursor;
+    pub const confine = world.part.confine;
+
     pub fn open(
         gpa: std.mem.Allocator,
         events: loop.EventLoop,
@@ -428,21 +435,9 @@ pub const Window = struct {
 
     pub fn setCursor(_: *Window, _: api.CursorShape) void {}
 
-    pub const Cursor = void;
-
-    pub fn makeCursor(_: *Window, _: *const api.CursorImage) ?Cursor {
-        return null;
-    }
-
-    pub fn setCursorImage(_: *Window, _: Cursor) void {}
-
-    pub fn freeCursor(_: *Window, _: Cursor) void {}
-
     pub fn applyCursor(_: *Window) void {}
 
     pub fn setMinSize(_: *Window, _: u32, _: u32) void {}
-
-    pub fn confine(_: *Window, _: bool) void {}
 
     pub fn setMaximizeRect(_: *Window, _: ?[4]f32, _: bool) void {}
 

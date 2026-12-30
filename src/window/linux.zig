@@ -11,9 +11,10 @@ const w = @import("window.zig");
 const appearance_mod = @import("appearance.zig");
 const keyboard = @import("keyboard.zig");
 const clipboard = @import("clipboard.zig");
-const cursors = @import("cursor.zig");
 const input_method = @import("input_method.zig");
 const panel = @import("panel.zig");
+const world = @import("world.zig");
+const engine = world.part;
 
 fn ignore() callconv(.c) void {}
 
@@ -58,64 +59,6 @@ const Axis = struct {
     pending: bool = false,
 };
 
-pub const Displayed = struct {
-    count: u32 = 0,
-    dropped: u32 = 0,
-    direct: u32 = 0,
-    longest_ns: u64 = 0,
-    wait_ns: u64 = 0,
-    last_ns: u64 = 0,
-
-    fn add(s: *Displayed, at_ns: u64, sent_ns: u64, flags: u64) void {
-        if (at_ns == 0) {
-            s.dropped += 1;
-            return;
-        }
-        if (s.last_ns != 0) s.longest_ns = @max(s.longest_ns, at_ns -| s.last_ns);
-        s.last_ns = at_ns;
-        s.wait_ns = @max(s.wait_ns, at_ns -| sent_ns);
-        s.direct += @intFromBool(flags & c.WP_PRESENTATION_FEEDBACK_KIND_ZERO_COPY != 0);
-        s.count += 1;
-    }
-
-    pub fn take(s: *Displayed) Displayed {
-        defer s.* = .{ .last_ns = s.last_ns };
-        return s.*;
-    }
-};
-
-pub const Pointed = struct {
-    count: u32 = 0,
-    cursors: u32 = 0,
-    late: u32 = 0,
-    latest_ms: u32 = 0,
-    holes: u32 = 0,
-    longest_ms: u32 = 0,
-    last_ms: u32 = 0,
-
-    const late_ms = 8;
-    const still_ms = 150;
-
-    fn add(s: *Pointed, sent_ms: u32, now_ms: u32) void {
-        const late_by = now_ms -% sent_ms;
-        const known = late_by < std.math.maxInt(u32) / 2;
-        s.latest_ms = if (known) @max(s.latest_ms, late_by) else s.latest_ms;
-        s.late += @intFromBool(known and late_by >= late_ms);
-        const gap_ms = sent_ms -% s.last_ms;
-        if (s.last_ms != 0 and gap_ms < still_ms) {
-            s.holes += @intFromBool(gap_ms >= late_ms);
-            s.longest_ms = @max(s.longest_ms, gap_ms);
-        }
-        s.last_ms = sent_ms;
-        s.count += 1;
-    }
-
-    pub fn take(s: *Pointed) Pointed {
-        defer s.* = .{ .last_ms = s.last_ms };
-        return s.*;
-    }
-};
-
 const Commit = struct {
     feedback: ?*c.struct_wp_presentation_feedback = null,
     callback: ?*c.struct_wl_callback = null,
@@ -123,6 +66,11 @@ const Commit = struct {
     sent_ns: u64 = 0,
     done_ns: u64 = 0,
 };
+
+const Displayed = if (world.on) engine.Displayed else u64;
+const Pointed = if (world.on) engine.Pointed else u32;
+const Step = enum { size, screen };
+const steps: [2]Step = if (world.on) .{ .screen, .size } else .{ .size, .screen };
 
 pub const Window = struct {
     gpa: std.mem.Allocator,
@@ -137,6 +85,7 @@ pub const Window = struct {
     app_id: []u8 = &.{},
     title: []u8 = &.{},
     hidden: bool = false,
+    leaving: bool = false,
     registry: ?*c.struct_wl_registry = null,
     compositor: ?*c.struct_wl_compositor = null,
     shm: ?*c.struct_wl_shm = null,
@@ -149,15 +98,12 @@ pub const Window = struct {
     cursor_manager: ?*c.struct_wp_cursor_shape_manager_v1 = null,
     cursor_device: ?*c.struct_wp_cursor_shape_device_v1 = null,
     cursor_shape: w.CursorShape = .default,
-    cursor: cursors.State = .{},
-    constraints: ?*c.struct_zwp_pointer_constraints_v1 = null,
-    confined: ?*c.struct_zwp_confined_pointer_v1 = null,
-    confine_wanted: bool = false,
-    pointer_serial: u32 = 0,
+    pointed: Pointed = if (world.on) .{} else 0,
     layer_shell: ?*c.struct_zwlr_layer_shell_v1 = null,
     effects: ?*c.struct_ext_background_effect_manager_v1 = null,
     effect: ?*c.struct_ext_background_effect_surface_v1 = null,
     blur_offered: bool = false,
+    covers: bool = false,
     base: ?*c.struct_xdg_wm_base = null,
     seat: ?*c.struct_wl_seat = null,
     layer_version: u32 = 0,
@@ -194,7 +140,10 @@ pub const Window = struct {
     sent_valid: bool = false,
     sent: w.Size = .{ .width = 0, .height = 0, .scale = 1 },
     frame_callback: ?*c.struct_wl_callback = null,
+    own_callback: ?*c.struct_wl_callback = null,
     frame_pending: bool = false,
+    own_pending: bool = false,
+    displayed: Displayed = if (world.on) .{} else 0,
     frames: @import("../units.zig").FrameGate = .{},
     serial: u32 = 0,
     focused: bool = false,
@@ -215,12 +164,14 @@ pub const Window = struct {
     input_ns: u64 = 0,
     commits: [4]Commit = @splat(.{}),
     commit_at: usize = 0,
-    displayed: Displayed = .{},
-    pointed: Pointed = .{},
-    due_ns: u64 = 0,
     first_ns: u64 = 0,
+    asked_ns: u64 = 0,
 
-    pub const Cursor = cursors.Cursor;
+    pub const Cursor = engine.Cursor;
+    pub const makeCursor = engine.makeCursor;
+    pub const setCursorImage = engine.setCursorImage;
+    pub const freeCursor = engine.freeCursor;
+    pub const confine = engine.confine;
 
     pub fn open(
         gpa: std.mem.Allocator,
@@ -229,12 +180,7 @@ pub const Window = struct {
         sink: w.Sink,
     ) w.Error!*Window {
         const display = c.wl_display_connect(null) orelse return error.Unavailable;
-        const os = std.os.linux;
-        var turn: os.sched_attr = .{};
-        const fair = os.sched_getattr(0, &turn, turn.size, 0) == 0 and
-            turn.policy == @backingInt(os.SCHED.Mode.NORMAL);
-        turn.runtime = 100 * std.time.ns_per_us;
-        if (fair) _ = os.sched_setattr(0, &turn, 0);
+        units.shortTurns();
         const win = gpa.create(Window) catch |err| {
             c.wl_display_disconnect(display);
             return err;
@@ -295,6 +241,7 @@ pub const Window = struct {
         const cb = loop.SourceCallback.init(win, ready);
         events.watch(&win.watcher, fd, .read, cb) catch return error.Unavailable;
         win.live = true;
+        if (options.panel and options.hidden) panel.rehearse(win);
         win.kick();
         return win;
     }
@@ -308,10 +255,8 @@ pub const Window = struct {
         clipboard.deinit(win);
         input_method.deinit(win);
         panel.deinit(win);
-        cursors.deinit(win);
+        if (world.on) engine.deinit(win);
         if (win.token) |t| c.xdg_activation_token_v1_destroy(t);
-        if (win.confined) |held| c.zwp_confined_pointer_v1_destroy(held);
-        if (win.constraints) |m| c.zwp_pointer_constraints_v1_destroy(m);
         if (win.cursor_device) |d| c.wp_cursor_shape_device_v1_destroy(d);
         if (win.cursor_manager) |m| c.wp_cursor_shape_manager_v1_destroy(m);
         if (win.effect) |e| c.ext_background_effect_surface_v1_destroy(e);
@@ -321,6 +266,7 @@ pub const Window = struct {
         if (win.toplevel) |t| c.xdg_toplevel_destroy(t);
         if (win.xdg_surface) |x| c.xdg_surface_destroy(x);
         if (win.frame_callback) |f| c.wl_callback_destroy(f);
+        if (win.own_callback) |f| c.wl_callback_destroy(f);
         for (win.commits) |at| if (at.feedback) |f| c.wp_presentation_feedback_destroy(f);
         if (win.presentation) |p| c.wp_presentation_destroy(p);
         if (win.wl_surface) |s| c.wl_surface_destroy(s);
@@ -341,28 +287,31 @@ pub const Window = struct {
     }
 
     pub fn hide(win: *Window) void {
-        if (win.hidden or win.dead) return;
+        if (win.dead or (win.hidden and !win.leaving)) return;
+        win.leaving = !win.hidden and !win.panel_mode;
         win.hidden = true;
-        win.configured = false;
+        if (win.leaving) return win.kick();
+        win.configured = win.panel_mode and !win.popup.drawn and win.configured;
         win.mapped = false;
         win.first_ns = 0;
         win.sent_valid = false;
         win.frame_wanted = false;
         win.draw_now = false;
-        win.frame_pending = false;
+        win.frame_pending, win.own_pending = .{ false, false };
         win.presentation_set = false;
         if (win.wl_surface) |s| {
             if (win.decoration) |d| c.zxdg_toplevel_decoration_v1_destroy(d);
             if (win.toplevel) |t| c.xdg_toplevel_destroy(t);
             if (win.xdg_surface) |x| c.xdg_surface_destroy(x);
             if (win.frame_callback) |f| c.wl_callback_destroy(f);
+            if (win.own_callback) |f| c.wl_callback_destroy(f);
             c.wl_surface_attach(s, null, 0, 0);
             c.wl_surface_commit(s);
         }
         win.decoration = null;
         win.toplevel = null;
         win.xdg_surface = null;
-        win.frame_callback = null;
+        win.frame_callback, win.own_callback = .{ null, null };
         if (win.wl_surface == null) return;
         win.kick();
         win.focus_settled = false;
@@ -370,7 +319,9 @@ pub const Window = struct {
             .resizable = win.resizable,
             .decorations = win.decorations,
             .fullscreen = win.fullscreen_requested,
-        }) else panel.create(win, win.popup.output) catch {};
+        }) else if (win.popup.drawn or win.popup.layer == null) {
+            panel.create(win, win.popup.output) catch {};
+        }
         win.flush();
         keyboard.lost(win);
     }
@@ -382,8 +333,20 @@ pub const Window = struct {
             win.flush();
         }
         win.hidden = false;
+        win.leaving = false;
         win.draw_now = true;
         win.kick();
+    }
+
+    pub fn rehearseKeys(win: *Window) void {
+        const state = win.kb.state orelse return;
+        win.focused = true;
+        win.emit(.{ .focus = true });
+        _ = c.xkb_state_update_mask(state, 0, 0, 0, 0, 0, 0);
+        for ([_]Name{ "Shift", "Control", "Mod1", "Mod4" }) |name| {
+            _ = c.xkb_state_mod_name_is_active(state, name, 8);
+        }
+        keyboard.lost(win);
     }
 
     pub fn size(win: *const Window) w.Size {
@@ -406,7 +369,7 @@ pub const Window = struct {
         if (win.hidden or (win.frame_wanted and delay_ms > 0)) return;
         win.frame_wanted = true;
         win.draw_now = win.draw_now or !win.mapped or win.frame_callback == null;
-        win.due_ns = if (win.draw_now and delay_ms > 0)
+        if (world.on) win.displayed.due_ns = if (win.draw_now and delay_ms > 0)
             win.events.now() + delay_ms * std.time.ns_per_ms
         else
             0;
@@ -422,11 +385,22 @@ pub const Window = struct {
         }
         if (win.frame_pending) {
             win.frame_pending = false;
+            win.asked_ns = if (committed) units.clock(.MONOTONIC) else 0;
             if (!committed) {
                 if (win.frame_callback) |cb| c.wl_callback_destroy(cb);
                 win.frame_callback = null;
             }
         }
+        if (win.own_pending and !committed) {
+            c.wl_callback_destroy(win.own_callback);
+            win.own_callback = null;
+        }
+        win.own_pending = false;
+        if (committed) if (world.on) {
+            win.displayed.image_ns = units.clock(.MONOTONIC);
+        } else {
+            win.displayed = units.clock(.MONOTONIC);
+        };
         if (win.wl_surface == null) return;
         if (committed) {
             const first = !win.hidden and !win.mapped and win.first_ns == 0;
@@ -435,8 +409,7 @@ pub const Window = struct {
                 c.wl_surface_attach(win.wl_surface, null, 0, 0);
                 c.wl_surface_commit(win.wl_surface);
             } else if (win.panel_mode and !win.popup.drawn) {
-                win.popup.drawn = true;
-                panel.sync(win);
+                panel.appear(win);
             }
             win.flush();
         }
@@ -446,10 +419,14 @@ pub const Window = struct {
     }
 
     fn emitFrame(win: *Window) void {
-        if (win.frame_callback == null) if (win.wl_surface) |s| {
+        if (win.wl_surface) |s| if (win.frame_callback == null) {
             win.frame_callback = c.wl_surface_frame(s);
             _ = c.wl_callback_add_listener(win.frame_callback, &frame_listener, win);
             win.frame_pending = true;
+        } else if (win.own_callback == null) {
+            win.own_callback = c.wl_surface_frame(s);
+            _ = c.wl_callback_add_listener(win.own_callback, &own_listener, win);
+            win.own_pending = true;
         };
         if (win.presentation != null and win.wl_surface != null) win.follow();
         win.emit(.{ .frame = win.events.now() });
@@ -473,16 +450,32 @@ pub const Window = struct {
         if (win.effect) |effect| c.ext_background_effect_surface_v1_destroy(effect);
         win.effect = null;
         if (wanted) {
-            const whole = c.wl_compositor_create_region(win.compositor);
+            const whole = win.endless();
             defer c.wl_region_destroy(whole);
-            const edge = std.math.maxInt(i32);
-            c.wl_region_add(whole, 0, 0, edge, edge);
             win.effect = c.ext_background_effect_manager_v1_get_background_effect(manager, target);
             c.ext_background_effect_surface_v1_set_blur_region(win.effect, whole);
         }
         c.wl_surface_commit(target);
         win.flush();
         return win.blur_offered;
+    }
+
+    fn endless(win: *Window) ?*c.struct_wl_region {
+        const region = c.wl_compositor_create_region(win.compositor);
+        const edge = std.math.maxInt(i32);
+        c.wl_region_add(region, 0, 0, edge, edge);
+        return region;
+    }
+
+    pub fn coverBelow(win: *Window, on: bool) void {
+        if (win.panel_mode or on == win.covers) return;
+        const target = win.wl_surface orelse return;
+        win.covers = on;
+        std.log.scoped(.window).info("opaque region of the window: {}", .{on});
+        if (!on) return c.wl_surface_set_opaque_region(target, null);
+        const whole = win.endless();
+        defer c.wl_region_destroy(whole);
+        c.wl_surface_set_opaque_region(target, whole);
     }
 
     pub fn setIdentity(win: *Window, title: []const u8, app_id: []const u8) void {
@@ -512,31 +505,33 @@ pub const Window = struct {
                 c.zxdg_toplevel_decoration_v1_set_mode(win.decoration, if (p.decorations) 2 else 1);
             }
         }
-        const refits = !win.presentation_set or win.resizable != p.resizable or
-            win.fullscreen_requested != p.fullscreen;
-        if (!win.presentation_set or win.fullscreen_requested != p.fullscreen) {
-            if (win.presentation_set) {
-                if (p.fullscreen) {
-                    win.windowed_width = win.width;
-                    win.windowed_height = win.height;
-                } else {
-                    win.width = win.windowed_width;
-                    win.height = win.windowed_height;
+        inline for (steps) |step| switch (step) {
+            .size => if (!win.presentation_set or win.resizable != p.resizable or
+                win.fullscreen_requested != p.fullscreen)
+            {
+                c.xdg_toplevel_set_max_size(tl, 0, 0);
+                c.xdg_toplevel_set_min_size(tl, @intCast(win.min_width), @intCast(win.min_height));
+                if (!p.resizable and !p.fullscreen) {
+                    c.xdg_toplevel_set_min_size(tl, @intCast(win.width), @intCast(win.height));
+                    c.xdg_toplevel_set_max_size(tl, @intCast(win.width), @intCast(win.height));
                 }
-            }
-            if (p.fullscreen)
-                c.xdg_toplevel_set_fullscreen(tl, null)
-            else
-                c.xdg_toplevel_unset_fullscreen(tl);
-        }
-        if (refits) {
-            c.xdg_toplevel_set_max_size(tl, 0, 0);
-            c.xdg_toplevel_set_min_size(tl, @intCast(win.min_width), @intCast(win.min_height));
-            if (!p.resizable and !p.fullscreen) {
-                c.xdg_toplevel_set_min_size(tl, @intCast(win.width), @intCast(win.height));
-                c.xdg_toplevel_set_max_size(tl, @intCast(win.width), @intCast(win.height));
-            }
-        }
+            },
+            .screen => if (!win.presentation_set or win.fullscreen_requested != p.fullscreen) {
+                if (win.presentation_set) {
+                    if (p.fullscreen) {
+                        win.windowed_width = win.width;
+                        win.windowed_height = win.height;
+                    } else {
+                        win.width = win.windowed_width;
+                        win.height = win.windowed_height;
+                    }
+                }
+                if (p.fullscreen)
+                    c.xdg_toplevel_set_fullscreen(tl, null)
+                else
+                    c.xdg_toplevel_unset_fullscreen(tl);
+            },
+        };
         win.resizable = p.resizable;
         win.decorations = p.decorations;
         win.fullscreen_requested = p.fullscreen;
@@ -611,51 +606,8 @@ pub const Window = struct {
 
     pub fn setCursor(win: *Window, shape: w.CursorShape) void {
         win.cursor_shape = shape;
-        win.cursor.image = null;
+        if (world.on) win.pointed.held.cursor.image = null;
         win.applyCursor();
-    }
-
-    pub fn makeCursor(win: *Window, image: *const w.CursorImage) ?Cursor {
-        return cursors.make(win, image);
-    }
-
-    pub fn setCursorImage(win: *Window, cursor: Cursor) void {
-        win.cursor.image = cursor;
-        win.applyCursor();
-    }
-
-    pub fn freeCursor(win: *Window, cursor: Cursor) void {
-        const shown = if (win.cursor.image) |*image| image.buffer == cursor.buffer else false;
-        if (shown) win.setCursor(win.cursor_shape);
-        c.wl_buffer_destroy(cursor.buffer);
-        win.flush();
-    }
-
-    pub fn confine(win: *Window, on: bool) void {
-        win.confine_wanted = on;
-        if (on and win.constraints == null) std.log.scoped(.window).warn(
-            "the compositor has no pointer constraints, the pointer can leave the window",
-            .{},
-        );
-        win.applyConfine();
-        win.flush();
-    }
-
-    fn applyConfine(win: *Window) void {
-        if (win.confine_wanted == (win.confined != null)) return;
-        if (win.confined) |held| c.zwp_confined_pointer_v1_destroy(held);
-        win.confined = null;
-        if (!win.confine_wanted) return;
-        const manager = win.constraints orelse return;
-        const pointer = win.pointer orelse return;
-        win.confined = c.zwp_pointer_constraints_v1_confine_pointer(
-            manager,
-            win.wl_surface,
-            pointer,
-            null,
-            c.ZWP_POINTER_CONSTRAINTS_V1_LIFETIME_PERSISTENT,
-        );
-        _ = c.zwp_confined_pointer_v1_add_listener(win.confined, &confined_listener, win);
     }
 
     pub fn setMinSize(win: *Window, width: u32, height: u32) void {
@@ -682,7 +634,7 @@ pub const Window = struct {
         return clipboard.writeImage(win, img);
     }
 
-    fn ensureCursorDevice(win: *Window) void {
+    pub fn ensureCursorDevice(win: *Window) void {
         if (win.cursor_device != null) return;
         const mgr = win.cursor_manager orelse return;
         const ptr = win.pointer orelse return;
@@ -690,13 +642,12 @@ pub const Window = struct {
     }
 
     fn applyCursor(win: *Window) void {
-        if (win.pointer_serial == 0) return;
-        win.pointed.cursors += 1;
-        if (win.cursor.image) |*image| return cursors.show(win, image);
+        if (world.on) return engine.applyCursor(win);
         win.ensureCursorDevice();
         const dev = win.cursor_device orelse return;
+        if (win.pointed == 0) return;
         const shape = waylandShape(win.cursor_shape);
-        c.wp_cursor_shape_device_v1_set_shape(dev, win.pointer_serial, shape);
+        c.wp_cursor_shape_device_v1_set_shape(dev, win.pointed, shape);
         win.flush();
     }
 
@@ -708,6 +659,20 @@ pub const Window = struct {
         const rc = c.wl_display_flush(win.display);
         const blocked = rc < 0 and std.c._errno().* == @backingInt(std.c.E.AGAIN);
         win.events.setInterest(&win.watcher, if (blocked) .read_write else .read);
+    }
+
+    fn receive(win: *Window) bool {
+        const linux = std.os.linux;
+        const d = win.display;
+        const fd = c.wl_display_get_fd(d);
+        var fds = [1]linux.pollfd{.{ .fd = fd, .events = linux.POLL.IN, .revents = 0 }};
+        if (linux.poll(&fds, fds.len, 0) == 1) {
+            while (c.wl_display_prepare_read(d) != 0) {
+                if (c.wl_display_dispatch_pending(d) < 0) return false;
+            }
+            if (c.wl_display_read_events(d) < 0) return false;
+        }
+        return c.wl_display_dispatch_pending(d) >= 0;
     }
 
     pub fn kick(win: *Window) void {
@@ -770,15 +735,18 @@ fn deliver(win: *Window) void {
     }
     if (win.dead) return;
     if (win.wl_surface != null) {
-        if (c.wl_display_dispatch_pending(win.display) < 0) return lost(win);
+        if (!win.receive()) return lost(win);
         if (win.dead or !win.live) return;
     }
+    if (win.leaving) win.hide();
     win.settle();
     if (win.frame_wanted and win.draw_now and win.sent_valid) {
-        const left_ns = win.due_ns -| win.events.now();
-        if (left_ns > 0) {
-            if (win.timer) |t| win.events.arm(t, loop.ceilMs(left_ns));
-            return;
+        if (world.on) {
+            const left_ns = win.displayed.due_ns -| win.events.now();
+            if (left_ns > 0) {
+                if (win.timer) |timer| win.events.arm(timer, loop.ceilMs(left_ns));
+                return;
+            }
         }
         win.frame_wanted = false;
         win.draw_now = false;
@@ -794,10 +762,7 @@ fn ready(win: *Window, r: loop.Readiness) void {
     if (r.hangup or r.failure) return lost(win);
     if (r.writable) win.flush();
     if (r.readable) {
-        const d = win.display;
-        while (c.wl_display_prepare_read(d) != 0) _ = c.wl_display_dispatch_pending(d);
-        if (c.wl_display_read_events(d) < 0) return lost(win);
-        if (c.wl_display_dispatch_pending(d) < 0) return lost(win);
+        if (!win.receive()) return lost(win);
         win.settle();
         win.flush();
     }
@@ -823,7 +788,6 @@ const plain = .{
     .{ "zxdg_decoration_manager_v1", "deco_manager", 1 },
     .{ "zxdg_output_manager_v1", "output_manager", 3 },
     .{ "wp_cursor_shape_manager_v1", "cursor_manager", 1 },
-    .{ "zwp_pointer_constraints_v1", "constraints", 1 },
 };
 
 fn global(win: *Window, registry: Registry, id: u32, iface: Name, version: u32) callconv(.c) void {
@@ -831,6 +795,10 @@ fn global(win: *Window, registry: Registry, id: u32, iface: Name, version: u32) 
     inline for (plain) |g| {
         const interface = &@field(c, g[0] ++ "_interface");
         if (equal(n, g[0])) bind(&@field(win, g[1]), registry, id, interface, @min(version, g[2]));
+    }
+    if (world.on and equal(n, "zwp_pointer_constraints_v1")) {
+        const manager = &win.pointed.held.constraints;
+        bind(manager, registry, id, &c.zwp_pointer_constraints_v1_interface, 1);
     }
     if (equal(n, "xdg_wm_base")) {
         bind(&win.base, registry, id, &c.xdg_wm_base_interface, @min(version, 2));
@@ -842,7 +810,7 @@ fn global(win: *Window, registry: Registry, id: u32, iface: Name, version: u32) 
         win.seat_version = @min(version, 8);
         bind(&win.seat, registry, id, &c.wl_seat_interface, win.seat_version);
         _ = c.wl_seat_add_listener(win.seat, &seat_listener, win);
-    } else if (equal(n, "wp_presentation")) {
+    } else if ((world.on or win.trace) and equal(n, "wp_presentation")) {
         bind(&win.presentation, registry, id, &c.wp_presentation_interface, 1);
     } else if (equal(n, "wl_data_device_manager")) {
         bind(&win.clip.manager, registry, id, &c.wl_data_device_manager_interface, 1);
@@ -965,19 +933,53 @@ fn frameDone(data: ?*anyopaque, callback: ?*c.struct_wl_callback, _: u32) callco
         if (own) at.done_ns = units.clock(.MONOTONIC);
     };
     win.frame_callback = null;
-    win.draw_now = win.frame_wanted;
+    const before_ns = win.frames.vsync_ns orelse 0;
     win.frames.vsync_ns = win.events.now();
+    if (win.own_callback == null and win.frames.seen_ns == 0) win.frames.seen_ns = win.events.now();
     win.frames.timed = !win.frame_wanted;
     if (win.first_ns != 0) std.log.scoped(.window).info(
         "first commit at {d} ns, frame callback {d} us later",
         .{ win.first_ns, (units.clock(.MONOTONIC) -| win.first_ns) / std.time.ns_per_us },
     );
+    const now_ns = units.clock(.MONOTONIC);
+    const waited_ns = now_ns -| win.asked_ns;
+    const period_ns = @max(win.periodNs(), std.time.ns_per_ms);
+    const newer = win.own_callback != null and
+        now_ns -| (if (world.on) win.displayed.image_ns else win.displayed) < period_ns / 4;
+    if (!newer) win.draw_now = win.frame_wanted;
+    const input_us = (now_ns -| win.input_ns) / std.time.ns_per_us;
+    const sent_us = (win.asked_ns -| win.input_ns) / std.time.ns_per_us;
+    const period_us = period_ns / std.time.ns_per_us;
+    const since_ns = win.input_ns -| before_ns;
+    const missed = since_ns > 0 and since_ns < period_ns and
+        now_ns -| before_ns > period_ns + period_ns / 8;
+    const slow = missed or input_us > period_us;
+    const late = win.asked_ns > win.input_ns and sent_us < period_us and slow;
+    if (late) std.log.scoped(.window).info(
+        "image for the input at {d} ns: sent {d} us after it, frame callback {d} us after it, " ++
+            "the callback before it {d} us before the input",
+        .{ win.input_ns, sent_us, input_us, since_ns / std.time.ns_per_us },
+    );
+    if (win.first_ns == 0 and waited_ns > period_ns + period_ns / 8)
+        std.log.scoped(.window).info("frame callback {d} us after the image at {d} ns", .{
+            waited_ns / std.time.ns_per_us, win.asked_ns,
+        });
     win.first_ns = 0;
     win.mapped = true;
     if (win.focused) win.focus_settled = true;
 }
 
 const frame_listener = listener(c.struct_wl_callback_listener, .{ .done = &frameDone });
+
+fn ownDone(data: ?*anyopaque, callback: ?*c.struct_wl_callback, _: u32) callconv(.c) void {
+    const win = self(data);
+    c.wl_callback_destroy(callback);
+    win.own_callback = null;
+    if (win.frame_callback == null) win.draw_now = win.draw_now or win.frame_wanted;
+    if (win.frames.seen_ns == 0) win.frames.seen_ns = win.events.now();
+}
+
+const own_listener = listener(c.struct_wl_callback_listener, .{ .done = &ownDone });
 
 const Feedback = ?*c.struct_wp_presentation_feedback;
 
@@ -1002,11 +1004,11 @@ fn commitDropped(data: ?*anyopaque, feedback: Feedback) callconv(.c) void {
 
 fn writeShown(win: *Window, feedback: Feedback, shown: [2]u64) void {
     for (&win.commits) |*at| if (at.feedback == feedback) {
-        if (at.sent_ns != 0) win.displayed.add(shown[0], at.sent_ns, shown[1]);
-        if (win.trace and at.sent_ns != 0) std.debug.print("shown\tinput_ns={d}" ++
-            "\tcommit_ns={d}\tcb_ns={d}\tat_ns={d}\tflags={d}\n", .{
-            at.input_ns, at.sent_ns, at.done_ns, shown[0], shown[1],
-        });
+        if (world.on and at.sent_ns != 0) win.displayed.add(shown[0], at.sent_ns, shown[1]);
+        if ((!world.on or win.trace) and at.sent_ns != 0) std.debug.print(
+            "shown\tinput_ns={d}\tcommit_ns={d}\tcb_ns={d}\tat_ns={d}\tflags={d}\n",
+            .{ at.input_ns, at.sent_ns, at.done_ns, shown[0], shown[1] },
+        );
         at.* = .{};
     };
     c.wp_presentation_feedback_destroy(feedback);
@@ -1076,16 +1078,14 @@ const token_listener = listener(c.struct_xdg_activation_token_v1_listener, .{ .d
 
 fn seatCaps(data: ?*anyopaque, seat: ?*c.struct_wl_seat, caps: u32) callconv(.c) void {
     const win = self(data);
-    const has = .{ caps & 1 != 0, caps & 2 != 0, caps & 4 != 0 };
-    std.log.scoped(.window).info("seat: pointer {}, keyboard {}, touch {}", has);
+    if (world.on) engine.tellSeat(caps);
     if (caps & 1 != 0 and win.pointer == null) {
         win.pointer = c.wl_seat_get_pointer(seat);
         _ = c.wl_pointer_add_listener(win.pointer, &pointer_listener, win);
         win.ensureCursorDevice();
-        win.applyConfine();
+        if (world.on) engine.applyConfine(win);
     } else if (caps & 1 == 0) {
-        if (win.confined) |held| c.zwp_confined_pointer_v1_destroy(held);
-        win.confined = null;
+        if (world.on) engine.release(win);
         if (win.cursor_device) |d| c.wp_cursor_shape_device_v1_destroy(d);
         win.cursor_device = null;
         if (win.pointer) |p| c.wl_pointer_destroy(p);
@@ -1113,19 +1113,6 @@ fn seatCaps(data: ?*anyopaque, seat: ?*c.struct_wl_seat, caps: u32) callconv(.c)
 
 const seat_listener = listener(c.struct_wl_seat_listener, .{ .capabilities = &seatCaps });
 
-fn pointerKept(_: ?*anyopaque, _: ?*anyopaque) callconv(.c) void {
-    std.log.scoped(.window).info("the pointer stays in the window", .{});
-}
-
-fn pointerFreed(_: ?*anyopaque, _: ?*anyopaque) callconv(.c) void {
-    std.log.scoped(.window).info("the pointer can leave the window", .{});
-}
-
-const confined_listener = listener(c.struct_zwp_confined_pointer_v1_listener, .{
-    .confined = &pointerKept,
-    .unconfined = &pointerFreed,
-});
-
 fn pointerAt(win: *Window, button: u32) w.Pointer {
     return .{ .x = win.x, .y = win.y, .button = button, .modifiers = win.mods };
 }
@@ -1146,7 +1133,7 @@ fn pointerEnter(
     win.popup.hover_dismiss = panel.owns(win, surface);
     if (win.popup.hover_dismiss) return;
     win.serial = serial;
-    win.pointer_serial = serial;
+    if (world.on) win.pointed.held.serial = serial else win.pointed = serial;
     win.x = fixed(x);
     win.y = fixed(y);
     win.applyCursor();
@@ -1155,14 +1142,14 @@ fn pointerEnter(
 
 fn pointerLeave(data: ?*anyopaque, _: ?*anyopaque, _: u32, _: ?*anyopaque) callconv(.c) void {
     const win = self(data);
-    win.pointer_serial = 0;
+    if (world.on) win.pointed.held.serial = 0 else win.pointed = 0;
     if (win.popup.hover_dismiss) win.popup.hover_dismiss = false else win.emit(.leave);
 }
 
 fn pointerMotion(data: ?*anyopaque, _: ?*anyopaque, ms: u32, x: i32, y: i32) callconv(.c) void {
     const win = self(data);
     win.moved_ms = ms;
-    win.pointed.add(ms, @truncate(units.clock(.MONOTONIC) / std.time.ns_per_ms));
+    if (world.on) win.pointed.add(ms, @truncate(units.clock(.MONOTONIC) / std.time.ns_per_ms));
     if (win.popup.hover_dismiss) return;
     win.x = fixed(x);
     win.y = fixed(y);
@@ -1188,6 +1175,8 @@ fn pointerButton(
         0x110 => 1,
         0x112 => 2,
         0x111 => 3,
+        0x113, 0x116 => 4,
+        0x114, 0x115 => 5,
         else => return,
     };
     const pt = pointerAt(win, number);
@@ -1309,7 +1298,7 @@ const touch_listener = listener(c.struct_wl_touch_listener, .{
     .cancel = &touchCancel,
 });
 
-fn waylandShape(shape: w.CursorShape) u32 {
+pub fn waylandShape(shape: w.CursorShape) u32 {
     return switch (shape) {
         .default => c.WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_DEFAULT,
         .pointer => c.WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_POINTER,
@@ -1403,6 +1392,7 @@ test "a draw-now request draws at once, also in the input turn; a plain request 
 }
 
 test "a delayed frame waits for its time also when other events come first" {
+    if (!world.on) return error.SkipZigTest;
     var clock: loop.ManualClock = .{};
     var events = try loop.Loop.init(std.testing.allocator, .{ .clock = .{ .manual = &clock } });
     defer events.deinit();
@@ -1430,14 +1420,78 @@ test "a delayed frame waits for its time also when other events come first" {
     try std.testing.expectEqual(@as(u32, 2), seen);
 }
 
-test "the pointer counts late moves and holes between them" {
-    var pointed: Pointed = .{};
-    for ([_][2]u32{ .{ 100, 101 }, .{ 101, 103 }, .{ 131, 151 }, .{ 900, 900 } }) |move| {
-        pointed.add(move[0], move[1]);
+test "an input that waits in the socket reaches the app before the frame that a timer draws" {
+    const linux = std.os.linux;
+    const Tag = std.meta.Tag(w.Event);
+    const Seen = struct {
+        tags: [2]Tag = undefined,
+        count: usize = 0,
+
+        fn event(context: *anyopaque, value: w.Event) void {
+            const seen: *@This() = @ptrCast(@alignCast(context));
+            seen.tags[seen.count] = std.meta.activeTag(value);
+            seen.count += 1;
+        }
+    };
+    var events = try loop.Loop.init(std.testing.allocator, .{});
+    defer events.deinit();
+    var ends: [2]linux.fd_t = undefined;
+    const made = linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM, 0, &ends);
+    try std.testing.expectEqual(linux.E.SUCCESS, linux.errno(made));
+    defer _ = linux.close(ends[1]);
+    var seen: Seen = .{};
+    var win = try @import("../fixtures.zig").idleWindow(&events);
+    win.sink = .{ .context = &seen, .event = Seen.event };
+    win.display = c.wl_display_connect_to_fd(ends[0]) orelse return error.Unavailable;
+    defer c.wl_display_disconnect(win.display);
+    win.registry = c.wl_display_get_registry(win.display);
+    bind(&win.compositor, win.registry, 1, &c.wl_compositor_interface, 1);
+    bind(&win.seat, win.registry, 2, &c.wl_seat_interface, 1);
+    win.wl_surface = c.wl_compositor_create_surface(win.compositor);
+    win.pointer = c.wl_seat_get_pointer(win.seat);
+    _ = c.wl_pointer_add_listener(win.pointer, &pointer_listener, &win);
+    win.frame_callback = null;
+    defer for ([_]?*anyopaque{
+        win.frame_callback, win.pointer,    win.wl_surface,
+        win.seat,           win.compositor, win.registry,
+    }) |proxy| c.wl_proxy_destroy(@ptrCast(proxy));
+    win.live = true;
+    win.sent_valid, win.frame_wanted, win.draw_now = .{ true, true, true };
+    const id = c.wl_proxy_get_id(@ptrCast(win.pointer));
+    const move = [_]u32{ id, (20 << 16) | 2, 7, 4 << 8, 5 << 8 };
+    try std.testing.expectEqual(@sizeOf(@TypeOf(move)), linux.write(ends[1], @ptrCast(&move), 20));
+    deliver(&win);
+    try std.testing.expectEqualSlices(Tag, &.{ .motion, .frame }, seen.tags[0..seen.count]);
+    try std.testing.expectEqual([2]f32{ 4, 5 }, [2]f32{ win.x, win.y });
+}
+
+test "a frame callback that comes just after a newer image waits for the callback of that image" {
+    const linux = std.os.linux;
+    var events = try loop.Loop.init(std.testing.allocator, .{});
+    defer events.deinit();
+    var ends: [2]linux.fd_t = undefined;
+    const made = linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM, 0, &ends);
+    try std.testing.expectEqual(linux.E.SUCCESS, linux.errno(made));
+    defer _ = linux.close(ends[1]);
+    var win = try @import("../fixtures.zig").idleWindow(&events);
+    win.display = c.wl_display_connect_to_fd(ends[0]) orelse return error.Unavailable;
+    defer c.wl_display_disconnect(win.display);
+    const registry = c.wl_display_get_registry(win.display);
+    defer c.wl_registry_destroy(registry);
+    bind(&win.compositor, registry, 1, &c.wl_compositor_interface, 1);
+    defer c.wl_compositor_destroy(win.compositor);
+    const surface = c.wl_compositor_create_surface(win.compositor);
+    defer c.wl_surface_destroy(surface);
+    for ([_]u64{ std.math.maxInt(u64), 0 }, [_]bool{ false, true }) |image_ns, draws| {
+        win.frame_callback = c.wl_surface_frame(surface);
+        win.own_callback = c.wl_surface_frame(surface);
+        if (world.on) win.displayed.image_ns = image_ns else win.displayed = image_ns;
+        win.frame_wanted, win.draw_now = .{ true, false };
+        frameDone(&win, win.frame_callback, 0);
+        try std.testing.expectEqual(draws, win.draw_now);
+        ownDone(&win, win.own_callback, 0);
+        try std.testing.expect(win.draw_now and win.own_callback == null);
     }
-    const got = pointed.take();
-    try std.testing.expectEqual([4]u32{ 4, 1, 20, 1 }, .{ got.count, got.late, got.latest_ms, got.holes });
-    try std.testing.expect(got.longest_ms == 30 and pointed.count == 0 and pointed.last_ms == 900);
 }
 
 test "a delayed request with no frame callback arms the timer once and asks for no callback" {

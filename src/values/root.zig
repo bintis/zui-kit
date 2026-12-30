@@ -26,6 +26,7 @@ pub const Event = enum(u16) {
     drop,
     drag,
     hover,
+    down,
 };
 
 pub const Input = struct {
@@ -39,7 +40,7 @@ pub const ImageFit = enum(u16) { fill, cover, contain };
 pub const TextAlign = enum(u16) { start, center, end };
 pub const TextDirection = enum(u16) { auto, left_to_right, right_to_left };
 pub const WritingMode = enum(u16) { horizontal, vertical_rl, vertical_lr };
-pub const DropAxis = enum(u16) { horizontal, vertical, end };
+pub const DropAxis = enum(u16) { horizontal, vertical, end, into };
 pub const DragTarget = enum(u16) { window, local, minimize, maximize, close, main };
 pub const FilePickerMode = enum(u16) { file, files, directory, save };
 pub const InputKind = enum(u16) { text, search, number, url };
@@ -197,7 +198,6 @@ pub const WindowList = struct {
     per_row: u32 = 0,
     anchor: ?WindowAnchor = null,
     columns: []const WindowColumn = &.{},
-    variable_height: bool = false,
 };
 
 pub const Modifier = enum { control, alt, shift, super };

@@ -33,6 +33,7 @@ pub const Edit = struct {
     echo_len: u8 = 0,
     sent: [8]u64 = undefined,
     sent_len: u8 = 0,
+    sprung: u64 = 0,
     ctl: controls.Edit = undefined,
 
     pub fn deinit(e: *Edit, gpa: Allocator) void {
@@ -164,8 +165,31 @@ fn flush(i: *Interact, h: Hit) void {
     i.send(arena.allocator(), h.s, h.n, .edit, .{ .text = text });
 }
 
+fn inPlace(n: *const Node) bool {
+    return n.widget == .text_input and if (n.style.paint) |paint| paint.focused else false;
+}
+
+pub fn spring(i: *Interact) void {
+    const found: ?Hit = find: {
+        for (i.scenes, 0..) |sc, s| for (sc.list, 0..) |*node, n| {
+            if (inPlace(node)) break :find .{ .s = s, .n = @intCast(n) };
+        };
+        break :find null;
+    };
+    const last = i.ed.sprung;
+    i.ed.sprung = if (found) |h| hash: {
+        const sc = i.scenes[h.s];
+        break :hash std.hash.Wyhash.hash(sc.id, sc.list[h.n].id);
+    } else 0;
+    if (i.ed.sprung == last or i.ed.sprung == 0) return;
+    const sc = i.scenes[found.?.s];
+    i.focus(sc.id, sc.list[found.?.n].id);
+    i.ed.anchor = 0;
+    syncInput(i);
+}
+
 pub fn leave(i: *Interact) void {
-    if (current(i)) |h| if (i.ed.local) flush(i, h);
+    if (current(i)) |h| if (i.ed.local or inPlace(&i.scenes[h.s].list[h.n])) flush(i, h);
     i.ed.history.clear(i.gpa);
     i.ed.scroll_y = 0;
     i.win.setTextInput(null);
@@ -215,7 +239,7 @@ fn finishChange(i: *Interact, record: bool) void {
         i.ed.history.push(i.gpa, i.ed.buf.items, i.ed.caret, i.ed.anchor, nowNs(&i.ed)) catch {};
     }
     i.ed.pre.clearRetainingCapacity();
-    i.redraw();
+    i.repaint();
     const live = switch (node.widget) {
         .text_input => |w| w.edit_on_change,
         else => true,
@@ -274,7 +298,7 @@ pub fn preedit(i: *Interact, p: window.Preedit) void {
     if (current(i) == null) return;
     i.ed.pre.clearRetainingCapacity();
     i.ed.pre.appendSlice(i.gpa, p.text) catch {};
-    i.redraw();
+    i.repaint();
 }
 
 pub fn deleteAround(i: *Interact, d: [2]u32) void {
@@ -344,7 +368,7 @@ pub fn pressAt(i: *Interact, dbl: bool, extend: bool) void {
         i.ed.anchor = lo;
         i.ed.caret = step(buf, lo, true, true);
     } else moveTo(i, off, extend);
-    i.redraw();
+    i.repaint();
     syncInput(i);
 }
 
@@ -352,7 +376,7 @@ pub fn drag(i: *Interact) bool {
     if (!i.ed.selecting) return false;
     const h = current(i) orelse return false;
     i.ed.caret = offsetAt(i, h, i.point);
-    i.redraw();
+    i.repaint();
     syncInput(i);
     return true;
 }
@@ -387,6 +411,12 @@ pub fn keyFor(i: *Interact, arena: Allocator, k: window.Key, is_macos: bool) boo
                 const collapse = !m.shift and b[0] != b[1] and !by_word;
                 moveTo(i, if (collapse) edge else step(buf, i.ed.caret, fwd, by_word), m.shift);
             }
+        },
+        0xff1b => {
+            if (!inPlace(node)) return false;
+            load(i, node);
+            i.focus(0, null);
+            return true;
         },
         0xff50, 0xff57 => {
             const fwd = k.sym == 0xff57;
@@ -424,6 +454,10 @@ pub fn keyFor(i: *Interact, arena: Allocator, k: window.Key, is_macos: bool) boo
                 insert(i, h, "\n");
                 edit_done = true;
             } else {
+                if (inPlace(node)) {
+                    i.focus(0, null);
+                    return true;
+                }
                 if (i.ed.local) flush(i, h);
                 const again = i.findRef(i.focus_ref) orelse return true;
                 const submit = i.scenes[again.s].list[again.n].widget.text_input.submit;
@@ -485,7 +519,7 @@ pub fn keyFor(i: *Interact, arena: Allocator, k: window.Key, is_macos: bool) boo
         },
     }
     if (edit_done) changed(i) else {
-        i.redraw();
+        i.repaint();
         syncInput(i);
     }
     return true;
@@ -757,6 +791,83 @@ test "an older answer keeps the newer letters and a text of the host wins" {
         query.value = "d";
         i.setScenes(&scenes);
         try std.testing.expectEqualStrings(shown, i.ed.buf.items);
+    }
+    const Stub = @import("pointer.zig").Stub;
+    inline for (.{ false, true }) |answered| {
+        const act = if (answered) .both else .call;
+        var stub: Stub = .{ .rules = &.{.{ .id = "q", .event = .edit, .act = act }} };
+        const own = stub.handler();
+        const told = [_]root.Scene{.{ .id = 1, .handler = own, .list = &list, .boxes = &boxes }};
+        i.setScenes(&told);
+        i.stale = false;
+        preedit(&i, .{ .text = "k", .cursor = 1, .anchor = 1 });
+        try std.testing.expect(i.takeArrival() and !i.stale);
+        try std.testing.expect(keyFor(&i, gpa, pressKey(0xff50, "", .{}), false));
+        try std.testing.expect(i.takeArrival() and !i.stale);
+        typed(&i, "e");
+        try std.testing.expect(i.takeArrival());
+        try std.testing.expectEqual(answered, i.stale);
+        try std.testing.expectEqual(1, i.ed.caret);
+    }
+}
+
+test "a focused text input starts with its text selected, then Enter keeps and Escape restores" {
+    if (!@hasField(window.Window, "ime")) return error.SkipZigTest;
+    const gpa = std.testing.allocator;
+    var events: @import("loop").Loop = try .init(gpa, .{});
+    defer events.deinit();
+    var win = try fixtures.idleWindow(&events);
+    win.gpa = gpa;
+    defer win.ime.text.deinit(gpa);
+    var painter: @import("../paint/paint.zig").Painter = .{
+        .gpa = gpa,
+        .canvas = undefined,
+        .scene = undefined,
+        .arena = .init(gpa),
+        .scale = 1,
+        .zoom = 1,
+        .trace = false,
+    };
+    const spot: types.Paint = .{ .focused = true };
+    const styles = [_]types.Style{
+        .{ .font_size = 0 },
+        .{ .font_size = 0, .paint = &spot },
+    };
+    const boxes = [_]root.Box{fixtures.box(0, 0, 100, 30, 0)};
+    var sink_state: TestSink = .{};
+    var i = fixtures.interact(gpa, .{
+        .win = &win,
+        .painter = &painter,
+        .sink = .{
+            .context = &sink_state,
+            .outcome = TestSink.outcome,
+            .key = TestSink.keyFn,
+            .picture = TestSink.picture,
+        },
+    });
+    defer {
+        i.assign(&i.focus_ref, 0, null);
+        i.ed.deinit(gpa);
+    }
+    const rest = [_]Node{fixtures.node("name", fixtures.input("List"), &styles[0])};
+    const named = [_]Node{fixtures.node("name", fixtures.input("List"), &styles[1])};
+    const calm = [_]root.Scene{.{ .id = 1, .handler = null, .list = &rest, .boxes = &boxes }};
+    const open = [_]root.Scene{.{ .id = 1, .handler = null, .list = &named, .boxes = &boxes }};
+    for ([_]u32{ 0xff0d, 0xff1b }, [_][]const u8{ "x", "List" }, 1..) |sym, kept, count| {
+        i.setScenes(&calm);
+        try std.testing.expectEqual(null, i.focused());
+        i.setScenes(&open);
+        try std.testing.expectEqualStrings("name", i.focused().?);
+        try std.testing.expectEqual([2]u32{ 0, 4 }, bounds(&i.ed));
+        typed(&i, "x");
+        i.setScenes(&open);
+        try std.testing.expectEqualStrings("x", i.ed.buf.items);
+        try std.testing.expect(keyFor(&i, gpa, pressKey(sym, "", .{}), false));
+        try std.testing.expectEqual(null, i.focused());
+        try std.testing.expectEqualStrings(kept, i.ed.buf.items);
+        try std.testing.expectEqual(count, sink_state.edits);
+        i.setScenes(&open);
+        try std.testing.expectEqual(null, i.focused());
     }
 }
 

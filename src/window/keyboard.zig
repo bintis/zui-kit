@@ -73,6 +73,7 @@ fn onEnter(
     const win = L.self(data);
     win.serial = serial;
     win.focused = true;
+    win.popup.focus_ns = units.clock(.MONOTONIC);
     win.emit(.{ .focus = true });
 }
 

@@ -20,7 +20,6 @@ const Node = types.Node;
 const inf = std.math.inf(f32);
 pub const built_slack_views: f32 = 1.25;
 pub const room_views: f32 = 2;
-const room_nodes: f32 = 256;
 const unknown: u8 = 3;
 const lost: [2]f32 = @splat(std.math.nan(f32));
 
@@ -91,13 +90,14 @@ const sheet_share: f32 = 0.72;
 
 pub const Entry = struct {
     seen: u32 = 0,
+    seat: ?f32 = null,
     scroll: [2]f32 = .{ 0, 0 },
     limit: [2]f32 = .{ 0, 0 },
     view: [2]f32 = .{ 0, 0 },
     glide: [2]motion.Track = .{ .{}, .{} },
     paused: bool = false,
-    margin: [2]f32 = .{ 0, 0 },
     jumped: bool = false,
+    rested: bool = false,
     away: bool = false,
     locate: bool = false,
     follow: u64 = 0,
@@ -105,8 +105,12 @@ pub const Entry = struct {
     anchor: u64 = 0,
     generation: u64 = std.math.maxInt(u64),
     rows: ?Rows = null,
+    have: [2]u64 = .{ 0, std.math.maxInt(u64) },
+    goal: ?f32 = null,
+    kept: f32 = 0,
     base: [2]f32 = .{ 0, 0 },
     reach: [2][2]f32 = .{ .{ 0, 0 }, .{ 0, 0 } },
+    way: [2]f32 = .{ 0, 0 },
     pace: [2]f32 = .{ 0, 0 },
     tags: [2]u32 = .{ 0, 0 },
     drift: bool = false,
@@ -114,8 +118,10 @@ pub const Entry = struct {
     room: f32 = 0,
     geo: list.Geometry = .{},
     under: u64 = 0,
+    later: ?u64 = null,
     spans: [3]f32 = @splat(0),
     pinned: bool = false,
+    owes: bool = false,
     nodes: u32 = 0,
     dense: f32 = 0,
     axis: u1 = 1,
@@ -129,8 +135,11 @@ const Scene = struct {
     frames: std.ArrayList(Frame) = .empty,
     kept: std.HashMapUnmanaged(u64, Kept, units.Hashed, 80) = .empty,
     tick: u32 = 0,
+    asked: u32 = 0,
+    wide: u32 = 0,
     hover: u32 = types.none,
     focus: u32 = types.none,
+    ahead: ?[]paint.Motion = null,
 };
 
 const Flow = struct {
@@ -144,6 +153,8 @@ const Memo = struct {
     keys: [4][2]f32 = undefined,
     sizes: [4][2]f32 = undefined,
     label: ?[2]f32 = null,
+    hugs: ?bool = null,
+    kept: bool = false,
     text: u64 = 0,
     slot: u32 = 0,
 };
@@ -189,35 +200,21 @@ const Pass = struct {
     unstuck: bool = false,
 };
 
-fn bounded(r: Rect) ?Rect {
+pub fn bounded(r: Rect) ?Rect {
     return if (r.w >= unbounded.w) null else r;
+}
+
+fn inked(r: Rect, pt: *const types.Paint) Rect {
+    const v = pt.shadow orelse return r;
+    if (r.w <= 0 or r.h <= 0) return r;
+    const by = v.spread + 1.5 * v.blur;
+    const x, const y = .{ r.x + v.offset[0] - by, r.y + v.offset[1] - by };
+    return r.join(.{ .x = x, .y = y, .w = r.w + 2 * by, .h = r.h + 2 * by });
 }
 
 pub fn tagOf(scene: u32, id: []const u8, kind: u64) u32 {
     const value: u32 = @truncate(hash((@as(u64, scene) << 2) | kind, id));
     return @max(value, 1);
-}
-
-fn reach(r: Rect, e: *const Entry, path: bool) Rect {
-    if (r.w <= 0 or r.h <= 0) return r;
-    var span = e.reach;
-    if (path) {
-        for (&span, e.scroll, e.base) |*v, at, to| v.* = .{ @min(at, to), @max(at, to) };
-    }
-    const lo = [2]f32{ span[0][0] - e.base[0], span[1][0] - e.base[1] };
-    const hi = [2]f32{ span[0][1] - e.base[0], span[1][1] - e.base[1] };
-    const size = [2]f32{ r.w + hi[0] - lo[0], r.h + hi[1] - lo[1] };
-    return .{ .x = r.x + lo[0], .y = r.y + lo[1], .w = size[0], .h = size[1] };
-}
-
-fn followRoom(s: *const types.Style, view: [2]f32) [2][2]f32 {
-    var out: [2][2]f32 = .{ .{ 0, 0 }, .{ 0, 0 } };
-    const f = s.scroll_follow orelse return out;
-    if (!f.reach or !(s.scroll_x or s.scroll_y)) return out;
-    const a: usize = if (s.scroll_x and !s.scroll_y) 0 else 1;
-    out[0][a] = view[a] * f.@"align";
-    out[1][a] = view[a];
-    return out;
 }
 
 pub fn current(e: *Entry, now: f64) void {
@@ -231,8 +228,7 @@ pub fn current(e: *Entry, now: f64) void {
 pub fn aim(e: *Entry, ax: usize, now: f64, dense: ?f32) void {
     const glide = &e.glide[ax];
     const limit, const view = .{ e.limit[ax], e.view[ax] };
-    const room = room_views * view;
-    const at = e.scroll[ax];
+    const room, const at = .{ room_views * view, e.scroll[ax] };
     const goal: f32 = if (glide.active) @floatCast(glide.to) else at;
     const to = std.math.clamp(goal, 0, limit);
     const lo, const hi = e.reach[ax];
@@ -244,15 +240,21 @@ pub fn aim(e: *Entry, ax: usize, now: f64, dense: ?f32) void {
         glide.at = now;
         glide.from = e.scroll[ax];
     }
-    const held = !e.pinned and !glide.active and @abs(e.base[ax] - to) <= view and
-        to >= 2 * view and lo <= to and to <= hi;
+    const clear = e.rows == null or @min(e.base[ax], to) >= head_band;
+    const held = clear and !e.pinned and !e.jumped and !glide.active and
+        @abs(e.base[ax] - to) <= view and lo <= to and to <= hi;
     if (!held) e.base[ax] = if (e.pinned) e.scroll[ax] else to;
-    const low, const high = .{ @min(e.scroll[ax], e.base[ax]), @max(e.scroll[ax], e.base[ax]) };
-    const full = dense orelse 0;
-    e.margin[ax] = @min(room / 2 + 1, if (full > 0) @max(view / 4, room_nodes / full) else inf);
-    const wide = @min(@max(0, room - (high - low)) / 2 + 1, e.margin[ax]);
-    const pad: f32 = if (e.pinned or e.jumped or !e.paused or limit <= 0) 0 else wide;
-    e.reach[ax] = .{ @max(0, low - pad), @min(limit, high + pad) };
+    const way: f32 = if (e.paused and dense != null) e.way[ax] else 0;
+    const wish = if (ax == 1) list.nearGoal(e) orelse e.base[ax] else e.base[ax];
+    const low = @min(e.scroll[ax], e.base[ax], wish);
+    const high = @max(e.scroll[ax], e.base[ax], wish);
+    const lead = list.leadOf(view, dense orelse 0);
+    const cap = if ((dense orelse 0) > 0) lead else inf;
+    const wide = @min(@max(0, room - (high - low)) / 2 + 1, cap);
+    const free: f32 = if (e.paused) wide else if (e.rested) @min(wide, lead) else 0;
+    const pad: f32 = if (e.pinned or e.jumped or limit <= 0) 0 else free;
+    const under, const over = .{ pad * @min(1, 1 - way), pad * @min(1, 1 + way) };
+    e.reach[ax] = .{ @max(0, low - under), @min(limit, high + over) };
 }
 
 pub fn opens(table: tokens.MotionTable, share: ?[2]f32) types.Entrance {
@@ -287,7 +289,7 @@ pub fn padEdges(s: *const types.Style) [4]f32 {
     return s.padding_edges orelse .{ s.padding[1], s.padding[0], s.padding[1], s.padding[0] };
 }
 
-fn padded(l: *const Layout, s: *const types.Style) [4]f32 {
+pub fn padded(l: *const Layout, s: *const types.Style) [4]f32 {
     var pad = padEdges(s);
     const on = [4]bool{ s.safe_area.top, s.safe_area.right, s.safe_area.bottom, s.safe_area.left };
     for (&pad, on, l.safeInsets()) |*p, edge, by| {
@@ -346,17 +348,18 @@ pub const Ctx = struct {
     still: motion.State = .{},
     sheet: ?f32 = null,
     sheet_bottom: f32 = 0,
+    measured: bool = false,
 
     fn padOf(c: *const Ctx, i: u32) [4]f32 {
         if (i == 0) if (c.sheet) |g| return .{ g, g, g + c.sheet_bottom, g };
         return padded(c.l, c.all[i].style);
     }
 
-    fn kids(c: *Ctx, i: u32) []const u32 {
+    pub fn kids(c: *Ctx, i: u32) []const u32 {
         return c.flat[c.start[i]..c.start[i + 1]];
     }
 
-    fn entry(c: *Ctx, i: u32) *Entry {
+    pub fn entry(c: *Ctx, i: u32) *Entry {
         const got = c.sc.map.getOrPut(c.l.gpa, hash(0, c.all[i].id)) catch return &c.spare;
         if (!got.found_existing) got.value_ptr.* = .{};
         got.value_ptr.seen = c.sc.tick;
@@ -384,12 +387,12 @@ pub const Ctx = struct {
         return 0;
     }
 
-    fn sinkOf(c: *Ctx, n: *const Node) motion.Sink {
+    pub fn sinkOf(c: *Ctx, n: *const Node) motion.Sink {
         const tags = [2]u32{ tagOf(c.scene, n.id, 0), tagOf(c.scene, n.id, 3) };
         return .{ .gpa = c.l.gpa, .list = &c.l.motions, .tags = tags, .at_ns = c.at_ns };
     }
 
-    fn launch(
+    pub fn launch(
         c: *Ctx,
         s: *motion.State,
         m: *const types.Motion,
@@ -437,13 +440,14 @@ pub const Ctx = struct {
     fn scrolled(c: *Ctx, i: u32, parent: u32, local: Rect, round: f32) u32 {
         const e = c.entry(i);
         for (0..2) |a| e.pace[a] = if (controls.barSpan(&c.all[i], &c.boxes[i], a)) |v| v[1] else 0;
-        if (e.drift or !std.meta.eql(e.base, e.scroll)) {
+        const apart = !std.meta.eql(e.base, e.scroll);
+        if (e.drift or apart) {
             const glide = e.glide[0].active or e.glide[1].active;
             var rest = e.base;
             for (&rest, e.glide, e.scroll) |*r, g, at| r.* = if (g.active) r.* else at;
             c.l.slide(e, e.scroll, rest, glide, c.at_ns);
         }
-        e.drift = false;
+        e.drift = apart;
         return c.enter(.{
             .tag = e.tags[0],
             .parent = parent,
@@ -477,6 +481,15 @@ pub const Ctx = struct {
         return false;
     }
 
+    pub fn faded(c: *const Ctx, i: u32) bool {
+        const n = &c.all[i];
+        const m = n.style.motion orelse return false;
+        if (m.exit != null) return false;
+        const s = c.sc.moves.getPtr(hash(0, n.id)) orelse return false;
+        const pose = s.view(m, n.style, c.now, c.l.reduced);
+        return pose.opacity <= 0.001 and pose.active == 0;
+    }
+
     fn keyOf(c: *Ctx, kid: u32) ?u64 {
         const n = &c.all[kid];
         const own = (c.stamp orelse return null)(n);
@@ -489,9 +502,15 @@ pub const Ctx = struct {
     fn textOf(c: *Ctx, i: u32) u64 {
         const n = &c.all[i];
         const m = &c.dmemo[i];
-        const due = m.text == 0 and n.label.len > 0;
+        const due = m.text == 0 and controls.labelled(n);
         if (due) m.text = text.Text.styleKey(n.label, &controls.textStyle(n));
         return m.text;
+    }
+
+    fn textSize(c: *Ctx, i: u32, room: f32) [2]f32 {
+        const n = &c.all[i];
+        c.measured = true;
+        return c.l.texts.measureAs(c.textOf(i), n.label, room, &controls.textStyle(n));
     }
 
     fn recall(c: *Ctx, i: u32) void {
@@ -508,7 +527,7 @@ pub const Ctx = struct {
                 next += 1;
             };
             const m = &c.dmemo[kid];
-            m.n = 1;
+            m.n, m.kept = .{ 1, true };
             m.keys[0] = held.asked;
             m.sizes[0] = held.size;
             var at: usize = 0;
@@ -527,13 +546,15 @@ pub const Ctx = struct {
     }
 
     fn remember(c: *Ctx, kid: u32) void {
-        const key = c.keyOf(kid) orelse return;
         const n = &c.all[kid];
         const m = &c.dmemo[kid];
         const past = if (n.end < c.all.len) c.dmemo[n.end].slot else c.fmemo.len;
         const ways = c.fmemo[m.slot..past];
+        const same = m.n == 1 and (ways.len == 0 or ways[0].n == 1);
+        if (m.kept and same) return;
+        const key = c.keyOf(kid) orelse return;
         const live = if (c.sc.kept.getPtr(key)) |held| held.seen == c.sc.tick else false;
-        if (live and m.n == 1 and (ways.len == 0 or ways[0].n == 1)) return;
+        if (live and same) return;
         const lead = ways.len * @divExact(@sizeOf(Shape), @sizeOf(u64));
         const body = lead + (n.end - kid - 1) * @divExact(@sizeOf(Rect), @sizeOf(u64));
         var words = body;
@@ -604,10 +625,22 @@ pub const Ctx = struct {
         return free;
     }
 
+    fn hugs(c: *Ctx, i: u32) bool {
+        const m = &c.dmemo[i];
+        const k = c.kids(i);
+        if (m.hugs == null) m.hugs = controls.hugs(&c.all[i], k.len > 0) orelse for (k) |kid| {
+            if (!absolute(c.all[kid].style) and !c.hugs(kid)) break false;
+        } else true;
+        return m.hugs.?;
+    }
+
     fn dims(c: *Ctx, i: u32, aw: f32, ah: f32) [2]f32 {
         const m = &c.dmemo[i];
         const bh = if (c.freeOf(i) != 0) 0 else ah;
-        for (m.keys[0..@min(m.n, 4)], 0..) |k, j| if (k[0] == aw and k[1] == bh) return m.sizes[j];
+        for (m.keys[0..@min(m.n, 4)], 0..) |k, j| if (k[1] == bh) {
+            const w = m.sizes[j][0];
+            if (k[0] == aw or (w < k[0] and w <= aw and c.hugs(i))) return m.sizes[j];
+        };
         const least = c.l.touch.min_press_pt / c.l.zoom;
         const r = controls.pressFloor(&c.all[i], c.measure(i, aw, ah), least);
         m.keys[m.n % 4] = .{ aw, bh };
@@ -646,17 +679,18 @@ pub const Ctx = struct {
             w = @max(s.min_width, @min(w, s.max_width orelse w));
             return .{ w, @max(s.min_height, @min(sh, s.max_height orelse sh)) };
         }
-        const ts = controls.textStyle(n);
         const vertical = s.writing_mode != .horizontal;
         const parent_row = n.parent != types.none and c.all[n.parent].style.row;
         const bound = s.width != null or stretch or (s.grow > 0 and parent_row);
-        const sized = n.widget == .text and s.clip and !ts.wrap and !vertical and bound;
+        const sized = n.widget == .text and s.clip and !s.text_wrap and !vertical and bound;
         const blank = n.widget == .text and n.label.len == 0 and inGrid(c.all, i);
-        const str = if (blank) " " else n.label;
-        const hidden = n.widget != .text and (n.style.paint orelse &plain).hide_label;
-        const draw = str.len > 0 and !sized and !hidden and n.widget != .image;
-        const zero: [2]f32 = .{ 0, 0 };
-        const tm = if (draw) c.dmemo[i].label orelse c.l.texts.measure(str, inf, &ts) else zero;
+        const draw = controls.labelled(n) and !sized;
+        const tm = c.dmemo[i].label orelse if (draw)
+            c.textSize(i, inf)
+        else if (blank and !sized)
+            c.l.texts.measure(" ", inf, &controls.textStyle(n))
+        else
+            [2]f32{ 0, 0 };
         c.dmemo[i].label = tm;
         const button = n.widget == .button;
         const row = s.row or vertical;
@@ -685,11 +719,8 @@ pub const Ctx = struct {
                 for (k) |kid| {
                     if (absolute(c.all[kid].style) or skipped(c.all, kid)) continue;
                     const d = c.dims(kid, aw, ah);
-                    const kn = &c.all[kid];
-                    const fit = if (cap and kn.widget == .text)
-                        c.l.texts.measure(kn.label, inf, &controls.textStyle(kn))[0]
-                    else
-                        inf;
+                    const text_kid = c.all[kid].widget == .text;
+                    const fit = if (cap and text_kid) c.textSize(kid, inf)[0] else inf;
                     natural = if (row)
                         natural + @min(d[0], fit)
                     else
@@ -701,7 +732,7 @@ pub const Ctx = struct {
             }
         }
         w = @max(s.min_width, @min(w, s.max_width orelse w));
-        const line = ts.size * tokens.font.line_height;
+        const line = s.font_size * n.text_scale * tokens.font.line_height;
         var h = @max(tm[1] + py, line + py);
         if (button or n.widget == .text_input or n.widget == .range) h = @max(36, h);
         if (n.widget == .range and !(s.paint orelse &plain).hide_label) h += line;
@@ -717,11 +748,11 @@ pub const Ctx = struct {
         }
         if (n.widget == .text and vertical) {
             h = sh;
-            const m = c.l.texts.measure(n.label, @max(1, h - py), &ts);
+            const m = c.textSize(i, @max(1, h - py));
             w = s.width orelse (m[0] + px);
             h = @max(h, m[1] + py);
         } else if (n.widget == .text and s.text_wrap) {
-            h = c.l.texts.measure(n.label, @max(1, w - px), &ts)[1] + py;
+            h = c.textSize(i, @max(1, w - px))[1] + py;
         }
         const flowy = switch (n.widget) {
             .container, .window_surface, .surface, .gesture => true,
@@ -744,7 +775,7 @@ pub const Ctx = struct {
         return .{ @max(0, w), @max(0, h) };
     }
 
-    fn flow(c: *Ctx, i: u32, cw: f32, ch: f32) Flow {
+    pub fn flow(c: *Ctx, i: u32, cw: f32, ch: f32) Flow {
         var spare: FlowMemo = .{};
         const m = if (c.start[i + 1] > c.start[i]) &c.fmemo[c.dmemo[i].slot] else &spare;
         const bh = if (c.freeOf(i) == 2) 0 else ch;
@@ -838,6 +869,8 @@ pub const Ctx = struct {
         const frames = c.arena.alloc(Rect, k.len) catch return .{};
         const across = s.row and !s.wrap;
         const wrapped = s.wrap and !across;
+        const reaches = if (s.scroll_follow) |f| f.reach else false;
+        const variable = reaches and !s.wrap and !s.row;
         const fixed = wl.per_row > 0;
         const a: usize = if (across) 0 else 1;
         const tile_grid = s.wrap and s.gap == tokens.look.dark.grid[0];
@@ -847,13 +880,18 @@ pub const Ctx = struct {
         if (wrapped and fixed) lane = list.geometry(wl, lone).cell;
         const first = if (k.len > 0) c.dims(k[0], lane, ch) else [2]f32{ 0, 0 };
         const grow = k.len > 0 and c.all[k[0]].style.grow > 0;
-        const e = c.entry(i);
+        var e = c.entry(i);
         const room = if (across) ch else cw;
         if (@abs(e.room - room) > 64) {
             e.room = room;
             e.pitch = 0;
         }
-        e.pitch = if (fixed) first[a] else @max(e.pitch, first[a]);
+        if (variable and e.pitch == 0 and k.len > 0) {
+            const plain_h = c.dims(k[0], 1e6, ch)[1];
+            e = c.entry(i);
+            e.pitch = plain_h;
+        }
+        if (!variable) e.pitch = if (fixed) first[a] else @max(e.pitch, first[a]);
         const g = list.geometry(wl, .{
             .gap = gap,
             .main = e.pitch,
@@ -865,29 +903,34 @@ pub const Ctx = struct {
         if (k.len > 0) e.nodes = @max(e.nodes, c.all[k[0]].end - k[0]);
         e.dense = @as(f32, @floatFromInt(e.nodes * g.cols)) / @max(1, g.pitch);
         var far: f32 = 0;
-        const stacked = !s.wrap;
-        const variable = wl.variable_height and g.cols == 1 and stacked and !across;
-        if (variable) e.heights.reset(c.l.gpa, g.total, g.pitch, s.gap);
+        if (variable) e.heights.reset(c.l.gpa, g.total, g.pitch, s.gap) else e.heights.count = 0;
+        const eye = if (e.rows) |r| r.top else 0;
+        const above = if (variable) e.heights.prefix(eye) else 0;
         const head: f32 = if (wl.columns.len > 0 and !across) head_band else 0;
         var run: ?f32 = null;
         var after: u64 = 0;
         const span = @min(if (across) cw else ch, 1e6);
-        const near = e.rows orelse Rows{
-            .first = 0,
-            .end = if (variable) e.heights.visible(0, span)[1] else list.visible(g, 0, span)[1],
-        };
+        var near = e.rows orelse Rows{ .first = 0, .end = list.visible(g, 0, span)[1] };
+        if (variable and (e.rows == null or near.end <= near.first)) {
+            const lines = list.visible(g, 0, span)[1];
+            const lead = if (wl.anchor) |an| an.index -| lines / 2 else 0;
+            near = .{ .first = lead, .end = lead + lines };
+        }
         for (k, frames) |kid, *f| {
             const r = c.all[kid].row;
             const outside = r + 2 * g.cols < near.first or r >= near.end + 2 * g.cols;
             const d = if (wrapped or outside) first else c.dims(kid, cw, ch);
-            if (variable and !outside) e.heights.setHeight(r, d[1]);
-            const at = if (variable)
-                e.heights.prefix(r)
-            else if (stacked)
-                run orelse list.start(g, r)
-            else
-                list.start(g, r);
-            if (stacked and !variable) {
+            if (variable) {
+                if (!outside) e = c.entry(i);
+                if (!outside) e.heights.setHeight(r, d[1]);
+                const at, const held = e.heights.rowAt(r);
+                const tall = if (outside) held else d[1];
+                f.* = .{ .x = 0, .y = at + head, .w = d[0], .h = tall };
+                far = @max(far, d[0]);
+                continue;
+            }
+            const at = run orelse list.start(g, r);
+            if (!s.wrap) {
                 run = at + d[a] + s.gap;
                 after = r + 1;
             }
@@ -903,14 +946,9 @@ pub const Ctx = struct {
         }
         const tail = g.extent + (if (run) |end| end - list.start(g, after) else 0);
         if (across) return .{ .frames = frames, .extent = far, .right = tail, .geo = g };
-        if (variable) return .{
-            .frames = frames,
-            .extent = e.heights.totalExtent() + head,
-            .right = far,
-            .geo = g,
-        };
-        const extent = @max(0, tail) + head;
-        return .{ .frames = frames, .extent = extent, .right = far, .geo = g };
+        if (variable and s.scroll_y) list.shiftView(c.l, e, e.heights.prefix(eye) - above);
+        const extent = if (variable) e.heights.totalExtent() else @max(0, tail);
+        return .{ .frames = frames, .extent = extent + head, .right = far, .geo = g };
     }
 
     fn stack(c: *Ctx, i: u32, cw: f32, ch: f32) Flow {
@@ -964,7 +1002,7 @@ pub const Ctx = struct {
         }
         const gaps = s.gap * @as(f32, @floatFromInt(count -| 1));
         const overfull = row and !vertical and !wrap and !s.scroll_x and s.height == null;
-        const tight = fixed + floor + gaps > cw;
+        const tight = fixed + floor + gaps > cw + 0.001;
         if (overfull and growing > 0 and tight) return c.stackAs(i, cw, ch, true);
         const spill = wrap and fixed + gaps > cw;
         if (row and !spill and growing > 0) {
@@ -1118,8 +1156,11 @@ pub const Ctx = struct {
             const cols = n.widget.window_list.columns.len;
             const across = s.row and !s.wrap;
             const head: f32 = if (cols > 0 and !across) head_band else 0;
-            const at = list.start(fl.geo, an.index);
-            const len = @max(0, fl.geo.pitch - s.gap);
+            const reaches = if (s.scroll_follow) |f| f.reach else false;
+            const at, const len = if (reaches and c.entry(i).heights.count != 0)
+                c.entry(i).heights.rowAt(an.index)
+            else
+                [2]f32{ list.start(fl.geo, an.index), @max(0, fl.geo.pitch - s.gap) };
             return if (across) .{ .x = at, .w = len } else .{ .y = at + head, .h = len };
         };
         for (k, fl.frames) |kid, fr| {
@@ -1149,7 +1190,7 @@ pub const Ctx = struct {
         const s = n.style;
         const now = c.now + @as(f64, @floatFromInt(c.l.lead_ns)) / std.time.ns_per_ms;
         const a: usize = if (s.scroll_x and !s.scroll_y) 0 else 1;
-        const space = followRoom(s, .{ cw, ch });
+        const space = list.followRoom(s, .{ cw, ch });
         const down = s.scroll_y or n.widget == .popup or (i == 0 and c.sheet != null);
         const edge = [2]f32{
             if (s.scroll_x) @max(0, fl.right + space[1][0] - cw) else 0,
@@ -1157,20 +1198,21 @@ pub const Ctx = struct {
         };
         const limit = [2]f32{ c.l.snap(edge[0]), c.l.snap(edge[1]) };
         var goal: ?f32 = null;
-        const e = c.entry(i);
+        var e = c.entry(i);
         const kept = if (e.away and e.limit[a] == limit[a]) e.target else null;
         e.limit = limit;
         if (n.widget == .window_list) {
             const wl = &n.widget.window_list;
             if (e.generation != wl.generation) {
                 e.generation = wl.generation;
-                e.scroll = .{ 0, 0 };
+                e.scroll, e.goal, e.seat = .{ .{ 0, 0 }, null, null };
                 for (&e.glide) |*g| g.active = false;
             }
-            if (wl.per_row > 0) {
+            if (wl.per_row > 0 and e.seat == null) {
                 const step = @abs(e.geo.pitch - fl.geo.pitch);
                 if (e.rows) |r| if (e.geo.cols != fl.geo.cols or step > 0.5) {
                     e.scroll[a] = c.l.snap(list.start(fl.geo, r.first) + space[0][a]);
+                    e.goal = null;
                     for (&e.glide) |*g| g.active = false;
                 };
             }
@@ -1183,8 +1225,9 @@ pub const Ctx = struct {
             const fr = if (at == i) Rect{} else fl.frames[nth];
             if (at != i and (fr.w <= 0 or fr.h <= 0)) continue;
             const got = if (at == i) c.locateIn(i, fl, null) else c.kidSpot(at, fr, null);
+            e = c.entry(i);
             const spot = got orelse continue;
-            e.anchor = an.request;
+            e.anchor, e.goal, e.seat = .{ an.request, null, null };
             e.scroll[a] = c.l.snap((if (a == 0) spot.x else spot.y) + an.offset + space[0][a]);
             for (&e.glide) |*g| g.active = false;
         };
@@ -1193,42 +1236,46 @@ pub const Ctx = struct {
         const resized = e.view[0] != cw or e.view[1] != ch;
         if (s.scroll_follow) |f| if (size > 0) {
             const at = c.locateIn(i, fl, f.target);
+            e = c.entry(i);
             span = if (at) |fr| (if (a == 0) .{ fr.x, fr.w } else .{ fr.y, fr.h }) else kept;
             if (at != null) span.?[0] += space[0][a];
             const h = if (f.target) |tid| hash(0, tid) else 0;
             const moved = resized or !std.meta.eql(span, e.target);
+            if (e.seat != null and c.sc.tick == 1) e.resumed = f.@"resume";
             const fresh = !e.paused and ((h != 0 and h != e.follow) or e.follow == 0 or moved);
             if (span) |sp| if (e.locate or (f.enabled and (fresh or f.@"resume" != e.resumed))) {
-                e.locate = false;
+                e.locate, e.paused = .{ false, false };
                 e.resumed = f.@"resume";
-                e.paused = false;
                 if (h != 0) e.follow = h;
                 goal = sp[0] - (size - sp[1]) * f.@"align";
+                list.tellFollow(n.id, sp[1], .{ cw, ch }, fl.frames);
             };
         };
+        if (goal == null) list.advanceGoal(c.l, c.scene, hash(0, n.id), e, c.now);
         current(e, now);
+        if (e.seat != null) e = list.reseat(c, i, fl);
         for (0..2) |ax| e.scroll[ax] = std.math.clamp(e.scroll[ax], 0, limit[ax]);
         if (goal) |g| {
             const to = std.math.clamp(c.l.snap(g), 0, limit[a]);
             const jump = c.l.reduced or resized;
+            list.leavePlace(c.l, c.scene, hash(0, n.id), e);
             if (jump) e.scroll[a] = to;
             e.drift = true;
             if (!e.glide[a].active) e.glide[a].to = e.scroll[a];
             e.glide[a].go(c.now, motion.glide, to, !jump);
             current(e, now);
         }
-        e.view = .{ cw, ch };
-        e.tags = .{ tagOf(c.scene, n.id, 1), tagOf(c.scene, n.id, 2) };
+        e.view, e.tags = .{ .{ cw, ch }, .{ tagOf(c.scene, n.id, 1), tagOf(c.scene, n.id, 2) } };
         e.pinned = false;
         for (c.kids(i)) |kid| e.pinned = e.pinned or c.all[kid].style.sticky != null;
         const dense: ?f32 = for (c.all[i..n.end]) |*d| {
             if (d.widget != .window_list) continue;
             break if (c.sc.map.getPtr(hash(0, d.id))) |held| held.dense else 0;
         } else null;
+        e.dense = dense orelse 0;
         for (0..2) |ax| aim(e, ax, now, dense);
         if (e.pinned and (e.glide[0].active or e.glide[1].active)) c.l.busy = true;
-        e.away = false;
-        e.target = span;
+        e.away, e.owes, e.target = .{ false, false, span };
         if (span) |sp| {
             e.axis = @intCast(a);
             if (goal == null and (e.paused or !e.glide[a].active)) {
@@ -1250,10 +1297,11 @@ pub const Ctx = struct {
 
     fn placeKids(c: *Ctx, i: u32, fl: Flow, org: [2]f32, scr: [2]f32, ch: f32, pass: Pass) void {
         const k = c.kids(i);
-        const shown = if (c.all[i].widget == .window_list) c.entry(i).rows else null;
+        const shown = if (c.all[i].widget == .window_list) list.placed(c.entry(i)) else null;
         const top = org[1] - scr[1] + pass.shift[1];
         const lift: f32 = if (shown) |rows| c.lifted(i, fl, rows, top, pass) else 0;
         var band_scroll: f32 = 0;
+        var prior: ?u32 = null;
         for (k, fl.frames) |kid, f| {
             const row = c.all[kid].row;
             if (shown) |rows| {
@@ -1279,7 +1327,9 @@ pub const Ctx = struct {
                 y = @min(@max(y, st.top), @max(y, ch - scr[1] - f.h));
             }
             const x = org[0] + f.x - scr[0];
+            if (prior) |from| list.lend(c, from, kid);
             c.place(kid, .{ .x = x, .y = org[1] + y, .w = f.w, .h = f.h }, held);
+            if (shown != null and c.all[i].style.wrap) prior = kid;
             if (shown != null) c.remember(kid);
             const table = c.all[kid].widget == .window_list and !c.all[kid].style.row;
             const headed = table and c.all[kid].widget.window_list.columns.len > 0;
@@ -1337,6 +1387,7 @@ pub const Ctx = struct {
         const below = @max(0, lim.h - anchor.y - anchor.h);
         const room = @max(below, anchor.y - 8);
         if (!beside and anchor.w > 1 and anchor.h > 1 and room > 0) h = @min(h, room);
+        if (!sheet) extent = h + list.cutScroll(c, k, frames, extent - h);
         const edge = @min(8, @max(0, (lim.w - w) / 2));
         const rise = @min(8, @max(0, (lim.h - h) / 2));
         const up = !beside and h > below and anchor.y >= h;
@@ -1403,7 +1454,7 @@ pub const Ctx = struct {
         const inner: Pass = .{
             .clip = if (docked) cut else view,
             .local = unbounded,
-            .cull = reach(panel, e, false),
+            .cull = list.reach(panel, e, false),
             .sight = panel,
             .layer = top,
             .frame = c.scrolled(i, own, view, 0),
@@ -1476,7 +1527,6 @@ pub const Ctx = struct {
         var live = true;
         var hidden = pass.hidden;
         var frame = pass.frame;
-        var own = pass.frame;
         var local = pass.local;
         if (s.motion) |m| {
             const e = c.moveOf(i);
@@ -1488,7 +1538,8 @@ pub const Ctx = struct {
             const hot = bare or c.hovered(i, if (m.hover) |h| h.ancestor else false);
             const when: motion.Moment = .{ .now = c.now, .reduced = c.l.reduced, .hovered = hot };
             const pose = e.step(m, s, spot, when);
-            const goal = e.view(m, s, motion.far_ms, c.l.reduced);
+            const calm = pose.active == 0 and m.timeline == null;
+            const goal = if (calm) pose else e.view(m, s, motion.far_ms, c.l.reduced);
             const sink = c.sinkOf(n);
             c.launch(e, m, .{ pose, goal }, sink);
             move = goal.translation;
@@ -1520,7 +1571,8 @@ pub const Ctx = struct {
             .w = size[0],
             .h = size[1],
         };
-        if (s.motion != null or s.rotation != null) {
+        var own = frame;
+        if (s.rotation != null or motion.resizes(s)) {
             const o = s.origin orelse [2]f32{ 0.5, 0.5 };
             const at = [2]f32{ shown.x + shown.w * o[0], shown.y + shown.h * o[1] };
             const r = std.math.degreesToRadians(s.rotation orelse 0);
@@ -1531,11 +1583,8 @@ pub const Ctx = struct {
         }
         const scrolling = s.scroll_x or s.scroll_y or (i == 0 and c.sheet != null);
         var next = pass;
-        next.shift = shift;
-        next.layer = layer;
-        next.frame = frame;
-        next.local = local;
-        next.hidden = hidden;
+        next.shift, next.layer, next.frame = .{ shift, layer, frame };
+        next.local, next.hidden = .{ local, hidden };
         if (s.clip or scrolling) {
             next.clip = pass.clip.overlap(shown);
             next.local = local.overlap(shown);
@@ -1543,7 +1592,7 @@ pub const Ctx = struct {
             next.cull = pass.cull.overlap(shown);
             next.sight = pass.sight.overlap(shown);
         }
-        const visible = pass.cull.overlap(shown);
+        const visible = pass.cull.overlap(inked(shown, pt));
         const least = c.l.touch.min_press_pt / c.l.zoom;
         const in_sight = pass.sight.overlap(shown);
         c.boxes[i] = .{
@@ -1570,13 +1619,14 @@ pub const Ctx = struct {
         const cw = @max(0, target.w - px);
         const ch = @max(0, target.h - py);
         const fl = c.flow(i, cw, ch);
-        const space = followRoom(s, .{ cw, ch });
+        const space = list.followRoom(s, .{ cw, ch });
         var scroll = [2]f32{ 0, 0 };
         if (scrolling) {
             scroll = c.scrollOf(i, fl, cw, ch);
             next.space = .{ pass.space[0] + scroll[0], pass.space[1] + scroll[1] };
             c.boxes[i].away = c.entry(i).away;
         }
+        const eye, var seen = .{ next.clip, next.cull };
         if (n.widget == .window_list and n.widget.window_list.columns.len > 0 and !s.row) {
             const below = pad[0] + @max(0, head_band - scroll[1]);
             var body = shown;
@@ -1592,51 +1642,45 @@ pub const Ctx = struct {
         if (scrolling) {
             next.frame = c.scrolled(i, frame, next.local, next.round);
             next.local = unbounded;
-            next.cull = reach(next.cull, c.entry(i), false);
+            next.cull = list.reach(next.cull, c.entry(i), false);
+            seen = list.reach(seen, c.entry(i), false);
         }
         if (n.widget == .window_list) {
             const e = c.entry(i);
-            const seen = next.cull;
-            const lo = seen.y - shown.y;
-            const hi = seen.y + seen.h - shown.y;
+            const lo, const hi = .{ seen.y - shown.y, seen.y + seen.h - shown.y };
             const across = s.row and !s.wrap;
             const wide = [2]f32{ seen.x - shown.x, seen.x + seen.w - shown.x };
             const span = if (across) wide else [2]f32{ lo, hi };
             const a: usize = if (across) 0 else 1;
             const lead_pad = if (a == 0) pad[3] else pad[0];
             const off = scroll[a] - lead_pad - space[0][a];
-            const variable = n.widget.window_list.variable_height and fl.geo.cols == 1 and !across;
-            var r = if (variable)
-                e.heights.visible(span[0] + off, span[1] + off)
-            else
-                list.visible(fl.geo, span[0] + off, span[1] + off);
-            if (fl.geo.cols == 1 and !across and !variable) for (c.kids(i), fl.frames) |kid, f| {
+            e.geo = fl.geo;
+            var r = list.rowsAt(e, span[0] + off, span[1] + off);
+            const even = e.heights.count == 0;
+            if (fl.geo.cols == 1 and !across and even) for (c.kids(i), fl.frames) |kid, f| {
                 if (f.y + f.h <= span[0] + off or f.y >= span[1] + off) continue;
                 r = .{ @min(r[0], c.all[kid].row), @max(r[1], c.all[kid].row + 1) };
             };
             const full = !scrolling and fl.geo.total <= 64;
-            const eye = next.clip;
-            const lag = if (!scrolling or e.glide[a].active) 0 else e.scroll[a] - scroll[a];
+            const box = c.sc.map.getPtr(c.scroller(next.frame));
+            const lag = if (box) |b| if (b.glide[a].active) 0 else b.scroll[a] - b.base[a] else 0;
             const near = (if (across) eye.x - shown.x else eye.y - shown.y) + off + lag;
             const from = near + fl.geo.pitch / 2;
-            const top = if (variable)
-                e.heights.visible(from, from)
-            else
-                list.visible(fl.geo, from, from);
+            const top = list.rowsAt(e, from, from);
+            e.later = if (full and !across and c.sc.tick != 1) list.leaves(e, r[1]) else null;
             e.rows = .{
                 .first = if (full) 0 else r[0],
                 .end = if (full) fl.geo.total else r[1],
                 .top = top[0],
             };
-            e.geo = fl.geo;
-            e.under = if (across or variable or full) 0 else c.scroller(next.frame);
+            e.under = if (across or full) 0 else c.scroller(next.frame);
             if (c.sc.map.getPtr(e.under)) |by| e.spans = .{
                 span[0] + off - by.reach[1][0],
                 span[1] + off - by.reach[1][1],
                 from - by.base[1] - lag,
             };
         }
-        if (scrolling) next.sight = reach(next.sight, c.entry(i), true);
+        if (scrolling) next.sight = list.reach(next.sight, c.entry(i), true);
         const slid = [2]f32{ scroll[0] - space[0][0], scroll[1] - space[0][1] };
         c.placeKids(i, fl, .{ target.x + pad[3], target.y + pad[0] }, slid, fl.extent, next);
         for (c.kids(i)) |kid| {
@@ -1668,9 +1712,11 @@ pub const Layout = struct {
     scenes: std.AutoHashMapUnmanaged(u32, Scene) = .empty,
     reduced: bool = false,
     stale: bool = false,
+    owing: bool = false,
     due: f64 = std.math.inf(f64),
     busy: bool = false,
     lead_ns: u64 = 0,
+    paced: u64 = 0,
     motions: std.ArrayList(paint.Motion) = .empty,
     hover: Marked = .{},
     host: Marked = .{},
@@ -1716,6 +1762,7 @@ pub const Layout = struct {
             map.deinit(l.gpa);
         }
         sc.frames.deinit(l.gpa);
+        if (sc.ahead) |held| l.gpa.free(held);
     }
 
     pub fn forget(l: *Layout, scene: u32) void {
@@ -1774,23 +1821,33 @@ pub const Layout = struct {
         }
     }
 
-    fn follow(l: *Layout, e: *Entry, before: [2]f32, at_ns: u64, glide: bool) void {
+    pub fn follow(
+        l: *Layout,
+        e: *Entry,
+        before: [2]f32,
+        at_ns: u64,
+        glide: bool,
+        whole: bool,
+    ) void {
         var target = e.scroll;
-        var inside = e.tags[0] != 0;
+        var inside = whole and e.tags[0] != 0;
         var far = false;
         for (0..2) |a| {
             if (e.glide[a].active) target[a] = @floatCast(e.glide[a].to);
             inside = inside and target[a] >= e.reach[a][0] and target[a] <= e.reach[a][1];
-            far = far or @abs(target[a] - before[a]) > e.margin[a];
+            far = far or 4 * @abs(target[a] - before[a]) > e.view[a];
         }
         if (e.target) |span| {
             const at = span[0] - target[e.axis];
             if ((at + span[1] <= 0 or at >= e.view[e.axis]) != e.away) inside = false;
         }
         if (!inside) {
+            e.owes = true;
             e.jumped = far and !glide;
-            l.stale = true;
-            return;
+            for (&e.way, target, before) |*way, to, was| way.* = std.math.clamp(to - was, -1, 1);
+            l.owing = glide and whole and list.leads(l, e, at_ns);
+            l.stale = l.stale or !l.owing;
+            if (!l.owing) return;
         }
         l.slide(e, before, target, glide, at_ns -| l.lead_ns);
         e.drift = true;
@@ -1805,38 +1862,30 @@ pub const Layout = struct {
     }
 
     pub fn find(l: *const Layout, scene: u32, id: []const u8) ?*Entry {
-        const sc = l.scenes.getPtr(scene) orelse return null;
-        return sc.map.getPtr(hash(0, id));
+        return (l.scenes.getPtr(scene) orelse return null).map.getPtr(hash(0, id));
     }
 
-    pub fn barTag(l: *const Layout, scene: u32, id: []const u8) u32 {
-        return (l.find(scene, id) orelse return 0).tags[1];
-    }
-
+    pub const eyed = list.eyed;
+    pub const scrollTo = list.scrollTo;
+    pub const scrollBy = list.scrollBy;
+    pub const lacksRows = list.lacksRows;
+    pub const parkView = list.parkView;
+    pub const unparkViews = list.unparkViews;
+    pub const isParked = list.isParked;
+    pub const owesGoal = list.owesGoal;
+    pub const awaitsGoal = list.awaitsGoal;
     pub const foresee = list.foresee;
+    pub const widen = list.widen;
     pub const prepare = list.prepare;
+    pub const hold = list.hold;
+    pub const reveal = list.reveal;
 
     pub fn rows(l: *const Layout, scene: u32, id: []const u8) ?Rows {
         return (l.find(scene, id) orelse return null).rows;
     }
 
-    fn snap(l: *const Layout, v: f32) f32 {
+    pub fn snap(l: *const Layout, v: f32) f32 {
         return @round(v * l.scale) / l.scale;
-    }
-
-    pub fn scrollTo(l: *Layout, scene: u32, id: []const u8, offset: [2]f32, now_ns: u64) void {
-        const e = l.find(scene, id) orelse return;
-        current(e, @as(f64, @floatFromInt(now_ns)) / 1e6);
-        const before = e.scroll;
-        var moved = false;
-        for (0..2) |a| {
-            const to = std.math.clamp(l.snap(offset[a]), 0, e.limit[a]);
-            moved = moved or e.glide[a].active or to != e.scroll[a];
-            e.scroll[a] = to;
-            e.glide[a].active = false;
-        }
-        e.paused = true;
-        if (moved) l.follow(e, before, now_ns, false);
     }
 
     pub fn locate(l: *Layout, scene: u32, id: []const u8) void {
@@ -1845,48 +1894,11 @@ pub const Layout = struct {
         l.stale = true;
     }
 
-    pub fn scrollBy(
-        l: *Layout,
-        scene: u32,
-        id: []const u8,
-        delta: [2]f32,
-        lines: ?[2]f32,
-        now_ns: u64,
-    ) bool {
-        const e = l.find(scene, id) orelse return false;
-        const now = @as(f64, @floatFromInt(now_ns)) / 1e6;
-        current(e, now);
-        const before = e.scroll;
-        const glide = lines != null and !l.reduced;
-        var moved = false;
-        for (0..2) |a| {
-            const step = if (lines) |w|
-                (if (w[a] != 0) w[a] * e.view[a] / 8 else delta[a])
-            else
-                delta[a];
-            if (step == 0) continue;
-            const cur = if (e.glide[a].active) @as(f32, @floatCast(e.glide[a].to)) else e.scroll[a];
-            const to = std.math.clamp(l.snap(cur + step), 0, e.limit[a]);
-            if (to == cur) continue;
-            moved = true;
-            if (glide) {
-                if (!e.glide[a].active) e.glide[a].to = e.scroll[a];
-                e.glide[a].go(now, motion.glide, to, true);
-            } else {
-                e.scroll[a] = to;
-                e.glide[a].active = false;
-            }
-        }
-        if (moved) {
-            e.paused = true;
-            l.follow(e, before, now_ns, glide);
-        }
-        return moved;
-    }
-
     pub fn arrange(l: *Layout, out: Allocator, task: Arrange) []const Box {
         const was = units.meter.enter(.layout);
         defer _ = units.meter.enter(was);
+        const begun = units.clock(.THREAD_CPUTIME_ID);
+        defer paint.Painter.work[0] += units.clock(.THREAD_CPUTIME_ID) -| begun;
         const n = task.list.len;
         const boxes = out.alloc(Box, n) catch return &.{};
         @memset(boxes, .{});
@@ -1897,7 +1909,7 @@ pub const Layout = struct {
         if (!got.found_existing) got.value_ptr.* = .{};
         const sc = got.value_ptr;
         sc.tick +%= 1;
-        if (!got.found_existing) {
+        if (sc.tick == 1) {
             const moving = list.movers(task.list);
             std.mem.swap(@TypeOf(l.spare), &sc.moves, &l.spare);
             sc.moves.ensureTotalCapacity(l.gpa, moving) catch return boxes;
@@ -1907,7 +1919,7 @@ pub const Layout = struct {
         const flat = arena.alloc(u32, n) catch return boxes;
         const dmemo = arena.alloc(Memo, n) catch return boxes;
         @memset(start, 0);
-        for (task.list[1..]) |node| if (node.parent < n) {
+        for (task.list[1..]) |*node| if (node.parent < n) {
             start[node.parent + 1] += 1;
         };
         var slots: u32 = 0;
@@ -1917,24 +1929,14 @@ pub const Layout = struct {
             start[i + 1] += start[i];
         }
         const fmemo = arena.alloc(FlowMemo, slots) catch return boxes;
-        @memset(fmemo, .{});
+        for (fmemo) |*way| way.n, way.last, way.free = .{ 0, 0, unknown };
         const cursor = arena.dupe(u32, start[0..n]) catch return boxes;
-        for (task.list[1..], 1..) |node, i| if (node.parent < n) {
+        for (task.list[1..], 1..) |*node, i| if (node.parent < n) {
             flat[cursor[node.parent]] = @intCast(i);
             cursor[node.parent] += 1;
         };
-        sc.hover = types.none;
-        sc.focus = types.none;
-        const host = if (l.host.scene == task.scene) l.host.id else "";
-        const wanted = if (l.hover.scene == task.scene) l.hover.id else host;
-        const focused = if (l.focus.scene == task.scene) l.focus.id else "";
-        for (task.list, 0..) |node, i| {
-            const hover_left = wanted.len > 0 and sc.hover == types.none;
-            const focus_left = focused.len > 0 and sc.focus == types.none;
-            if (!hover_left and !focus_left) break;
-            if (hover_left and std.mem.eql(u8, node.id, wanted)) sc.hover = @intCast(i);
-            if (focus_left and std.mem.eql(u8, node.id, focused)) sc.focus = @intCast(i);
-        }
+        sc.hover = list.hoverOf(l, task.scene, task.list);
+        sc.focus = list.indexOf(task.list, if (l.focus.scene == task.scene) l.focus.id else "");
         var c: Ctx = .{
             .l = l,
             .arena = arena,
@@ -1952,7 +1954,6 @@ pub const Layout = struct {
             .stamp = task.stamp,
             .fit = l.safeInsets() ++ [1]f32{l.touch.min_press_pt / l.zoom},
             .hover = sc.hover,
-            .spare = .{},
             .sheet = if (l.touch.popups == .sheet) task.sheet else null,
             .sheet_bottom = task.sheet_bottom,
         };
@@ -1961,9 +1962,12 @@ pub const Layout = struct {
             var ordered = false;
             for (k) |kid| ordered = ordered or task.list[kid].order >= 0;
             if (ordered) std.sort.insertion(u32, @constCast(k), task.list, orderBefore);
-            if (task.list[i].widget == .window_list) c.recall(@intCast(i));
+            if (task.list[i].widget != .window_list) continue;
+            list.noteRows(c.entry(@intCast(i)), &task.list[i].widget.window_list);
+            c.recall(@intCast(i));
         }
         const root = c.dims(0, task.area.w, task.area.h);
+        if (c.measured) if (l.texts.atlas.jobs) |q| q.glyphs.kick(q.data.?, true);
         const cap = sheet_share * (task.area.h - c.sheet_bottom) + c.sheet_bottom;
         const tall = if (c.sheet == null) root[1] else @min(root[1], cap);
         const y = task.area.y + if (c.sheet == null) 0 else task.area.h - tall;
@@ -1989,12 +1993,7 @@ pub const Layout = struct {
     pub fn rest(l: *Layout) void {
         l.spare.clearAndFree(l.gpa);
         var scenes = l.scenes.valueIterator();
-        while (scenes.next()) |sc| inline for (.{ &sc.map, &sc.moves }) |map| {
-            const roomy = map.count() * 4 < map.capacity();
-            if (roomy) if (map.cloneContext(l.gpa, units.Hashed{})) |kept| {
-                map.deinit(l.gpa);
-                map.* = kept;
-            } else |_| {};
-        };
+        while (scenes.next()) |sc| inline for (.{ &sc.map, &sc.moves, &sc.kept }) |map|
+            units.fitMap(l.gpa, map);
     }
 };

@@ -5,7 +5,8 @@ const types = @import("../types.zig");
 const tokens = @import("../tokens.zig");
 const paint = @import("../paint/paint.zig");
 const zui = @import("zui");
-const Rect = @import("../units.zig").Rect;
+const units = @import("../units.zig");
+const Rect = units.Rect;
 const Motion = types.Motion;
 const Style = types.Style;
 const Timeline = types.TransformTimeline;
@@ -125,6 +126,24 @@ const Look = struct {
     opacity: f32 = 1,
     tone: [2]f32 = .{ 1, 1 },
 };
+
+pub fn resizes(s: *const types.Style) bool {
+    const m = s.motion orelse return false;
+    const grows = if (m.hover) |h| h.grow[0] != 0 or h.grow[1] != 0 else false;
+    const moved = m.layout != null or m.timeline != null or m.enter != null or m.exit != null;
+    return grows or moved or s.scale != null;
+}
+
+pub fn swell(s: *const types.Style, r: Rect) paint.Swell {
+    const m = s.motion orelse return .{};
+    const grow = if (m.hover) |h| h.grow else return .{};
+    if (grow[0] == 0 and grow[1] == 0) return .{};
+    const o = s.origin orelse [2]f32{ 0.5, 0.5 };
+    const size = s.scale orelse [2]f32{ 1, 1 };
+    const wide = size[0] * (1 + grow[0] / @max(1, r.w));
+    const tall = size[1] * (1 + grow[1] / @max(1, r.h));
+    return .{ .at = .{ r.x + r.w * o[0], r.y + r.h * o[1] }, .by = .{ wide, tall } };
+}
 
 pub fn lookOf(p: Pose, goal: Pose) Look {
     const x = p.rect.x + p.translation[0] - goal.rect.x - goal.translation[0];
@@ -274,7 +293,7 @@ pub const State = struct {
             }
             if (h.opacity) |o| opacity *= o[0] + (o[1] - o[0]) * hv;
             for (&tone, [2]f32{ h.saturation, h.brightness }) |*v, lit| v.* = 1 + (lit - 1) * hv;
-            if (s.hovered) z = h.z_index;
+            if (s.hovered) z = @max(z, h.z_index);
         } else for (0..2) |a| {
             move[a] += @floatCast(pres[a]);
             scale[a] *= @floatCast(pres[a + 2]);
@@ -304,15 +323,14 @@ pub const State = struct {
         reduced: bool,
     ) Pose {
         var copy = s.*;
-        const goal = s.layout.to;
-        const target: Rect = .{
-            .x = @floatCast(goal[0]),
-            .y = @floatCast(goal[1]),
-            .w = @floatCast(goal[2]),
-            .h = @floatCast(goal[3]),
-        };
         const when: Moment = .{ .now = now, .reduced = reduced, .hovered = s.hovered };
-        return copy.step(m, style, target, when);
+        return copy.step(m, style, s.aimed(), when);
+    }
+
+    pub fn aimed(s: *const State) Rect {
+        const to = s.layout.to;
+        const at = [2]f32{ @floatCast(to[0]), @floatCast(to[1]) };
+        return .{ .x = at[0], .y = at[1], .w = @floatCast(to[2]), .h = @floatCast(to[3]) };
     }
 
     pub fn send(s: *State, m: *const Motion, pose: [2]Pose, sink: Sink) bool {
@@ -706,4 +724,45 @@ test "a loop sent while its node is hidden is sent again when the node is shown"
     } else return error.TestUnexpectedResult;
     try std.testing.expectEqual(@as(u16, 0), scaled.repeat);
     try std.testing.expectEqual(@as(u64, 970_000_000), scaled.at_ns);
+}
+
+test "a fade and a small shift take a new value at each refresh and end at their goal" {
+    var heap: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer heap.deinit();
+    const size: zui.Size = .{ .width = 100, .height = 50, .scale = 1 };
+    const canvas = try @import("../fixtures.zig").canvas(heap.allocator(), size);
+    const scene = canvas.scene(0);
+    scene.begin();
+    scene.push(7, .{});
+    scene.item(8, .{ .box = .{
+        .rect = .{ .w = 20, .h = 20 },
+        .fill = .{ .color = .{ 1, 0, 0, 1 } },
+    } });
+    scene.end();
+    const node = &scene.now.nodes.items[0];
+    var at: u64 = 0;
+    for ([_]u64{ 60, 120, 144, 240, 360 }) |rate| {
+        for ([_]zui.Property{ .translation, .opacity }, [_]f32{ 6, 1 }) |property, goal| {
+            try scene.animate(7, .{
+                .property = property,
+                .from = .{ 0, 0 },
+                .to = .{ goal, goal },
+                .duration_ms = 95,
+                .curve = .{ .cubic = .{ 0, 0, 1, 1 } },
+            }, at);
+            _ = scene.advance(at);
+            const seen = if (property == .opacity) &node.shade else &node.delta[4];
+            var more = true;
+            var steps: u64 = 0;
+            while (more) : (steps += 1) {
+                const was = seen.*;
+                scene.damage.clearRetainingCapacity();
+                at += std.time.ns_per_s / rate;
+                more = scene.advance(at);
+                try std.testing.expect(seen.* != was);
+            }
+            try std.testing.expectEqual(goal, seen.*);
+            try std.testing.expectEqual(rate * 95 / 1000 + 1, steps);
+        }
+    }
 }

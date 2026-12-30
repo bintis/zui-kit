@@ -3,6 +3,8 @@
 const std = @import("std");
 const loop = @import("loop");
 const win = @import("win");
+const zui = @import("zui");
+const Want = @import("windows.zig").Want;
 
 const H = *anyopaque;
 const Shared = std.atomic.Value;
@@ -13,6 +15,7 @@ const rest_ns = 100 * std.time.ns_per_ms;
 const reopen_ns = 2 * std.time.ns_per_s;
 const tell_ns = 5 * std.time.ns_per_s;
 const slack_ms = 16;
+const still_ms = 50;
 const forever = 0xffffffff;
 const current_mode = 0xffffffff;
 const nearest_monitor = 2;
@@ -52,7 +55,7 @@ extern "dxgi" fn CreateDXGIFactory1(
     *?*win.IDXGIFactory1,
 ) callconv(.winapi) i32;
 
-pub const When = union(enum) { now, after: u64 };
+const When = union(enum) { now, after: u64 };
 
 const Way = enum(u8) { none, timer, beat, tick };
 const Source = enum(u8) { blank, timer };
@@ -91,6 +94,22 @@ pub const Rhythm = struct {
     beat_ns: Shared(u64) = .init(0),
     beats: Shared(u32) = .init(0),
 
+    pub fn init(
+        events: loop.EventLoop,
+        window: H,
+        frame: loop.Callback,
+        tick: loop.Timer,
+        trace: bool,
+    ) Rhythm {
+        return .{
+            .events = events,
+            .window = window,
+            .frame = frame,
+            .tick = tick,
+            .trace = trace or zui.Trace.on,
+        };
+    }
+
     pub fn open(r: *Rhythm) !void {
         r.tally.from_ns = loop.monotonicNs();
         r.timer = makeTimer() orelse return error.Unavailable;
@@ -115,7 +134,13 @@ pub const Rhythm = struct {
         }
     }
 
-    pub fn ask(r: *Rhythm, when: When) void {
+    pub fn request(r: *Rhythm, want: Want) void {
+        const urgent = want.draw_now and !want.minimized;
+        const delay_ms = if (want.minimized) @max(want.delay_ms, still_ms) else want.delay_ms;
+        r.ask(if (urgent) .now else .{ .after = delay_ms });
+    }
+
+    fn ask(r: *Rhythm, when: When) void {
         const way: Way = switch (when) {
             .now => .tick,
             .after => |ms| if (ms *| std.time.ns_per_ms < r.period_ns.load(.monotonic))

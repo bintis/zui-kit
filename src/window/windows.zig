@@ -4,14 +4,17 @@ const std = @import("std");
 const loop = @import("loop");
 const api = @import("window.zig");
 const appearance_mod = @import("appearance.zig");
-const icons = @import("icon_windows.zig");
-const Rhythm = @import("rhythm_windows.zig").Rhythm;
-const zui = @import("zui");
+const world = @import("world.zig");
+const engine = world.part;
+const Pace = if (world.on)
+    @import("rhythm_windows.zig").Rhythm
+else
+    @import("vblank_windows.zig").Vblank;
 
 const Allocator = std.mem.Allocator;
 const H = *anyopaque;
 
-const Point = extern struct { x: i32 = 0, y: i32 = 0 };
+pub const Point = extern struct { x: i32 = 0, y: i32 = 0 };
 pub const Box = extern struct { left: i32 = 0, top: i32 = 0, right: i32 = 0, bottom: i32 = 0 };
 const Margins = extern struct { left: i32 = 0, right: i32 = 0, top: i32 = 0, bottom: i32 = 0 };
 const Proc = *const fn (H, u32, usize, isize) callconv(.winapi) isize;
@@ -29,7 +32,7 @@ const Class = extern struct {
     name: [*:0]const u16,
     small_icon: ?H = null,
 };
-const Monitor = extern struct {
+pub const Monitor = extern struct {
     size: u32 = @sizeOf(Monitor),
     area: Box = .{},
     work: Box = .{},
@@ -66,7 +69,7 @@ const k32 = struct {
     extern "kernel32" fn GlobalFree(H) callconv(.winapi) ?H;
     extern "kernel32" fn GlobalSize(H) callconv(.winapi) usize;
 };
-const u32x = struct {
+pub const u32x = struct {
     extern "user32" fn RegisterClassExW(*const Class) callconv(.winapi) u16;
     extern "user32" fn CreateWindowExW(
         u32,
@@ -97,8 +100,6 @@ const u32x = struct {
     extern "user32" fn LoadCursorW(?H, usize) callconv(.winapi) ?H;
     extern "user32" fn SetCursor(?H) callconv(.winapi) ?H;
     extern "user32" fn ScreenToClient(H, *Point) callconv(.winapi) i32;
-    extern "user32" fn ClientToScreen(H, *Point) callconv(.winapi) i32;
-    extern "user32" fn ClipCursor(?*const Box) callconv(.winapi) i32;
     extern "user32" fn RegisterClipboardFormatW([*:0]const u16) callconv(.winapi) u32;
     extern "user32" fn SetCapture(H) callconv(.winapi) ?H;
     extern "user32" fn ReleaseCapture() callconv(.winapi) i32;
@@ -160,6 +161,8 @@ const wm_rbuttonup = 0x0205;
 const wm_mbuttondown = 0x0207;
 const wm_mbuttonup = 0x0208;
 const wm_mousewheel = 0x020a;
+const wm_xbuttondown = 0x020b;
+const wm_xbuttonup = 0x020c;
 const wm_mousehwheel = 0x020e;
 const wm_dropfiles = 0x0233;
 const wm_mouseleave = 0x02a3;
@@ -172,10 +175,10 @@ const ws_sysmenu: u32 = 0x00080000;
 const ws_thickframe: u32 = 0x00040000;
 const ws_minimizebox: u32 = 0x00020000;
 const ws_maximizebox: u32 = 0x00010000;
-const swp_nosize: u32 = 0x0001;
+pub const swp_nosize: u32 = 0x0001;
 const swp_nomove: u32 = 0x0002;
-const swp_nozorder: u32 = 0x0004;
-const swp_noactivate: u32 = 0x0010;
+pub const swp_nozorder: u32 = 0x0004;
+pub const swp_noactivate: u32 = 0x0010;
 const swp_framechanged: u32 = 0x0020;
 const dwmwa_backdrop: u32 = 38;
 const dwmsbt_auto: u32 = 0;
@@ -183,7 +186,6 @@ const dwmsbt_acrylic: u32 = 3;
 const gwlp_userdata = -21;
 const gwl_style = -16;
 const wheel_step = 15.0;
-const still_ms = 50;
 
 const class_name = std.unicode.utf8ToUtf16LeStringLiteral("ZuiWindow");
 const png_format_name = std.unicode.utf8ToUtf16LeStringLiteral("PNG");
@@ -192,6 +194,8 @@ var class_ready = false;
 
 const Due = bitpack struct { resize: bool = false, paste: bool = false };
 
+pub const Want = struct { delay_ms: u64, draw_now: bool, minimized: bool };
+
 pub const Window = struct {
     gpa: Allocator,
     events: loop.EventLoop,
@@ -199,9 +203,8 @@ pub const Window = struct {
     instance: ?H = null,
     hwnd: H = undefined,
     created: bool = false,
-    live: bool = false,
+    pace: ?Pace = null,
     tick: ?loop.Timer = null,
-    rhythm: ?Rhythm = null,
     soon: ?loop.Timer = null,
     due: Due = .{},
     frame_wanted: bool = false,
@@ -231,12 +234,16 @@ pub const Window = struct {
     min_height: u32 = 0,
     cursor_shape: api.CursorShape = .default,
     cursor_handle: ?H = null,
-    confined: bool = false,
     maximize_rect: ?[4]f32 = null,
     maximize_modal_disabled: bool = false,
     current_appearance: api.Appearance = .{},
+    kept: engine.Kept = .{},
 
-    pub const Cursor = H;
+    pub const Cursor = engine.Cursor;
+    pub const makeCursor = engine.makeCursor;
+    pub const setCursorImage = engine.setCursorImage;
+    pub const freeCursor = engine.freeCursor;
+    pub const confine = engine.confine;
 
     pub fn open(
         gpa: Allocator,
@@ -264,7 +271,7 @@ pub const Window = struct {
             gpa.destroy(w);
             return error.Unavailable;
         };
-        w.live = true;
+        if (world.on) w.kept.live = true;
         return w;
     }
 
@@ -305,18 +312,16 @@ pub const Window = struct {
         if (w.dpi == 0) w.dpi = 96;
         w.placeClient(options.width, options.height);
         w.readClient();
-        if (options.panel) w.placeNear(options.at) else if (!w.decorations) w.placeMiddle();
+        if (options.panel)
+            w.placeNear(options.at)
+        else if (world.on and !w.decorations)
+            engine.placeMiddle(w);
         w.current_appearance = appearance_mod.detect();
         u32x.DragAcceptFiles(w.hwnd, 1);
-        w.tick = w.events.addTimer(.init(w, frameReady)) catch return error.Unavailable;
-        w.rhythm = .{
-            .events = w.events,
-            .window = w.hwnd,
-            .frame = .init(w, frameReady),
-            .tick = w.tick.?,
-            .trace = options.trace or zui.Trace.on,
-        };
-        try w.rhythm.?.open();
+        const tick = w.events.addTimer(.init(w, frameReady)) catch return error.Unavailable;
+        w.tick = tick;
+        w.pace = Pace.init(w.events, w.hwnd, .init(w, frameReady), tick, options.trace);
+        try w.pace.?.open();
         w.soon = w.events.addTimer(.init(w, deferred)) catch return error.Unavailable;
         w.defer_(.{ .resize = true });
         if (options.fullscreen) w.setPresentation(.{
@@ -327,7 +332,7 @@ pub const Window = struct {
     }
 
     fn teardown(w: *Window) void {
-        if (w.rhythm) |*rhythm| rhythm.close();
+        if (w.pace) |*pace| pace.close();
         if (w.tick) |t| w.events.removeTimer(t);
         if (w.soon) |t| w.events.removeTimer(t);
         if (w.created) {
@@ -350,15 +355,14 @@ pub const Window = struct {
     }
 
     pub fn requestFrame(w: *Window, delay_ms: u64) void {
+        if (!world.on and w.frame_wanted and (delay_ms > 0 or !w.draw_now)) return;
         w.frame_wanted = true;
-        const urgent = w.draw_now and !w.minimized;
-        const delay = if (w.minimized) @max(delay_ms, still_ms) else delay_ms;
-        const rhythm = if (w.rhythm) |*held| held else return w.events.arm(w.tick.?, delay);
-        rhythm.ask(if (urgent) .now else .{ .after = delay });
+        const pace = if (w.pace) |*held| held else return w.events.arm(w.tick.?, delay_ms);
+        pace.request(.{ .delay_ms = delay_ms, .draw_now = w.draw_now, .minimized = w.minimized });
     }
 
     pub fn presented(w: *Window, drawn: bool) void {
-        if (w.rhythm) |*rhythm| rhythm.presented(drawn);
+        if (w.pace) |*pace| pace.presented(drawn);
     }
 
     pub fn setPresentation(w: *Window, presentation: api.Presentation) void {
@@ -415,7 +419,7 @@ pub const Window = struct {
         w.base = .{ width, height };
         if (w.fullscreen or (width == w.logical[0] and height == w.logical[1])) return;
         w.placeClient(width, height);
-        if (!w.decorations) w.placeMiddle();
+        if (world.on and !w.decorations) engine.placeMiddle(w);
         w.readClient();
         w.emit(.{ .resize = w.size() });
     }
@@ -500,47 +504,6 @@ pub const Window = struct {
         _ = u32x.SetCursor(w.cursor_handle);
     }
 
-    pub fn makeCursor(_: *Window, image: *const api.CursorImage) ?Cursor {
-        var hot: [2]u32 = undefined;
-        for (&hot, image.hot) |*pixel, at| {
-            pixel.* = @intFromFloat(@round(@as(f32, @floatFromInt(at)) * image.scale));
-        }
-        const straight: icons.Straight = .{ .premultiplied = image.premultiplied_rgba };
-        return icons.make(.{ image.width, image.height }, hot, &straight);
-    }
-
-    pub fn setCursorImage(w: *Window, cursor: Cursor) void {
-        w.cursor_handle = cursor;
-        if (w.tracking) _ = u32x.SetCursor(cursor);
-    }
-
-    pub fn freeCursor(w: *Window, cursor: Cursor) void {
-        if (w.cursor_handle == cursor) w.setCursor(w.cursor_shape);
-        icons.free(cursor);
-    }
-
-    pub fn confine(w: *Window, on: bool) void {
-        w.confined = on;
-        w.clip();
-    }
-
-    fn clip(w: *Window) void {
-        var area: Box = .{};
-        var corner: Point = .{};
-        const known = u32x.GetClientRect(w.hwnd, &area) != 0 and
-            u32x.ClientToScreen(w.hwnd, &corner) != 0;
-        if (!w.confined or !known) {
-            _ = u32x.ClipCursor(null);
-            return;
-        }
-        _ = u32x.ClipCursor(&.{
-            .left = corner.x,
-            .top = corner.y,
-            .right = corner.x + area.right,
-            .bottom = corner.y + area.bottom,
-        });
-    }
-
     pub fn setMinSize(w: *Window, width: u32, height: u32) void {
         w.min_width = width;
         w.min_height = height;
@@ -623,7 +586,7 @@ pub const Window = struct {
     }
 
     fn emit(w: *Window, event: api.Event) void {
-        if (w.live) w.sink.event(w.sink.context, event);
+        if (!world.on or w.kept.live) w.sink.event(w.sink.context, event);
     }
 
     fn style(w: *const Window) u32 {
@@ -676,19 +639,6 @@ pub const Window = struct {
         _ = u32x.SetWindowPos(w.hwnd, null, x, y, 0, 0, keep);
     }
 
-    fn placeMiddle(w: *Window) void {
-        var monitor: Monitor = .{};
-        var area: Box = .{};
-        const own = u32x.MonitorFromWindow(w.hwnd, 2);
-        if (u32x.GetMonitorInfoW(own, &monitor) == 0) return;
-        if (u32x.GetWindowRect(w.hwnd, &area) == 0) return;
-        const work = monitor.work;
-        const x = work.left + @divTrunc(work.right - work.left - (area.right - area.left), 2);
-        const y = work.top + @divTrunc(work.bottom - work.top - (area.bottom - area.top), 2);
-        const keep = swp_nosize | swp_nozorder | swp_noactivate;
-        _ = u32x.SetWindowPos(w.hwnd, null, @max(work.left, x), @max(work.top, y), 0, 0, keep);
-    }
-
     fn readClient(w: *Window) void {
         var area: Box = .{};
         if (u32x.GetClientRect(w.hwnd, &area) == 0 or area.right < 1 or area.bottom < 1) return;
@@ -737,7 +687,7 @@ pub const Window = struct {
     fn frameReady(w: *Window) void {
         w.frame_wanted = false;
         w.draw_now = false;
-        if (w.rhythm) |*rhythm| rhythm.begin();
+        if (w.pace) |*pace| pace.begin();
         if (!w.shown) {
             _ = u32x.ShowWindow(w.hwnd, if (w.panel) 4 else 5);
             w.shown = true;
@@ -762,11 +712,15 @@ pub const Window = struct {
         return .{ .x = w.x, .y = w.y, .button = which, .modifiers = w.modifiers() };
     }
 
-    fn click(w: *Window, id: u32, lparam: isize) void {
-        const down = id == wm_lbuttondown or id == wm_rbuttondown or id == wm_mbuttondown;
+    fn click(w: *Window, id: u32, wparam: usize, lparam: isize) void {
+        const down = switch (id) {
+            wm_lbuttondown, wm_rbuttondown, wm_mbuttondown, wm_xbuttondown => true,
+            else => false,
+        };
         const which: u32 = switch (id) {
             wm_lbuttondown, wm_lbuttonup => 1,
             wm_mbuttondown, wm_mbuttonup => 2,
+            wm_xbuttondown, wm_xbuttonup => if (((wparam >> 16) & 0xffff) == 2) 5 else 4,
             else => 3,
         };
         const event = w.pointer(lparam, which);
@@ -850,7 +804,7 @@ pub const Window = struct {
             wm_close => w.emit(.close),
             wm_erasebkgnd => return 1,
             wm_displaychange => {
-                if (w.rhythm) |*rhythm| rhythm.turn();
+                if (w.pace) |*pace| pace.turn();
                 return null;
             },
             wm_settingchange => {
@@ -890,7 +844,7 @@ pub const Window = struct {
                     w.readClient();
                     w.emit(.{ .resize = w.size() });
                 }
-                if (w.confined) w.clip();
+                if (world.on and w.kept.confined) engine.clip(w, true);
             },
             wm_dpichanged => {
                 const dpi: u16 = @truncate(wparam >> 16);
@@ -951,12 +905,12 @@ pub const Window = struct {
             },
             wm_setfocus => {
                 w.focused_once = true;
-                if (w.confined) w.clip();
+                if (world.on and w.kept.confined) engine.clip(w, true);
                 w.emit(.{ .focus = true });
             },
             wm_killfocus => {
                 w.surrogate = 0;
-                if (w.confined) _ = u32x.ClipCursor(null);
+                if (world.on and w.kept.confined) engine.clip(w, false);
                 w.emit(.{ .focus = false });
                 w.emit(.leave);
                 if ((w.close_on_blur or w.panel) and w.focused_once and w.shown) w.emit(.close);
@@ -979,7 +933,11 @@ pub const Window = struct {
             wm_lbuttonup,
             wm_rbuttonup,
             wm_mbuttonup,
-            => w.click(id, lparam),
+            => w.click(id, wparam, lparam),
+            wm_xbuttondown, wm_xbuttonup => {
+                w.click(id, wparam, lparam);
+                return 1;
+            },
             wm_mousewheel, wm_mousehwheel => w.wheel(id, wparam),
             wm_keydown, wm_syskeydown, wm_keyup, wm_syskeyup => {
                 w.key(id == wm_keydown or id == wm_syskeydown, @intCast(wparam), lparam);

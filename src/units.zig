@@ -3,6 +3,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const linux = std.os.linux;
+const world = @import("features.zig").active.world;
 pub const Rect = @import("zui").Rect;
 pub const Color = [4]f32;
 pub const Hashed = struct {
@@ -20,9 +21,13 @@ pub fn snapClamp(val: f64, lo: f64, hi: f64, step: f64) f64 {
     return std.math.clamp(lo + steps * step, lo, hi);
 }
 
+const turn_gap_ns = std.time.ns_per_s / 16;
+
 pub const FramePacer = struct {
     gap_ns: u64 = 0,
     at_ns: u64 = 0,
+    beat_ns: u64 = 0,
+    seen_ns: u64 = 0,
 
     pub fn setRate(p: *FramePacer, fps: ?u32) void {
         p.gap_ns = if (fps) |r| if (r > 0) std.time.ns_per_s / r else 0 else 0;
@@ -37,7 +42,18 @@ pub const FramePacer = struct {
         p.at_ns = @max(now_ns -| @min(late_ns, p.gap_ns), @min(input_ns, now_ns));
         return null;
     }
+
+    pub fn turnNs(p: *FramePacer, now_ns: u64, callback_ns: u64, period_ns: u64) u64 {
+        const period = if (period_ns > 0) period_ns else turn_gap_ns;
+        const apart = callback_ns -| p.seen_ns;
+        if (apart -% (period - period / 8) < period / 4) p.beat_ns = callback_ns;
+        p.seen_ns = callback_ns;
+        const since = now_ns +| period / 4 -| p.beat_ns;
+        p.beat_ns += since / period * period;
+        return p.beat_ns + @max(1, (turn_gap_ns + period / 2) / period) * period;
+    }
 };
+
 pub const FrameGate = struct {
     wanted: bool = false,
     pending: bool = false,
@@ -50,6 +66,7 @@ pub const FrameGate = struct {
     go_cpu_ns: u64 = 0,
     begun_ns: u64 = 0,
     shown_ns: u64 = 0,
+    seen_ns: u64 = 0,
 
     pub const Step = enum { idle, wait, draw };
 
@@ -127,15 +144,19 @@ pub const ThreadCpu = struct {
 extern "c" fn pthread_mach_thread_np(thread: std.c.pthread_t) std.c.mach_port_t;
 const k32 = struct {
     extern "kernel32" fn GetCurrentThread() callconv(.winapi) ?*anyopaque;
-    extern "kernel32" fn QueryThreadCycleTime(?*anyopaque, *u64) callconv(.winapi) i32;
+    extern "kernel32" fn GetThreadTimes(?*anyopaque, *u64, *u64, *u64, *u64) callconv(.winapi) i32;
+    extern "kernel32" fn GetCurrentProcess() callconv(.winapi) ?*anyopaque;
+    extern "kernel32" fn GetProcessTimes(?*anyopaque, *u64, *u64, *u64, *u64) callconv(.winapi) i32;
 };
 const Cycles = struct {
     const span_ns = 250 * std.time.ns_per_us;
     var per_ms: std.atomic.Value(u64) = .init(0);
 
+    extern "kernel32" fn QueryThreadCycleTime(?*anyopaque, *u64) callconv(.winapi) i32;
+
     fn spent() u64 {
         var cycles: u64 = 0;
-        _ = k32.QueryThreadCycleTime(k32.GetCurrentThread(), &cycles);
+        _ = QueryThreadCycleTime(k32.GetCurrentThread(), &cycles);
         return cycles;
     }
 
@@ -153,12 +174,22 @@ const Cycles = struct {
         per_ms.store(best, .monotonic);
         return best;
     }
+
+    fn elapsedNs() u64 {
+        const cycles_per_ms = rate();
+        return @intCast(@as(u128, spent()) * std.time.ns_per_ms / cycles_per_ms);
+    }
 };
-pub fn clock(comptime id: enum { MONOTONIC, THREAD_CPUTIME_ID }) u64 {
+pub fn clock(comptime id: enum { MONOTONIC, THREAD_CPUTIME_ID, PROCESS_CPUTIME_ID }) u64 {
     if (builtin.os.tag == .windows) {
         if (id == .MONOTONIC) return @import("loop").monotonicNs();
-        const per_ms = Cycles.rate();
-        return @intCast(@as(u128, Cycles.spent()) * std.time.ns_per_ms / per_ms);
+        if (world and id == .THREAD_CPUTIME_ID) return Cycles.elapsedNs();
+        var times: [4]u64 = @splat(0);
+        _ = if (id == .PROCESS_CPUTIME_ID)
+            k32.GetProcessTimes(k32.GetCurrentProcess(), &times[0], &times[1], &times[2], &times[3])
+        else
+            k32.GetThreadTimes(k32.GetCurrentThread(), &times[0], &times[1], &times[2], &times[3]);
+        return (times[2] + times[3]) * 100;
     }
     var stamp: std.c.timespec = undefined;
     _ = std.c.clock_gettime(@field(std.c.clockid_t, @tagName(id)), &stamp);
@@ -175,10 +206,18 @@ pub fn MeterOf(comptime Part: type) type {
         wall_at_ns: u64 = 0,
         spent: Spent = .initFill(0),
         wall: Spent = .initFill(0),
+        submit_ns: u64 = 0,
 
         pub const Spent = std.EnumArray(Part, u64);
 
         pub inline fn enter(m: *@This(), phase: Part) Part {
+            if (Part == Phase) if (phase == .submit and m.submit_ns == 0) {
+                m.submit_ns = clock(.THREAD_CPUTIME_ID);
+            };
+            if (Part == Phase) if (parts.due_ns != 0) {
+                const was = parts.enter(phase);
+                if (!m.on) return was;
+            };
             if (!m.on) return .event;
             const wall_ns = if (m.walled) clock(.MONOTONIC) else 0;
             return m.step(phase, clock(.THREAD_CPUTIME_ID), wall_ns);
@@ -196,6 +235,57 @@ pub fn MeterOf(comptime Part: type) type {
     };
 }
 pub threadlocal var meter: Meter = .{};
+const read_least_ns = 50 * std.time.ns_per_us;
+pub const Laid = struct {
+    scene: u32 = 0,
+    why: enum { none, measured, fluid, moved, unsettled, changed, lit } = .none,
+};
+pub const Parts = struct {
+    laid: [8]Laid = @splat(.{}),
+    due_ns: u64 = 0,
+    at_ns: u64 = 0,
+    seen: u64 = 0,
+    longest_ns: u64 = 0,
+    phase: Phase = .event,
+    longest: Phase = .event,
+    took: Meter.Spent = .initFill(0),
+    read: Meter.Spent = .initFill(0),
+
+    pub fn start(p: *Parts, at_ns: u64, due_ns: u64) void {
+        const seen = p.seen;
+        p.* = .{ .due_ns = due_ns, .at_ns = at_ns, .seen = seen };
+    }
+
+    pub fn lay(p: *Parts, laid: Laid) void {
+        if (p.due_ns == 0) return;
+        for (&p.laid) |*one| if (one.why == .none) {
+            one.* = laid;
+            return;
+        };
+    }
+
+    fn enter(p: *Parts, phase: Phase) Phase {
+        p.leave();
+        if (p.at_ns > p.due_ns and p.longest_ns >= read_least_ns) _ = faults(.disk);
+        defer p.phase = phase;
+        return p.phase;
+    }
+
+    fn leave(p: *Parts) void {
+        const now_ns = clock(.MONOTONIC);
+        const stay_ns = now_ns -| p.at_ns;
+        p.took.getPtr(p.phase).* += stay_ns;
+        p.at_ns = now_ns;
+        if (stay_ns > p.longest_ns) p.longest_ns, p.longest = .{ stay_ns, p.phase };
+    }
+
+    pub fn saw(p: *Parts, count: u64) void {
+        if (p.due_ns != 0) p.leave();
+        p.read.getPtr(p.longest).* += count -| p.seen;
+        p.seen, p.longest_ns = .{ count, 0 };
+    }
+};
+pub threadlocal var parts: Parts = .{};
 pub const Work = struct {
     shapes: u64 = 0,
     new_glyphs: u64 = 0,
@@ -244,6 +334,20 @@ pub fn heapInUse() i64 {
     const blocks: Blocks = if (has_mallinfo) mallinfo2() else std.mem.zeroes(Blocks);
     return @intCast(blocks.uordblks + blocks.hblkhd);
 }
+pub fn words(path: [*:0]const u8) [3]u64 {
+    var found: [3]u64 = @splat(0);
+    if (builtin.os.tag != .linux) return found;
+    const opened = linux.open(path, .{ .ACCMODE = .RDONLY, .CLOEXEC = true }, 0);
+    if (linux.errno(opened) != .SUCCESS) return found;
+    const fd: i32 = @intCast(opened);
+    defer _ = linux.close(fd);
+    var text: [128]u8 = undefined;
+    const got = linux.read(fd, &text, text.len);
+    if (linux.errno(got) != .SUCCESS) return found;
+    var each = std.mem.tokenizeAny(u8, text[0..got], " \n");
+    for (&found) |*word| word.* = std.fmt.parseInt(u64, each.next() orelse "", 10) catch 0;
+    return found;
+}
 pub const Heap = struct {
     minflt: u64 = 0,
     anon: u64 = 0,
@@ -259,28 +363,47 @@ pub const Heap = struct {
             heap.fordblks = blocks.fordblks;
             heap.hblkhd = blocks.hblkhd;
         }
-        if (builtin.os.tag != .linux) return heap;
-        const opened = linux.open("/proc/self/statm", .{ .ACCMODE = .RDONLY, .CLOEXEC = true }, 0);
-        if (linux.errno(opened) != .SUCCESS) return heap;
-        const fd: i32 = @intCast(opened);
-        defer _ = linux.close(fd);
-        var text: [128]u8 = undefined;
-        const got = linux.read(fd, &text, text.len);
-        if (linux.errno(got) != .SUCCESS) return heap;
-        var words = std.mem.tokenizeScalar(u8, text[0..got], ' ');
-        _ = words.next();
-        const resident = std.fmt.parseInt(u64, words.next() orelse "", 10) catch return heap;
-        const shared = std.fmt.parseInt(u64, words.next() orelse "", 10) catch return heap;
-        heap.anon = (resident -| shared) * std.heap.pageSize();
+        const held = words("/proc/self/statm");
+        heap.anon = (held[1] -| held[2]) * std.heap.pageSize();
         return heap;
     }
 };
-pub fn faults(scope: enum { process, thread }) u64 {
+pub fn faults(scope: enum { process, thread, disk }) u64 {
     if (builtin.os.tag != .linux) return 0;
     var usage: linux.rusage = undefined;
     const who: i32 = if (scope == .process) linux.rusage.SELF else linux.rusage.THREAD;
     const rc = linux.getrusage(who, &usage);
-    return if (linux.errno(rc) == .SUCCESS) @intCast(usage.minflt + usage.majflt) else 0;
+    if (linux.errno(rc) != .SUCCESS) return 0;
+    if (scope != .process) parts.saw(@intCast(usage.majflt));
+    return @intCast(usage.majflt + if (scope == .disk) 0 else usage.minflt);
+}
+pub const ThreadUse = struct {
+    cpu_us: u64 = 0,
+    pages: u64 = 0,
+    read: u64 = 0,
+    turns: [2]u64 = @splat(0),
+
+    pub fn now() ThreadUse {
+        if (builtin.os.tag != .linux) return .{};
+        var usage: linux.rusage = undefined;
+        const rc = linux.getrusage(linux.rusage.THREAD, &usage);
+        if (linux.errno(rc) != .SUCCESS) return .{};
+        const seconds: i64 = usage.utime.sec + usage.stime.sec;
+        return .{
+            .cpu_us = @intCast(seconds * std.time.us_per_s + usage.utime.usec + usage.stime.usec),
+            .pages = @intCast(usage.minflt + usage.majflt),
+            .read = @intCast(usage.majflt),
+            .turns = .{ @intCast(usage.nvcsw), @intCast(usage.nivcsw) },
+        };
+    }
+};
+pub fn shortTurns() void {
+    if (builtin.os.tag != .linux or builtin.abi.isAndroid()) return;
+    var turn: linux.sched_attr = .{};
+    if (linux.sched_getattr(0, &turn, turn.size, 0) != 0) return;
+    if (turn.policy != @backingInt(linux.SCHED.Mode.NORMAL)) return;
+    turn.runtime = 100 * std.time.ns_per_us;
+    _ = linux.sched_setattr(0, &turn, 0);
 }
 pub const pages: std.mem.Allocator = if (builtin.os.tag == .linux and @sizeOf(usize) == 8)
     .{ .ptr = undefined, .vtable = &Reserve.vtable }
@@ -340,10 +463,33 @@ pub fn bytesOf(held: anytype) usize {
     }
     return sum;
 }
+pub fn fitMap(gpa: std.mem.Allocator, map: anytype) void {
+    const room = map.count() + map.count() / 4;
+    if (room * 2 >= map.capacity()) return;
+    const next = map.cloneContext(gpa, Hashed{}) catch return;
+    map.deinit(gpa);
+    map.* = next;
+    map.ensureTotalCapacityContext(gpa, room, Hashed{}) catch {};
+}
 pub fn writeFields(w: *std.Io.Writer, values: anytype) std.Io.Writer.Error!void {
     inline for (@typeInfo(@TypeOf(values)).@"struct".field_names) |name| {
         try w.print("\t" ++ name ++ "={d}", .{@field(values, name)});
     }
+}
+
+test "fitMap gives back a table that is too large and keeps its entries" {
+    const gpa = std.testing.allocator;
+    var map: std.HashMapUnmanaged(u64, u32, Hashed, 80) = .empty;
+    defer map.deinit(gpa);
+    for (0..3000) |key| try map.put(gpa, key, 7);
+    const large = map.capacity();
+    fitMap(gpa, &map);
+    try std.testing.expectEqual(large, map.capacity());
+    for (40..3000) |key| _ = map.remove(key);
+    fitMap(gpa, &map);
+    try std.testing.expect(map.capacity() * 16 <= large);
+    try std.testing.expectEqual(40, map.count());
+    for (0..40) |key| try std.testing.expectEqual(7, map.get(key));
 }
 
 test "bytesOf adds the lists, the maps and the arenas of a struct and of its optional parts" {
@@ -457,6 +603,23 @@ test "FramePacer paces frames, locks phase on late ticks, and yields to urgent i
     try std.testing.expectEqual(@as(?u64, p.gap_ns - period), p.due(tick + period, 0));
     try std.testing.expectEqual(tick, p.at_ns);
     try std.testing.expectEqual(@as(?u64, null), p.due(tick + 2 * period, 0));
+}
+
+test "the images of a loop keep one gap of whole display periods from the last callback run" {
+    for ([_]u64{ 240, 144, 60 }, [_]u64{ 15, 9, 4 }) |rate, count| {
+        const period = std.time.ns_per_s / rate;
+        const first = std.time.ns_per_s;
+        var p: FramePacer = .{};
+        _ = p.turnNs(first + 200, first, period);
+        var due = p.turnNs(first + period + 200, first + period, period);
+        try std.testing.expectEqual(first + period + count * period, due);
+        for ([_]u64{ 0, 900_000, 300_000 }) |late| {
+            const callback_ns = due - count * period + std.time.ns_per_ms / 2;
+            const next = p.turnNs(due + late, callback_ns, period);
+            try std.testing.expectEqual(due + count * period, next);
+            due = next;
+        }
+    }
 }
 
 test "FrameGate draws the first frame at once and at most one frame per display refresh" {
@@ -619,6 +782,7 @@ test "ThreadCpu reads the CPU clock of the thread that adopted it" {
 }
 
 test "the thread clock counts work that is shorter than a tick of the system timer" {
+    if (!world) return error.SkipZigTest;
     const wall_from = clock(.MONOTONIC);
     const from = clock(.THREAD_CPUTIME_ID);
     const began = clock(.MONOTONIC);

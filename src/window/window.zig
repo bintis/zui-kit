@@ -4,6 +4,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const units = @import("../units.zig");
 const values = @import("values");
+const world = @import("world.zig");
 
 pub const CursorShape = enum(u8) {
     default,
@@ -17,17 +18,16 @@ pub const CursorShape = enum(u8) {
     nesw_resize,
     not_allowed,
 };
-pub const CursorImage = struct {
+pub const CursorImage = if (world.on) struct {
     premultiplied_rgba: []const u8,
     width: u32,
     height: u32,
     hot: [2]u32,
     scale: f32,
-};
+} else @compileError(world.missing("CursorImage"));
 
-/// The scale to draw a cursor image at. A Wayland compositor takes a whole scale only, so a
-/// display with a fractional scale gets an image finer than its pixels, never a coarser one.
 pub fn cursorScale(scale: f32) f32 {
+    if (!world.on) @compileError(world.missing("cursorScale"));
     const whole = builtin.os.tag != .linux or scale == @round(scale);
     return if (whole) scale else @ceil(scale * 1.5);
 }
@@ -81,6 +81,7 @@ pub const Presentation = struct { resizable: bool, decorations: bool, fullscreen
 pub const Modifiers = bitpack struct(u8) {
     shift: bool = false, ctrl: bool = false, alt: bool = false, super: bool = false, _: u4 = 0 };
 pub const Pointer = struct { x: f32, y: f32, button: u32 = 0, modifiers: Modifiers = .{} };
+pub const side_keys = [2]u32{ 0x1008ff26, 0x1008ff27 };
 pub const Scroll = struct {
     x: f32,
     y: f32,
@@ -148,7 +149,7 @@ pub const Window = switch (builtin.os.tag) {
         @import("linux.zig").Window,
 };
 
-pub const Cursor = Window.Cursor;
+pub const Cursor = if (world.on) Window.Cursor else @compileError(world.missing("Cursor"));
 
 pub const app_buttons = !(builtin.abi.isAndroid() or builtin.os.tag == .ios);
 

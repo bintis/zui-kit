@@ -6,6 +6,7 @@ const tokens = @import("../tokens.zig");
 const icons = @import("../icons.zig");
 const units = @import("../units.zig");
 const Painter = @import("../paint/paint.zig").Painter;
+const Swell = @import("../paint/paint.zig").Swell;
 const text = @import("../text/text.zig");
 const layout = @import("layout.zig");
 const motion = @import("motion.zig");
@@ -35,6 +36,8 @@ const plain: types.Paint = .{};
 const line_height = tokens.font.line_height;
 const bullet = "\u{2022}";
 const focus_line: f32 = 1.5;
+const popup_blur: f32 = 48;
+const popup_tone: [2]f32 = .{ 1.6, 1 };
 
 fn paintOf(n: *const Node) *const types.Paint {
     return n.style.paint orelse &plain;
@@ -72,6 +75,15 @@ fn field(n: *const Node) bool {
     return n.widget == .text_input or n.widget == .text_area;
 }
 
+pub fn labelled(n: *const Node) bool {
+    const drawn = switch (n.widget) {
+        .text => return n.label.len > 0,
+        .button, .item, .toggle, .range, .choice, .menu, .file_picker => true,
+        else => field(n),
+    };
+    return drawn and n.label.len > 0 and !paintOf(n).hide_label;
+}
+
 pub fn textStyle(n: *const Node) text.Style {
     const s = n.style;
     const p = paintOf(n);
@@ -92,6 +104,36 @@ pub fn textStyle(n: *const Node) text.Style {
         .families = p.font_families,
         .language = n.language,
         .writing_mode = s.writing_mode,
+    };
+}
+
+pub fn retold(list: []const Node, boxes: []const Box) void {
+    for (list[0..boxes.len], boxes) |*n, *box| {
+        const sized = n.style.width != null and n.style.height != null;
+        if (sized and n.widget == .text) @constCast(box).text = 0;
+    }
+}
+
+pub fn headStyle(n: *const Node) text.Style {
+    var ts = textStyle(n);
+    ts.size = 11.5;
+    ts.alignment = .start;
+    return ts;
+}
+
+pub fn hugs(n: *const Node, full: bool) ?bool {
+    const s = n.style;
+    if (s.full_width or s.width_percent != null) return false;
+    if (s.width != null) return true;
+    return switch (n.widget) {
+        .text, .button, .file_picker, .choice, .toggle, .popup => true,
+        .container, .surface => if (!full)
+            n.widget == .container
+        else if (s.grid != null or s.writing_mode != .horizontal)
+            false
+        else
+            null,
+        else => false,
     };
 }
 
@@ -124,6 +166,10 @@ pub fn textRect(n: *const Node, box: *const Box) Rect {
     return r;
 }
 
+pub fn upright(n: *const Node) bool {
+    return n.style.writing_mode != .horizontal;
+}
+
 pub fn track(n: *const Node, box: *const Box) Rect {
     const s = n.style;
     const pad = layout.padEdges(s);
@@ -133,6 +179,10 @@ pub fn track(n: *const Node, box: *const Box) Rect {
     const label: f32 = if (paintOf(n).hide_label) 0 else s.font_size * line_height;
     const top = box.rect.y + pad[0] + label;
     const room = @max(0, box.rect.h - pad[0] - pad[2] - label);
+    if (upright(n)) {
+        const x = box.rect.x + (box.rect.w + pad[3] - pad[1] - height) / 2;
+        return .{ .x = x, .y = top + thumb / 2, .w = height, .h = @max(0, room - thumb) };
+    }
     const left = box.rect.x + pad[3] + thumb / 2;
     const w = @max(0, box.rect.w - pad[1] - pad[3] - thumb);
     return .{ .x = left, .y = top + (room - height) / 2, .w = w, .h = height };
@@ -347,22 +397,43 @@ pub fn barThumb(n: *const Node, box: *const Box, a: usize) ?Rect {
 pub fn locateRect(n: *const Node, box: *const Box) ?Rect {
     if (!box.away) return null;
     const v = box.clip.overlap(box.rect);
-    if (n.label.len == 0) return .{ .x = v.x + v.w - 76, .y = v.y + v.h - 48, .w = 40, .h = 40 };
-    return .{ .x = v.x + v.w - 148, .y = v.y + v.h - 28, .w = 120, .h = 20 };
+    const end = v.x + v.w;
+    if (n.label.len != 0) return .{ .x = end - 148, .y = v.y + v.h - 28, .w = 120, .h = 20 };
+    const side, const room = .{ tokens.space.s8, tokens.space.s4 };
+    const strip = box.clip.x + box.clip.w - end;
+    const out = if (strip < room) -room else @min(strip, side);
+    const low = v.y + v.h - tokens.space.s2;
+    return .{ .x = end - side + out, .y = low - side, .w = side, .h = side };
 }
 
-pub fn bars(p: *Painter, texts: *text.Text, n: *const Node, box: *const Box, tag: ?u32) void {
-    if (tag) |frame| {
-        p.group(frame, null, 0, .{ 1, 0, 0, 1, 0, 0 }, null);
-        const ink = dim(n.style.foreground, 0.14);
-        for (0..2) |a| if (barThumb(n, box, a)) |t| p.fill(t, @splat(2), ink);
+fn raise(p: *Painter, r: Rect, by: f32) void {
+    const round: @Vector(4, f32) = @splat(tokens.radius.md / by);
+    p.fill(r, round, p.theme.popover);
+    p.outline(r, round, p.theme.border, 1 / by);
+}
+
+pub const Bar = struct { tag: u32, ink: ?units.Color };
+
+pub fn bars(
+    p: *Painter,
+    texts: *text.Text,
+    n: *const Node,
+    box: *const Box,
+    shown: ?Bar,
+    lit: bool,
+) void {
+    if (shown) |bar| {
+        p.group(bar.tag, null, 0, .{ 1, 0, 0, 1, 0, 0 }, null);
+        if (bar.ink) |ink| for (0..2) |a| if (barThumb(n, box, a)) |t| p.fill(t, @splat(2), ink);
         p.restore();
     }
     const r = locateRect(n, box) orelse return;
     if (n.label.len == 0) {
         const icon = icons.symbol(.locate, 1, false);
-        p.fill(r, @splat(20), p.theme.card);
-        p.symbol(icon, .{ .x = r.x + 9, .y = r.y + 9, .w = 22, .h = 22 }, p.theme.muted);
+        p.shadow(r, @splat(tokens.radius.md), tokens.shadow.knob);
+        raise(p, r, 1);
+        const spot: Rect = .{ .x = r.x + 8, .y = r.y + 8, .w = 16, .h = 16 };
+        p.symbol(icon, spot, if (lit) p.theme.accent else p.theme.muted);
         return;
     }
     var ts = textStyle(n);
@@ -421,6 +492,46 @@ fn drawToggle(
     p.eased(0, null);
 }
 
+fn emblem(p: *Painter, n: *const Node, r: Rect, tone: units.Color) void {
+    const s = n.style;
+    const pt = paintOf(n);
+    const sy = pt.symbol orelse return;
+    const pad = layout.padEdges(s);
+    const lead = iconLeads(n) and !pt.hide_label and n.label.len > 0;
+    const fit = @min(r.w - pad[1] - pad[3], r.h - pad[0] - pad[2]);
+    const side = if (lead) tokens.size.lead_icon else fit;
+    const inset: [2]f32 = .{ if (lead) pad[3] else (r.w - side) / 2, (r.h - side) / 2 };
+    const spot: Rect = .{ .x = r.x + inset[0], .y = r.y + inset[1], .w = side, .h = side };
+    p.symbol(sy, spot, tone);
+}
+
+fn arrow(p: *Painter, n: *const Node, r: Rect) void {
+    if (paintOf(n).hide_label or (n.widget != .choice and n.widget != .menu)) return;
+    const down = icons.symbol(.down, 1, false);
+    const side: f32 = if (n.widget == .choice) 12 else 16;
+    const right = r.x + r.w - layout.padEdges(n.style)[1] - side;
+    const spot: Rect = .{ .x = right, .y = r.y + (r.h - side) / 2, .w = side, .h = side };
+    p.symbol(down, spot, if (n.widget == .choice) p.theme.muted else n.style.foreground);
+}
+
+pub fn iconOf(p: *Painter, n: *const Node, r: Rect) void {
+    if (n.widget != .image) emblem(p, n, r, n.style.foreground);
+    arrow(p, n, r);
+}
+
+fn popupPlate(p: *Painter, s: *const types.Style, r: Rect) void {
+    const round: @Vector(4, f32) = @splat(tokens.radius.xl);
+    if (s.background[3] == 0) {
+        p.shadow(r, round, tokens.shadow.dark.float);
+        if (p.theme.popover[3] < 1) {
+            p.layerBegin(r, tokens.radius.xl, popup_tone);
+            p.layerEnd(@splat(0), 0, popup_blur * p.blur_scale);
+        }
+        p.fill(r, round, p.theme.popover);
+    }
+    if (s.border == 0) p.outline(r, round, p.theme.border, 1);
+}
+
 pub fn draw(
     p: *Painter,
     texts: *text.Text,
@@ -436,6 +547,8 @@ pub fn draw(
     if (!box.shown) return;
     const s = n.style;
     const pt = paintOf(n);
+    const plate = state.pressed and n.widget == .container and n.parent < list.len;
+    if (plate and paintOf(&list[n.parent]).press_fill != null) return;
     const r = box.rect;
     const rad: @Vector(4, f32) = s.corners orelse @splat(s.radius);
     const wet = if (comptime features.active.glass) p.look.material == .liquid else false;
@@ -460,17 +573,18 @@ pub fn draw(
         p.shadow(r, rad, sh);
     };
     if (box.sheet) p.fill(r, @splat(tokens.radius.xl), p.theme.popover);
-    const ground = if (box.unstuck) dim(s.background, 0) else s.background;
+    const filling = if (state.pressed) pt.press_fill orelse s.background else s.background;
+    const ground = if (box.unstuck) dim(filling, 0) else filling;
     const poured = if (wet) !grown and liquid.pane(p, n, r, rad, ground) else false;
     const dressed = grown or poured;
-    if (!dressed and (s.background[3] > 0 or eased)) {
+    if (!dressed and (filling[3] > 0 or eased)) {
         p.eased(tag +% 4, pace);
         p.fill(r, rad, ground);
     }
     const lit = !pt.hide_lift and (boxy(n) or n.widget == .item);
     const carried = if (wet) n.widget == .toggle or liquid.carried(p) else false;
     const moves = n.widget == .range or carried;
-    const held = state.pressed and !pt.hide_lift and !moves;
+    const held = state.pressed and !pt.hide_lift and !moves and pt.press_fill == null;
     const lift: f32 = if (held) 0.12 else if (lit and state.hovered) 0.06 else 0;
     if (!grown and (lift > 0 or (lit and eased))) {
         p.eased(tag +% 5, pace);
@@ -489,19 +603,22 @@ pub fn draw(
         .line = edge,
         .width = line,
     }, state);
+    const swell: Swell = if (state.hovered) motion.swell(s, r) else .{};
+    if (pt.magnify and swell.by[1] > 1) {
+        const under = p.theme.background;
+        const round = tokens.radius.md / swell.by[1];
+        p.fill(r, @splat(round), .{ under[0], under[1], under[2], 1 });
+        raise(p, r, swell.by[1]);
+    }
     var tone = lit_ink orelse s.foreground;
     if (wet) tone = liquid.inked(p, r, tone);
     for (pt.gradients) |g| p.gradient(r, rad, g);
     if (pt.image) |url| _ = p.picture(url, r, pt.image_fit, rad, 1, false);
-    if (pt.symbol) |sy| {
-        const pad = layout.padEdges(s);
-        const lead = iconLeads(n) and !pt.hide_label and n.label.len > 0;
-        const fit = @min(r.w - pad[1] - pad[3], r.h - pad[0] - pad[2]);
-        const side = if (lead) tokens.size.lead_icon else fit;
-        const inset: [2]f32 = .{ if (lead) pad[3] else (r.w - side) / 2, (r.h - side) / 2 };
-        const spot: Rect = .{ .x = r.x + inset[0], .y = r.y + inset[1], .w = side, .h = side };
-        p.symbol(sy, spot, tone);
-    }
+    const covers = if (n.widget == .image)
+        n.widget.image.opacity >= 1 and pt.image_fit != .contain
+    else
+        false;
+    if (!covers) emblem(p, n, r, tone);
     if (pt.polyline.len > 0) p.polyline(pt.polyline, r, s.foreground, 1.5);
     if (!dressed and (s.border > 0 or (eased and !pt.thumb))) {
         p.eased(tag +% 6, pace);
@@ -510,11 +627,10 @@ pub fn draw(
     }
     const ring: Rect = .{ .x = r.x - 1, .y = r.y - 1, .w = r.w + 2, .h = r.h + 2 };
     const wider = rad + @as(@Vector(4, f32), @splat(1));
-    var label = n.label.len > 0;
     switch (n.widget) {
         .image => |im| {
-            label = false;
-            _ = p.picture(im.url, r, pt.image_fit, rad, im.opacity, im.flip_y);
+            const ready = p.picture(im.url, r, pt.image_fit, rad, im.opacity, im.flip_y);
+            if (covers and !ready) emblem(p, n, r, tone);
         },
         .toggle => |w| if (wet) {
             liquid.toggle(p, scene, n, switchTrack(n, r), w.checked, state.pressed);
@@ -522,8 +638,11 @@ pub fn draw(
         .range => |w| part: {
             const spec = pt.range;
             const tr = track(n, box);
+            const up = upright(n);
+            const sides: [2]f32 = if (up) .{ tr.h, tr.w } else .{ tr.w, tr.h };
+            const long, const thick = sides;
             const span = w.max - w.min;
-            const value, const due = ranged(w, units.clock(.MONOTONIC), tr.w * p.scale);
+            const value, const due = ranged(w, units.clock(.MONOTONIC), long * p.scale);
             p.due_ns = @min(p.due_ns, if (state.pressed) std.math.maxInt(u64) else due);
             const moved = (if (state.pressed) w.value else value) - w.min;
             const frac: f32 = if (span > 0) @floatCast(std.math.clamp(moved / span, 0, 1)) else 0;
@@ -531,7 +650,7 @@ pub fn draw(
             const knob = if (spec) |g| g.thumb else s.foreground;
             const rest: f32 = if (spec) |g| g.thumb_size else 14;
             const active: f32 = if (spec) |g| g.active_thumb_size else rest;
-            if (wet) break :part liquid.slider(p, scene, n, &.{
+            if (wet and !up) break :part liquid.slider(p, scene, n, &.{
                 .track = tr,
                 .value = frac,
                 .size = if (rest > 0) rest else active,
@@ -543,53 +662,32 @@ pub fn draw(
             const size = if (rest == 0 or state.pressed) active else rest;
             const seen: f32 = if (rest > 0 or state.hovered or state.pressed) 1 else 0;
             const lead = if (frac > 0) s.foreground else dim(s.foreground, 0);
-            const round: @Vector(4, f32) = @splat(tr.h / 2);
+            const round: @Vector(4, f32) = @splat(thick / 2);
+            const run = @max(long * frac, thick);
+            const at_x = if (up) tr.x + tr.w / 2 else tr.x + tr.w * frac;
+            const at_y = if (up) tr.y + tr.h * (1 - frac) else tr.y + tr.h / 2;
+            var filled = tr;
+            if (up) filled.y += tr.h - run;
+            if (up) filled.h = run else filled.w = run;
             p.fill(tr, round, back);
-            p.fill(.{ .x = tr.x, .y = tr.y, .w = @max(tr.w * frac, tr.h), .h = tr.h }, round, lead);
-            const left = tr.x + tr.w * frac - size / 2;
-            const dot: Rect = .{ .x = left, .y = tr.y + (tr.h - size) / 2, .w = size, .h = size };
+            p.fill(filled, round, lead);
+            const dot: Rect = .{ .x = at_x - size / 2, .y = at_y - size / 2, .w = size, .h = size };
             if (rest > 0) p.shadow(dot, @splat(size / 2), tokens.shadow.dark.thumb);
             p.fill(dot, @splat(size / 2), dim(knob, seen));
         },
-        .choice, .menu => if (!pt.hide_label) {
-            const pad = layout.padEdges(s);
-            const down = icons.symbol(.down, 1, false);
-            const side: f32 = if (n.widget == .choice) 12 else 16;
-            const right = r.x + r.w - pad[1] - side;
-            const middle = r.y + (r.h - side) / 2;
-            const ink = if (n.widget == .choice) p.theme.muted else s.foreground;
-            p.symbol(down, .{ .x = right, .y = middle, .w = side, .h = side }, ink);
-        },
-        .popup => |w| {
-            label = false;
-            const round: @Vector(4, f32) = @splat(tokens.radius.xl);
-            if (w.open and !poured and s.background[3] == 0) {
-                p.shadow(r, round, tokens.shadow.dark.float);
-                p.fill(r, round, p.theme.popover);
-            }
-            if (w.open and !poured and s.border == 0) p.outline(r, round, p.theme.border, 1);
-        },
-        .text_input => |w| {
-            label = false;
-            editField(p, texts, n, box, state, edit, w.secret);
-        },
-        .text_area => {
-            label = false;
-            editField(p, texts, n, box, state, edit, false);
-        },
-        .custom => |w| {
-            label = false;
-            w.draw(w.context, p, texts, r, state);
-        },
-        .container, .window_list, .window_surface => label = false,
-        .surface, .gesture, .drag_region => label = false,
+        .choice, .menu => arrow(p, n, r),
+        .popup => |w| if (w.open and !poured) popupPlate(p, s, r),
+        .text_input => |w| editField(p, texts, n, box, state, edit, w.secret),
+        .text_area => editField(p, texts, n, box, state, edit, false),
+        .custom => |w| w.draw(w.context, p, texts, r, state),
         else => {},
     }
     if (state.ring and !field(n)) p.outline(ring, wider, s.foreground, focus_line);
-    if (pt.hide_label and n.widget != .text) label = false;
-    if (label) {
+    if (labelled(n) and !field(n)) {
         var ts = textStyle(n);
         ts.color = tone;
+        p.swell = swell;
+        defer p.swell = .{};
         texts.drawAs(box.text, n.label, textRect(n, box), &ts);
     }
 }
@@ -598,6 +696,20 @@ const fixtures = @import("../fixtures.zig");
 
 fn fixture(widget: types.Widget) Node {
     return fixtures.node("", widget, &fixtures.plain);
+}
+
+test "a text of fixed size forgets its text key, a text that sizes itself keeps it" {
+    const sized: types.Style = .{ .width = 34, .height = 16 };
+    const words: types.Widget = .{ .text = "0:00" };
+    const nodes = [_]Node{
+        fixtures.node("fixed", words, &sized),
+        fixtures.node("free", words, &fixtures.plain),
+        fixtures.node("button", .{ .button = "0:00" }, &sized),
+    };
+    var boxes: [nodes.len]Box = @splat(fixtures.box(0, 0, 34, 16, 0));
+    for (&boxes) |*box| box.text = 7;
+    retold(&nodes, &boxes);
+    for (boxes, [_]u64{ 0, 7, 7 }) |box, key| try std.testing.expectEqual(key, box.text);
 }
 
 test "a button text is centered and a text area text wraps from the top" {
@@ -617,6 +729,21 @@ test "a button text is centered and a text area text wraps from the top" {
     try std.testing.expect(!line.wrap);
     try std.testing.expect(line.vertical == .middle);
     try std.testing.expectEqual(types.TextAlign.start, line.alignment);
+}
+
+test "a label is drawn on a text and on a control that shows it, not on a surface" {
+    const bare: types.Style = .{ .paint = &.{ .hide_label = true } };
+    const cases = [_]struct { types.Widget, *const types.Style, bool }{
+        .{ .{ .button = "" }, &fixtures.plain, true },
+        .{ .{ .button = "" }, &bare, false },
+        .{ .{ .text = "" }, &bare, true },
+        .{ .{ .surface = "" }, &fixtures.plain, false },
+    };
+    for (cases) |case| {
+        var node = fixtures.node("", case[0], case[1]);
+        node.label = "Play";
+        try std.testing.expectEqual(case[2], labelled(&node));
+    }
 }
 
 test "a text field insets its text by the padding and the field margin" {
@@ -751,11 +878,77 @@ test "flat looks draw each control with no effect and with the 200 ms curves of 
     }
 }
 
+test "a pressed row and a selected row have one fill each, and a row pressed again has one" {
+    const tint: units.Color = .{ 0.8, 0.6, 0.4, 0.13 };
+    const look: types.Paint = .{ .press_fill = tint };
+    const idle: types.Style = .{ .radius = 6, .paint = &look };
+    const chosen: types.Style = .{ .radius = 6, .paint = &look, .background = tint };
+    const wash: types.Style = .{ .radius = 6, .background = .{ 1, 1, 1, 0.05 } };
+    var list = [_]Node{
+        fixtures.node("first", .{ .surface = "" }, &idle),
+        fixtures.node("first/hover", .container, &wash),
+        fixtures.node("second", .{ .surface = "" }, &idle),
+        fixtures.node("second/hover", .container, &wash),
+    };
+    for ([_]u32{ 0, 2 }) |row| {
+        list[row].end = row + 2;
+        list[row + 1].parent = row;
+        list[row + 1].end = row + 2;
+    }
+    const boxes: [list.len]Box = @splat(fixtures.box(10, 10, 80, 32, 0));
+    var heap: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer heap.deinit();
+    const a = heap.allocator();
+    const canvas = try fixtures.canvas(a, .{ .width = 1, .height = 1, .scale = 1 });
+    var painter: Painter = .{
+        .gpa = a,
+        .canvas = canvas,
+        .scene = canvas.scene(0),
+        .arena = .init(a),
+        .trace = false,
+        .depth = 1,
+    };
+    const texts = try text.Text.open(a, &painter);
+    defer texts.close();
+    for ([_]struct { chosen: usize, press: ?usize, tints: [2]usize }{
+        .{ .chosen = 0, .press = 1, .tints = .{ 1, 1 } },
+        .{ .chosen = 1, .press = null, .tints = .{ 0, 1 } },
+        .{ .chosen = 0, .press = null, .tints = .{ 1, 0 } },
+        .{ .chosen = 0, .press = 0, .tints = .{ 1, 0 } },
+    }) |case| for (case.tints, 0..) |want, row| {
+        const on, const down = .{ row == case.chosen, row == case.press };
+        list[row * 2].style = if (on) &chosen else &idle;
+        list[row * 2 + 1].style = if (on) &fixtures.plain else &wash;
+        painter.layers[0].clearRetainingCapacity();
+        const state: State = .{ .hovered = down, .pressed = down };
+        for (row * 2..row * 2 + 2) |at| {
+            draw(&painter, texts, 1, &list, &boxes, at, state, null);
+        }
+        var tints: usize = 0;
+        var others: usize = 0;
+        for (painter.layers[0].items) |op| if (op == .item and op.item.value == .box) {
+            const fill = op.item.value.box.fill;
+            const tinted = fill == .color and std.meta.eql(tint, fill.color);
+            if (tinted) tints += 1 else others += 1;
+        };
+        try std.testing.expectEqual(want, tints);
+        try std.testing.expectEqual(@intFromBool(!on and !down), others);
+    };
+}
+
 test "a range track keeps room for the label and the thumb" {
     const style: types.Style = .{ .padding = .{ 5, 3 }, .font_size = 10 };
     const node = fixtures.node("", fixtures.slider(), &style);
     const box: Box = .{ .rect = .{ .x = 0, .y = 0, .w = 214, .h = 60 } };
     try fixtures.expectRect(.{ .x = 12, .y = 36, .w = 190, .h = 4 }, track(&node, &box));
+    const paint: types.Paint = .{
+        .hide_label = true,
+        .range = .{ .track_height = 4, .thumb_size = 10, .active_thumb_size = 10 },
+    };
+    const tall: types.Style = .{ .writing_mode = .vertical_rl, .paint = &paint };
+    const level = fixtures.node("", fixtures.slider(), &tall);
+    const narrow = fixtures.box(2, 6, 20, 52, 0);
+    try fixtures.expectRect(.{ .x = 10, .y = 11, .w = 4, .h = 42 }, track(&level, &narrow));
 }
 
 test "a secret value shows one bullet for each character" {
@@ -788,6 +981,114 @@ test "a scroll bar thumb follows the scroll offset 3 px inside the edge, hides w
     const hidden: types.Style = .{ .scroll_y = true, .hide_scroll_bar = true };
     box.content = .{ 50, 400 };
     try std.testing.expect(barThumb(&fixtures.node("", .container, &hidden), &box, 1) == null);
+}
+
+test "the locate button is a 32 px square beside the rows and clear of the scroll bar" {
+    const style: types.Style = .{ .scroll_y = true };
+    const node = fixtures.node("", .container, &style);
+    const clip: Rect = .{ .x = 10, .y = 20, .w = 400, .h = 300 };
+    var box: Box = .{ .rect = clip, .clip = clip, .content = .{ 400, 900 } };
+    try std.testing.expect(locateRect(&node, &box) == null);
+    box.away = true;
+    const inner = locateRect(&node, &box).?;
+    try fixtures.expectRect(.{ .x = 362, .y = 280, .w = 32, .h = 32 }, inner);
+    try std.testing.expect(inner.x + inner.w <= barThumb(&node, &box, 1).?.x);
+    box.rect.w = 370;
+    const beside = locateRect(&node, &box).?;
+    try fixtures.expectRect(.{ .x = 378, .y = 280, .w = 32, .h = 32 }, beside);
+    const thumb = barThumb(&node, &box, 1).?;
+    try std.testing.expect(beside.x >= thumb.x + thumb.w);
+    var said = node;
+    said.label = "Back";
+    try fixtures.expectRect(.{ .x = 232, .y = 292, .w = 120, .h = 20 }, locateRect(&said, &box).?);
+}
+
+test "a see-through popup blurs what is behind it, an opaque popup draws no blur" {
+    const node = fixtures.node("menu", fixtures.popup(true), &fixtures.plain);
+    const box = fixtures.box(10, 10, 80, 60, 0);
+    var painter: Painter = .{
+        .gpa = std.testing.allocator,
+        .canvas = undefined,
+        .scene = undefined,
+        .arena = .init(std.testing.allocator),
+        .trace = false,
+        .depth = 1,
+    };
+    defer painter.arena.deinit();
+    for ([_]f32{ 1, 0.78 }) |alpha| {
+        painter.theme.popover[3] = alpha;
+        painter.layers[0].clearRetainingCapacity();
+        draw(&painter, undefined, 1, &.{node}, &.{box}, 0, .{}, null);
+        var blurs: usize = 0;
+        for (painter.layers[0].items) |op| if (op == .push) {
+            const g = op.push.group;
+            if (g.backdrop_blur == 0) continue;
+            blurs += 1;
+            try std.testing.expectEqual(popup_blur, g.backdrop_blur);
+            try std.testing.expectEqual(popup_tone, g.tone);
+            try fixtures.expectRect(box.rect, g.clip.?.rect);
+            try std.testing.expectEqual(tokens.radius.xl, g.clip.?.radius);
+        };
+        try std.testing.expectEqual(@as(usize, @intFromBool(alpha < 1)), blurs);
+    }
+}
+
+test "a grown letter is rastered at its shown size on whole pixels, over an opaque plate" {
+    var heap: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer heap.deinit();
+    const a = heap.allocator();
+    const canvas = try fixtures.canvas(a, .{ .width = 1, .height = 1, .scale = 2 });
+    var painter: Painter = .{
+        .gpa = a,
+        .canvas = canvas,
+        .scene = canvas.scene(0),
+        .arena = .init(a),
+        .scale = 2,
+        .trace = false,
+        .depth = 1,
+    };
+    painter.theme.popover[3] = 0.78;
+    const texts = try text.Text.open(a, &painter);
+    defer texts.close();
+    const grow: types.Motion = .{ .hover = .{ .grow = .{ 9, 7 } } };
+    const styles = [_]types.Style{ .{
+        .font_size = 9.5,
+        .origin = .{ 0.9, 0.5 },
+        .motion = &grow,
+        .paint = &.{ .magnify = true, .hide_lift = true },
+    }, .{ .font_size = 9.5 * 1.5 } };
+    const box = fixtures.box(10, 20, 22, 14, 0);
+    var quads: [2]@import("zui").Quad = undefined;
+    for (&styles, &quads, [_]usize{ 3, 0 }) |*style, *quad, plates| {
+        var node = fixtures.node("a", .{ .button = "" }, style);
+        node.label = "A";
+        painter.layers[0].clearRetainingCapacity();
+        draw(&painter, texts, 1, &.{node}, &.{box}, 0, .{ .hovered = plates > 0 }, null);
+        var count: usize = 0;
+        var inked = false;
+        for (painter.layers[0].items) |op| if (op == .item) switch (op.item.value) {
+            .box => |plate| {
+                if (count == 0) try std.testing.expectEqual(@as(f32, 1), plate.fill.color[3]);
+                count += 1;
+            },
+            .glyphs => |glyphs| {
+                quad.* = glyphs.quads[0];
+                inked = true;
+            },
+            else => {},
+        };
+        try std.testing.expectEqual(plates, count);
+        if (!inked) return error.SkipZigTest;
+    }
+    try std.testing.expectEqual(quads[1].source, quads[0].source);
+    const swell = motion.swell(&styles[0], box.rect);
+    const small = quads[0].dest;
+    for (swell.at, swell.by, [_]f32{ small.x, small.y }) |at, by, from| {
+        const pixel = (at + (from - at) * by) * 2;
+        try std.testing.expectApproxEqAbs(@round(pixel), pixel, 0.01);
+    }
+    try std.testing.expectApproxEqAbs(quads[0].source.w, small.w * swell.by[0] * 2, 0.01);
+    try std.testing.expectApproxEqAbs(quads[0].source.h, small.h * swell.by[1] * 2, 0.01);
 }
 
 test "composeEdit and arena selection handle > 2048 bytes with IME preedit without truncation" {

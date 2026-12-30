@@ -21,6 +21,7 @@ pub const Features = struct {
     flex_shrink: bool = true,
     borrowed_catalogs: bool = false,
     release_fontconfig: bool = false,
+    world: bool = false,
     rest_ms: u32 = 500,
 };
 

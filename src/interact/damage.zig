@@ -10,12 +10,14 @@ const controls = @import("../layout/controls.zig");
 const layout = @import("../layout/layout.zig");
 const root = @import("interact.zig");
 const ptr = @import("pointer.zig");
+const decoder = @import("../paint/paint.zig").decoder;
 const stage = if (features.active.glass) @import("../glass/stage.zig") else struct {};
 
 const Rect = units.Rect;
 const Shadow = types.Shadow;
 const Node = types.Node;
 const none = types.none;
+const log = std.log.scoped(.app);
 
 const Open = struct {
     frame: u32 = none,
@@ -47,40 +49,222 @@ fn scales(s: *const types.Style) bool {
     return grows or m.layout != null or m.timeline != null;
 }
 
-fn urlsOf(node: *const Node) std.mem.SplitIterator(u8, .scalar) {
+pub fn urlsOf(node: *const Node) std.mem.SplitIterator(u8, .scalar) {
     const ground = if (node.style.paint) |p| p.image else null;
     const url = if (node.widget == .image) node.widget.image.url else ground orelse "";
     return std.mem.splitScalar(u8, url, 0);
 }
 
 pub fn again(i: *root.Interact) void {
-    for (i.scenes) |sc| for (sc.list) |*node| {
-        var urls = urlsOf(node);
-        while (urls.next()) |url| i.arrival = i.arrival or (i.asked.get(url) orelse false);
-    };
+    const hidden = if (@hasField(@TypeOf(i.win.*), "hidden")) i.win.hidden else false;
+    const was = .{ i.arrival or hidden or !decoder.enabled, i.owed };
+    i.arrival, i.owed = .{ false, true };
+    if (!hidden) asks(i, i.scenes, false);
+    if (i.arrival) {
+        const since_us = (units.clock(.MONOTONIC) -| i.input_ns) / std.time.ns_per_us;
+        log.info("covers read between two paints, {d} us after the input", .{since_us});
+        i.win.requestFrame(0);
+    }
+    i.arrival, i.owed = .{ i.arrival or was[0], was[1] };
 }
 
 pub fn arrive(i: *root.Interact, urls: []const []const u8) void {
-    for (urls) |wanted| i.forget(wanted);
+    var complete = false;
+    for (urls) |wanted| {
+        complete = complete or i.asked.contains(wanted);
+        i.forget(wanted);
+    }
     for (i.scenes) |sc| for (sc.list) |*node| {
         var shown = urlsOf(node);
-        while (shown.next()) |url| for (urls) |wanted| {
-            i.arrival = i.arrival or std.mem.eql(u8, url, wanted);
-        };
+        while (shown.next()) |url| {
+            complete = complete and (i.asked.get(url) orelse true);
+            for (urls) |wanted| i.arrival = i.arrival or std.mem.eql(u8, url, wanted);
+        }
     };
+    if (!i.arrival or !complete) return;
+    if (!i.used or i.gap_ns != std.math.maxInt(u64)) return;
+    i.win.draw_now = true;
+    const since_us = (units.clock(.MONOTONIC) -| i.input_ns) / std.time.ns_per_us;
+    if (since_us < std.time.us_per_s) log.info("covers in {d} us after the press", .{since_us});
 }
 
-fn missing(i: *root.Interact, scene: u32, node: *const Node) void {
+pub fn missing(i: *root.Interact, scene: u32, node: *const Node) void {
     var urls = urlsOf(node);
     const url = while (urls.next()) |each| {
         if (each.len == 0) return;
         if (i.painter.pictureSize(each) != null) return i.forget(each);
         if (!(i.asked.get(each) orelse break each)) return;
     } else return;
-    const copy = i.gpa.dupe(u8, url) catch return;
     const absent = !i.sink.picture(i.sink.context, scene, url);
+    if (absent and i.painter.pictureSize(url) != null) {
+        i.arrival = i.arrival or i.owed;
+        return;
+    }
+    const copy = i.gpa.dupe(u8, url) catch return;
     i.asked.put(i.gpa, copy, absent) catch return i.gpa.free(copy);
     if (absent) missing(i, scene, node);
+}
+
+fn asks(i: *root.Interact, scenes: []const root.Scene, shut: bool) void {
+    for ([_]bool{ false, true }) |ahead| for (scenes) |sc| {
+        if (i.passing and i.drag.axis != null and onScene(i.press, sc.id)) continue;
+        for (sc.list[0..sc.boxes.len], sc.boxes) |*node, *box| {
+            if (!box.shown or box.hidden or box.ahead != ahead) continue;
+            const named = urlsOf(node).buffer.len != 0;
+            if (named and ((ahead and i.hopped) or putsOff(i, ahead))) {
+                i.hopped = true;
+                if (ahead) return;
+            }
+            if (!i.hopped and !shut) missing(i, sc.id, node) else if (!reads(i, node)) {
+                if (shut) i.hopped, i.painter.left_ns = .{ true, i.painter.covers_until_ns };
+                break;
+            }
+        }
+    };
+}
+
+fn runs(i: *const root.Interact) bool {
+    const lead_ns = i.layout.lead_ns;
+    return i.glided_ns == i.input_ns or i.gap_ns <= lead_ns + lead_ns / 2;
+}
+
+fn putsOff(i: *const root.Interact, ahead: bool) bool {
+    if (!i.painter.answers) return false;
+    const drags = i.drag.axis != null;
+    if (!ahead and (drags or i.gap_ns > i.layout.lead_ns / 2 * 3)) return false;
+    const share: u64 = if (drags or runs(i)) 10 else 5;
+    const room_ns = if (ahead) ptr.covers_ns / share else ptr.spread_ns;
+    const ran_ns = units.clock(.MONOTONIC) -| i.painter.begun_ns;
+    return ran_ns -% room_ns < ptr.covers_ns;
+}
+
+fn reads(i: *root.Interact, node: *const Node) bool {
+    const p = i.painter;
+    var urls = urlsOf(node);
+    while (urls.next()) |url| {
+        if (url.len == 0 or p.pictureSize(url) != null) return true;
+        const now_ns = units.clock(.MONOTONIC);
+        const late = now_ns -| i.input_ns >= ptr.covers_ns;
+        const room_ns = @min(p.begun_ns +| ptr.spread_ns, i.input_ns +| ptr.answer_ns);
+        if (late or now_ns >= @max(p.begun_ns +| ptr.covers_ns / 20, room_ns)) return false;
+        const from: usize = if (std.mem.startsWith(u8, url, "file://")) 7 else 0;
+        if (!p.pictureRead(url, url[from..])) continue;
+        i.arrival = i.arrival or i.owed;
+        return true;
+    }
+    return true;
+}
+
+pub fn keepAsks(i: *root.Interact, list: []const Node) void {
+    const q, const to = i.painter.covers orelse return;
+    for (list) |*node| {
+        var urls = urlsOf(node);
+        while (urls.next()) |url| if (i.asked.contains(url)) q.renew(to, decoder.hashOf(url));
+    }
+}
+
+pub fn owe(i: *root.Interact) void {
+    if (!i.hopped or !i.painter.drawn()) return;
+    i.hopped, i.owed = .{ false, true };
+}
+
+pub fn askLeft(i: *root.Interact) void {
+    if (!i.owed or i.arrival) return;
+    const begun_ns = i.painter.begun_ns;
+    i.painter.begun_ns = units.clock(.MONOTONIC);
+    askAll(i, i.scenes);
+    i.painter.begun_ns = begun_ns;
+    i.owed = false;
+}
+
+pub fn readAhead(i: *root.Interact) void {
+    defer i.leapt = false;
+    if (i.leapt or !i.owed or i.down or !runs(i)) return;
+    const p = i.painter;
+    const held = .{ p.begun_ns, p.answers };
+    p.begun_ns, p.answers = .{ units.clock(.MONOTONIC), false };
+    const room_ns = ptr.covers_ns / 4;
+    const next_ns = i.input_ns +| i.layout.lead_ns -| room_ns;
+    i.owed = !readUntil(i, @min(p.begun_ns + room_ns, next_ns));
+    p.begun_ns, p.answers = held;
+}
+
+fn readUntil(i: *root.Interact, until_ns: u64) bool {
+    for ([_]bool{ false, true }) |ahead| for (i.scenes) |sc| {
+        for (sc.list[0..sc.boxes.len], sc.boxes) |*node, *box| {
+            if (!box.shown or box.hidden or box.ahead != ahead) continue;
+            const named = ahead and controls.labelled(node);
+            if (!named and urlsOf(node).buffer.len == 0) continue;
+            if (units.clock(.MONOTONIC) >= until_ns) return false;
+            if (named) shapeOne(i, node, box);
+            missing(i, sc.id, node);
+        }
+    };
+    return true;
+}
+
+fn shapeOne(i: *root.Interact, node: *const Node, box: *const layout.Box) void {
+    if (node.widget == .text_area) return;
+    i.texts.postAs(box.text, node.label, controls.textRect(node, box), &controls.textStyle(node));
+}
+
+fn shapeAll(i: *root.Interact, sc: root.Scene) void {
+    for (sc.list[0..sc.boxes.len], sc.boxes) |*node, *box| {
+        if (!box.shown or box.hidden or box.ahead or !controls.labelled(node)) continue;
+        shapeOne(i, node, box);
+    }
+}
+
+pub fn heldDown(i: *root.Interact, zoom: f32, until_ns: u64) bool {
+    const p = i.painter;
+    if (!i.down or zoom == p.zoom) {
+        i.scaled = @splat(0);
+        return i.down;
+    }
+    const scale = p.scale;
+    defer p.scale = scale;
+    p.scale = scale / p.zoom * zoom;
+    if (i.scaled[0] != zoom) {
+        i.texts.foreseen = i.texts.turn;
+        for (i.scenes) |sc| shapeAll(i, sc);
+        i.scaled[0] = zoom;
+    }
+    if (i.scaled[1] != zoom and iconsAhead(i, until_ns)) i.scaled[1] = zoom;
+    return true;
+}
+
+fn iconsAhead(i: *root.Interact, until_ns: u64) bool {
+    const p = i.painter;
+    p.icon_scale = p.scale;
+    defer p.icon_scale = 0;
+    for (i.scenes) |sc| for (sc.list[0..sc.boxes.len], sc.boxes) |*node, *box| {
+        if (!box.shown or box.hidden or box.ahead) continue;
+        if (units.clock(.MONOTONIC) >= until_ns) return false;
+        controls.iconOf(p, node, box.rect);
+    };
+    return true;
+}
+
+fn askAll(i: *root.Interact, scenes: []const root.Scene) void {
+    const shut = i.painter.isShut(i.painter.begun_ns);
+    const work = &@TypeOf(i.painter.*).work;
+    work[4] -%= units.clock(.THREAD_CPUTIME_ID);
+    const held = &i.painter.canvas.atlas.textures;
+    var due = shut or i.hopped;
+    for (scenes) |sc| for (sc.list[0..sc.boxes.len], sc.boxes) |*node, *box| {
+        if (!box.shown or box.hidden) continue;
+        var urls = urlsOf(node);
+        if (urls.buffer.len == 0) continue;
+        while (urls.next()) |url| {
+            if (held.picture(url, held.building) != null) {
+                i.forget(url);
+                break;
+            }
+            due = due or !i.asked.contains(url);
+        }
+    };
+    if (due) asks(i, scenes, shut);
+    work[4] +%= units.clock(.THREAD_CPUTIME_ID);
 }
 
 fn above(frames: []const layout.Frame, from: u32, frame: u32) bool {
@@ -123,7 +307,7 @@ fn reach(i: *root.Interact, sc: root.Scene, stack: *Stack, n: usize, frame: u32)
     }
 }
 
-fn scrolls(node: *const Node) bool {
+pub fn scrolls(node: *const Node) bool {
     return node.style.scroll_x or node.style.scroll_y or node.widget == .popup;
 }
 
@@ -152,12 +336,9 @@ fn nodeState(
     const node = &sc.list[n];
     var state = i.stateOf(sc.id, node.id);
     const inked = has_hover and if (node.style.paint) |pt| pt.hover_ink != null else false;
-    const rev = press != null and if (node.style.motion) |m| m.hover != null else false;
-    const plate = rev and node.widget == .container and node.style.background[3] > 0;
+    const plate = press != null and root.isPlate(node);
     var up = node.parent;
-    const kin = up != none and sc.list[up].widget != .window_list and sc.list[up].widget != .popup;
-    const near: root.Hit = .{ .s = if (press) |h| h.s else 0, .n = up };
-    state.pressed = state.pressed or (plate and kin and ptr.within(near, sc.list[up].end, press));
+    state.pressed = state.pressed or (plate and root.besides(sc, n, press.?.n));
     while ((inked or plate) and up != none) : (up = sc.list[up].parent) {
         const owner = &sc.list[up];
         const owner_state = i.stateOf(sc.id, owner.id);
@@ -174,11 +355,9 @@ fn drawBar(i: *root.Interact, sc: root.Scene, stack: *Stack, n: usize) void {
     reach(i, sc, stack, n, box.frame);
     i.painter.save();
     if (box.local.w < layout.unbounded.w) i.painter.clip(box.local, 0);
-    const e = i.layout.find(sc.id, node.id);
-    const glides = if (e) |m| m.glide[0].active or m.glide[1].active else false;
-    const shows = i.layout.touch.hover or i.touch.mode == .scroll or glides;
-    const tag = if (shows) i.layout.barTag(sc.id, node.id) else null;
-    controls.bars(i.painter, i.texts, node, box, tag);
+    if (node.widget == .popup) i.painter.clip(box.rect, tokens.radius.xl);
+    const lit = i.bars.lit == layout.tagOf(sc.id, node.id, 3);
+    controls.bars(i.painter, i.texts, node, box, root.rails.shown(i, sc.id, node), lit);
     i.painter.restore();
 }
 
@@ -201,12 +380,38 @@ fn frameEdge(
     if (first and panel) i.painter.outline(rim, round, border, 1);
 }
 
-fn walk(i: *root.Interact, sc: root.Scene, lo: i32, hi: i32) void {
+fn pose(i: *root.Interact, sc: root.Scene, area: Rect) void {
+    const tag = layout.tagOf(sc.id, "scene.pose", 3);
+    const size: [2]f32 = @splat(sc.shape.scale);
+    const middle = [6]f32{ 1, 0, 0, 1, area.x + area.w / 2, area.y + area.h / 2 };
+    i.painter.group(tag, null, 0, middle, null);
+    i.layout.motions.append(i.layout.gpa, .{
+        .tag = tag,
+        .property = .scale,
+        .to = size,
+        .from = size,
+        .transition = tokens.motion.tint,
+        .at_ns = i.painter.begun_ns,
+    }) catch {};
+}
+
+fn walk(i: *root.Interact, sc: root.Scene, lo: i32, end: i32) void {
+    const low = lo < tiers[2][0];
+    const turned = low and sc.shape.scale != 1;
+    const shaded = low and sc.shape.shade > 0;
+    const posed = turned or shaded;
+    if (posed and lo == tiers[1][0]) return;
+    const hi = if (posed) tiers[2][0] else end;
     var layer: i32 = std.math.maxInt(i32);
     for (sc.boxes) |b| if (b.shown and !b.hidden and b.layer >= lo and b.layer < hi) {
         if (b.layer < layer) layer = b.layer;
     };
     if (layer == std.math.maxInt(i32)) return;
+    const area = sc.boxes[0].clip;
+    if (turned) pose(i, sc, area);
+    defer if (turned) i.painter.restore();
+    const shade: units.Color = .{ 0, 0, 0, sc.shape.shade };
+    defer if (shaded) i.painter.fill(area, @splat(sc.shape.round), shade);
     const framed = sc.boxes.len != 0 and (sc.shape.round > 0 or sc.shape.rim != .none);
     const panel = framed and sc.shape.round > 0 and lo < 100000;
     const rim = if (framed) sc.boxes[0].rect else Rect{};
@@ -255,7 +460,6 @@ fn walk(i: *root.Interact, sc: root.Scene, lo: i32, hi: i32) void {
                 const now: controls.State = if (any_state) i.stateOf(sc.id, node.id) else .{};
                 if (!now.pressed and !now.ring) continue;
             }
-            missing(i, sc.id, node);
             const fade: [4]f32 = if (node.style.paint) |p| fadeLengths(p, box.rect) else @splat(0);
             const widest = @reduce(.Max, @as(@Vector(4, f32), fade));
             const blur = if (node.style.paint) |p| p.blur * i.painter.blur_scale else 0;
@@ -292,6 +496,8 @@ fn walk(i: *root.Interact, sc: root.Scene, lo: i32, hi: i32) void {
             state.hovered = state.hovered or (grows and hover_at > n and hover_at < node.end);
             state.focused = state.focused or (grows and focus_at > n and focus_at < node.end);
             const grown = box.own != box.frame;
+            @TypeOf(i.painter.*).work[9] += 1;
+            @TypeOf(i.painter.*).work[10] += @intFromBool(box.ahead);
             i.painter.save();
             if (box.local.w < layout.unbounded.w) i.painter.clip(box.local, box.round);
             if (grown) {
@@ -300,9 +506,9 @@ fn walk(i: *root.Interact, sc: root.Scene, lo: i32, hi: i32) void {
             }
             const edit = if (has_focus) i.editOf(sc.id, node) else null;
             if (node.widget == .range and !i.layout.touch.hover) state.hovered = true;
-            if (box.ahead) i.texts.ahead = true;
+            if (box.ahead) i.texts.ahead, i.painter.beyond = .{ true, true };
             controls.draw(i.painter, i.texts, sc.id, sc.list, sc.boxes, n, state, edit);
-            if (box.ahead) i.texts.ahead = false;
+            if (box.ahead) i.texts.ahead, i.painter.beyond = .{ false, false };
             if (grown) i.painter.restore();
             i.painter.restore();
             if (node.widget == .window_list and node.widget.window_list.columns.len > 0) header = n;
@@ -356,9 +562,7 @@ fn heads(i: *root.Interact, sc: root.Scene, stack: *Stack, n: usize, at: usize) 
     reach(i, sc, stack, n, box.frame);
     const columns = list.widget.window_list.columns;
     const theme = &i.painter.theme;
-    var ts = controls.textStyle(list);
-    ts.size = 11.5;
-    ts.alignment = .start;
+    var ts = controls.headStyle(list);
     i.painter.save();
     defer i.painter.restore();
     i.painter.clip(box.rect, 0);
@@ -417,15 +621,21 @@ fn dragLine(i: *root.Interact) void {
     const h = i.findRef(i.drag.drop) orelse return;
     const sc = i.scenes[h.s];
     const b = sc.boxes[h.n].rect;
-    const vertical = sc.list[h.n].style.drag_drop.?.target.? == .vertical;
+    const target = sc.list[h.n].style.drag_drop.?.target.?;
+    i.painter.save();
+    defer i.painter.restore();
+    i.painter.clip(sc.boxes[h.n].clip, 0);
+    if (target == .into) {
+        const radii: @Vector(4, f32) = @splat(sc.list[h.n].style.radius);
+        i.painter.fill(b, radii, controls.dim(i.painter.theme.accent, 0.1));
+        return i.painter.outline(b, radii, i.painter.theme.accent_line, 1);
+    }
+    const vertical = target == .vertical;
     const line: Rect = if (vertical)
         .{ .x = b.x, .y = if (i.drag.after) b.y + b.h - 1 else b.y - 1, .w = b.w, .h = 2 }
     else
         .{ .x = if (i.drag.after) b.x + b.w - 1 else b.x - 1, .y = b.y, .w = 2, .h = b.h };
-    i.painter.save();
-    i.painter.clip(sc.boxes[h.n].clip, 0);
     i.painter.fill(line, @splat(0), sc.list[h.n].style.foreground);
-    i.painter.restore();
 }
 
 const tiers = [_][2]i32{
@@ -458,27 +668,41 @@ fn scrimOf(i: *root.Interact, k: usize, s: usize) void {
 pub fn paintAll(i: *root.Interact) bool {
     const was = units.meter.enter(.paint);
     defer _ = units.meter.enter(was);
+    if (ptr.waitsRows(i)) return false;
+    const begun_ns = i.layout.paced;
+    i.layout.paced = 0;
     const dirty = i.dirty;
     i.dirty = @splat(.{});
     const a: usize = @intFromBool(!(dirty[0].w > 0) and dirty[1].w > 0);
     const b: usize = a + @intFromBool(dirty[0].w > 0) + @intFromBool(dirty[1].w > 0);
     const p = i.painter;
     const alone = i.turn == .tip;
+    i.texts.calm = !p.answers;
     i.turn = if (alone) .owed else .whole;
-    p.scene = p.canvas.scene(1);
+    p.sparse, p.scene = .{ i.layout.due == std.math.inf(f64), p.canvas.scene(1) };
     defer p.scene = p.canvas.scene(0);
     if (!p.begin(dirty[a..b])) return false;
+    const asked_ns = @max(i.input_ns, i.hover_ns);
+    p.covers_until_ns = @min(p.covers_until_ns, asked_ns +| ptr.answer_ns);
+    const late = p.begun_ns -| i.input_ns >= ptr.covers_ns;
+    i.hopped = i.hopped or (late and begun_ns != 0 and i.drag.axis != null);
     const pages = i.scenes[0..root.pagesOf(i.scenes)];
+    i.owed = false;
+    const tapped = i.gap_ns == std.math.maxInt(u64) and i.glided_ns != i.input_ns;
+    const fresh = tapped or i.drag.axis != null;
+    if (fresh and p.answers and !alone) for (pages) |sc| shapeAll(i, sc);
+    askAll(i, if (alone) i.scenes[pages.len..] else i.scenes);
     for (i.scenes[pages.len..]) |sc| for (tiers) |tier| walk(i, sc, tier[0], tier[1]);
     if (alone) {
         if (p.present(i.layout.motions.items)) i.layout.motions.clearRetainingCapacity();
         i.arrival = true;
         return p.drawn();
     }
-    p.scene.end();
+    p.endScene();
     for (i.layout.motions.items) |m| p.animate(m) catch {};
     p.scene = p.canvas.scene(0);
     p.scene.begin();
+    if (!i.down) i.bars = root.rails.under(i, if (i.over) i.hit(i.point) else null);
     var tops: [32]i32 = @splat(std.math.maxInt(i32));
     for (pages[0..@min(pages.len, tops.len)], 0..) |sc, s| {
         tops[s] = std.math.minInt(i32);
@@ -494,32 +718,44 @@ pub fn paintAll(i: *root.Interact) bool {
     if (p.present(i.layout.motions.items)) {
         i.layout.motions.clearRetainingCapacity();
     } else i.arrival = true;
+    owe(i);
     turnStage(i);
-    if (!i.waiting) i.touchRef(i.released);
+    if (!i.waiting and root.pressShows(i, i.released)) i.repaint();
     if (i.painter.drawn() and !i.waiting) i.assign(&i.released, 0, null);
     return i.painter.drawn();
 }
 
 const fixtures = @import("../fixtures.zig");
 
-test "absent picture asked once until new content; failed decode not retried" {
+test "an absent picture is asked once until a retry asks with no paint, a failed one is not" {
+    const Painter = @import("../paint/paint.zig").Painter;
     const Count = struct {
         asked: u32 = 0,
         found: bool = false,
+        into: ?*Painter = null,
         fn outcome(_: *anyopaque, _: u32, _: *const Node, _: root.Outcome) void {}
         fn key(_: *anyopaque, _: @import("../window/window.zig").Key) bool {
             return false;
         }
-        fn picture(context: *anyopaque, _: u32, _: []const u8) bool {
+        fn picture(context: *anyopaque, _: u32, url: []const u8) bool {
             const count: *@This() = @ptrCast(@alignCast(context));
             count.asked += 1;
-            return count.found;
+            const p = count.into orelse return count.found;
+            p.canvas.atlas.textures.pictures.put(std.testing.allocator, url, .{
+                .texture = 0,
+                .layer = 0,
+                .width = 1,
+                .height = 1,
+                .side = 1,
+                .levels = 1,
+            }) catch {};
+            return false;
         }
     };
-    const Painter = @import("../paint/paint.zig").Painter;
     var canvas: @typeInfo(@FieldType(Painter, "canvas")).pointer.child = undefined;
     var atlas: @typeInfo(@FieldType(@TypeOf(canvas), "atlas")).pointer.child = undefined;
     atlas.textures.pictures = .empty;
+    defer atlas.textures.pictures.deinit(std.testing.allocator);
     canvas.atlas = &atlas;
     var painter: Painter = undefined;
     painter.canvas = &canvas;
@@ -527,9 +763,12 @@ test "absent picture asked once until new content; failed decode not retried" {
     var i: root.Interact = undefined;
     i.gpa = std.testing.allocator;
     i.asked = .empty;
-    i.scenes = &.{};
+    i.arrival, i.passing, i.hopped, i.owed, i.stale = .{ false, false, false, false, false };
+    var events: @import("loop").Loop = try .init(i.gpa, .{});
+    defer events.deinit();
+    var win = try fixtures.idleWindow(&events);
+    i.win = &win;
     defer {
-        i.retry();
         var it = i.asked.keyIterator();
         while (it.next()) |k| i.gpa.free(k.*);
         i.asked.deinit(i.gpa);
@@ -547,14 +786,28 @@ test "absent picture asked once until new content; failed decode not retried" {
         .flip_y = false,
         .opacity = 1,
     } };
-    const node = fixtures.node("art", widget, &fixtures.plain);
-    missing(&i, 1, &node);
-    missing(&i, 1, &node);
+    const list = [_]Node{fixtures.node("art", widget, &fixtures.plain)};
+    const boxes = [_]layout.Box{fixtures.box(0, 0, 10, 10, 0)};
+    i.scenes = &.{.{ .id = 1, .list = &list, .boxes = &boxes }};
+    missing(&i, 1, &list[0]);
+    missing(&i, 1, &list[0]);
     try std.testing.expectEqual(@as(u32, 1), count.asked);
+    i.bare, i.lack_ns = .{ true, units.clock(.MONOTONIC) };
+    try std.testing.expectEqual(i.lack_ns + ptr.bare_ns, i.heldUntil().?);
     i.retry();
-    missing(&i, 1, &node);
+    try std.testing.expect(!i.bare);
     try std.testing.expectEqual(@as(u32, 2), count.asked);
+    try std.testing.expectEqual(!decoder.enabled, i.arrival);
     count.found = true;
+    i.retry();
+    try std.testing.expectEqual(false, i.asked.get("/images/absent.512").?);
+    if (@hasField(@TypeOf(win), "hidden")) {
+        win.hidden = true;
+        i.asked.getPtr("/images/absent.512").?.* = true;
+        i.retry();
+        try std.testing.expect(i.arrival and count.asked == 3);
+        win.hidden = false;
+    }
     const broken: types.Widget = .{ .image = .{
         .url = "/images/broken.512",
         .alt = "",
@@ -565,7 +818,21 @@ test "absent picture asked once until new content; failed decode not retried" {
     missing(&i, 1, &other);
     i.retry();
     missing(&i, 1, &other);
-    try std.testing.expectEqual(@as(u32, 3), count.asked);
+    try std.testing.expectEqual(@as(u32, 4), count.asked);
+    i.arrival, i.owed, painter.answers = .{ false, true, false };
+    askLeft(&i);
+    try std.testing.expect(!i.arrival and !i.owed);
+    i.forget("/images/absent.512");
+    try i.asked.put(i.gpa, try i.gpa.dupe(u8, "/images/absent.512"), true);
+    i.stale = true;
+    const told = count.asked;
+    i.retry();
+    try std.testing.expect(count.asked == told and !i.asked.contains("/images/absent.512"));
+    i.stale = false;
+    try i.asked.put(i.gpa, try i.gpa.dupe(u8, "/images/absent.512"), true);
+    count.into, win.frame_wanted = .{ &painter, false };
+    i.retry();
+    try std.testing.expect(i.arrival and !i.owed and win.frame_wanted);
 }
 
 test "a small picture shows until the large one arrives, and the change damages only its box" {
@@ -628,6 +895,14 @@ test "a small picture shows until the large one arrives, and the change damages 
     const boxes = [_]layout.Box{ fixtures.box(20, 30, 60, 60, 0), fixtures.box(90, 30, 9, 9, 0) };
     const scenes = [_]root.Scene{.{ .id = 1, .list = &list, .boxes = &boxes }};
     i.scenes = &scenes;
+    painter.answers, i.gap_ns = .{ true, 0 };
+    painter.begun_ns = units.clock(.MONOTONIC) -| std.time.ns_per_ms;
+    asks(&i, &scenes, false);
+    try std.testing.expect(i.hopped and host.count == 0);
+    i.hopped, i.owed, painter.answers = .{ false, true, false };
+    l.lead_ns = std.math.maxInt(u64);
+    readAhead(&i);
+    try std.testing.expect(!i.owed and host.count == 2);
     for ([_][]const u8{ "", small, large }) |arrived| {
         if (arrived.len != 0) {
             if (pictures.getPtr(small)) |old| old.seen = @splat(0);
@@ -645,6 +920,7 @@ test "a small picture shows until the large one arrives, and the change damages 
         }
         target.damaged = 0;
         try std.testing.expect(painter.begin(&.{}));
+        asks(&i, &scenes, false);
         for (tiers) |tier| for (i.scenes) |sc| walk(&i, sc, tier[0], tier[1]);
         painter.scene.end();
         try std.testing.expect(!painter.scene.failed);
@@ -690,44 +966,19 @@ test "an arrived picture asks for a new paint only when a node shows its url" {
     try std.testing.expect(!i.arrival);
     arrive(&i, &.{"/images/a.256"});
     try std.testing.expect(i.arrival);
-}
-
-test "a retry asks for a new paint for the urls which were asked while their file was absent" {
-    const gone: types.Widget = .{ .image = .{
-        .url = "/images/gone.256",
-        .alt = "",
-        .flip_y = false,
-        .opacity = 1,
-    } };
-    const bad: types.Widget = .{ .image = .{
-        .url = "/images/bad.256",
-        .alt = "",
-        .flip_y = false,
-        .opacity = 1,
-    } };
-    const list = [_]Node{
-        fixtures.node("a", gone, &fixtures.plain),
-        fixtures.node("b", bad, &fixtures.plain),
-    };
-    var boxes = [_]layout.Box{ fixtures.box(0, 0, 10, 10, 0), fixtures.box(40, 0, 10, 10, 0) };
-    var i: root.Interact = undefined;
-    i.gpa = std.testing.allocator;
-    i.arrival = false;
-    i.asked = .empty;
-    defer {
-        var it = i.asked.keyIterator();
-        while (it.next()) |k| i.gpa.free(k.*);
-        i.asked.deinit(i.gpa);
+    var events: @import("loop").Loop = try .init(i.gpa, .{});
+    defer events.deinit();
+    var win = try fixtures.idleWindow(&events);
+    defer i.asked.deinit(i.gpa);
+    const urls = [_][]const u8{ "/images/a.256", "/images/b.256" };
+    for ([_]u64{ 0, std.math.maxInt(u64) }) |gap_ns| {
+        i.win, i.used, i.gap_ns = .{ &win, true, gap_ns };
+        for (urls) |url| try i.asked.put(i.gpa, try i.gpa.dupe(u8, url), false);
+        for (urls, [_]bool{ false, gap_ns != 0 }) |url, now| {
+            arrive(&i, &.{url});
+            try std.testing.expectEqual(now, win.draw_now);
+        }
     }
-    i.scenes = &.{.{ .id = 1, .handler = null, .list = &list, .boxes = &boxes }};
-    try i.asked.put(i.gpa, try i.gpa.dupe(u8, "/images/bad.256"), false);
-    i.retry();
-    try std.testing.expect(!i.arrival);
-    try i.asked.put(i.gpa, try i.gpa.dupe(u8, "/images/gone.256"), true);
-    i.retry();
-    try std.testing.expect(i.arrival);
-    try std.testing.expect(i.asked.get("/images/gone.256") == null);
-    try std.testing.expect(i.asked.get("/images/bad.256") != null);
 }
 
 test "a flat look gets no added arrival, a liquid look gets one only while a lens moves" {
@@ -1579,7 +1830,59 @@ test "a popup or a floating sheet dims the screen under the sheet on a phone, no
     };
 }
 
-test "a page change damages the page and two route rows, not the bar, the edge or the tools" {
+test "a posed page scales about its middle with its raised nodes under one shade, not its popup" {
+    const area: Rect = .{ .x = 0, .y = 50, .w = 400, .h = 600 };
+    const raised: Rect = .{ .x = 20, .y = 70, .w = 40, .h = 40 };
+    const menu: Rect = .{ .x = 30, .y = 90, .w = 90, .h = 90 };
+    const dark: types.Style = .{ .background = .{ 0.1, 0.1, 0.1, 1 } };
+    const list: [3]Node = @splat(fixtures.node("page", .container, &dark));
+    var boxes: [3]layout.Box = undefined;
+    for (&boxes, [_]Rect{ area, raised, menu }, [_]i32{ 0, 2000, 100000 }) |*box, rect, layer| {
+        box.* = fixtures.box(rect.x, rect.y, rect.w, rect.h, layer);
+        box.clip = area;
+    }
+    var painter: @import("../paint/paint.zig").Painter = .{
+        .gpa = std.testing.allocator,
+        .canvas = undefined,
+        .scene = undefined,
+        .arena = .init(std.testing.allocator),
+        .trace = false,
+        .depth = 1,
+    };
+    defer painter.arena.deinit();
+    var l: layout.Layout = .{ .gpa = std.testing.allocator, .texts = undefined };
+    defer l.motions.deinit(l.gpa);
+    var i = fixtures.interact(std.testing.allocator, .{ .painter = &painter, .layout = &l });
+    for ([_]root.Shape{ .{}, .{ .scale = 0.9, .shade = 0.5 } }, 0..) |shape, posed| {
+        painter.layers[0].clearRetainingCapacity();
+        const sc: root.Scene = .{ .id = 1, .list = &list, .boxes = &boxes, .shape = shape };
+        for (tiers) |tier| walk(&i, sc, tier[0], tier[1]);
+        var drawn: [4]Rect = undefined;
+        var count: usize = 0;
+        var turns: usize = 0;
+        for (painter.layers[0].items) |op| switch (op) {
+            .item => |one| {
+                drawn[count] = one.value.box.rect;
+                count += 1;
+                if (count != 3 or posed == 0) continue;
+                try std.testing.expectEqual([4]f32{ 0, 0, 0, 0.5 }, one.value.box.fill.color);
+            },
+            .push => |one| if (one.tag != 0) {
+                turns += 1;
+                try std.testing.expectEqual([6]f32{ 1, 0, 0, 1, 200, 350 }, one.group.transform);
+            },
+            .pop => {},
+        };
+        const all = [_]Rect{ area, raised, area, menu };
+        const want: []const Rect = if (posed == 0) &.{ area, raised, menu } else &all;
+        try std.testing.expectEqualSlices(Rect, want, drawn[0..count]);
+        try std.testing.expectEqual(posed, turns);
+        try std.testing.expectEqual(posed, l.motions.items.len);
+        for (l.motions.items) |sent| try std.testing.expectEqual([2]f32{ 0.9, 0.9 }, sent.to);
+    }
+}
+
+test "a page change damages the page and two route rows, a pose the page at each change and end" {
     const gpa = std.testing.allocator;
     var heap: std.heap.ArenaAllocator = .init(gpa);
     defer heap.deinit();
@@ -1595,6 +1898,7 @@ test "a page change damages the page and two route rows, not the bar, the edge o
     };
     defer painter.arena.deinit();
     var l: layout.Layout = .{ .gpa = gpa, .texts = undefined };
+    defer l.motions.deinit(gpa);
     var i = fixtures.interact(gpa, .{ .painter = &painter, .layout = &l });
     const dark: types.Style = .{ .background = .{ 0.1, 0.1, 0.1, 1 } };
     const lit: types.Style = .{ .background = .{ 0.8, 0.6, 0.2, 1 } };
@@ -1651,5 +1955,44 @@ test "a page change damages the page and two route rows, not the bar, the edge o
             const seen = [4]i64{ got.offset.x, got.offset.y, size.width, size.height };
             try std.testing.expectEqual(expected, seen);
         }
+    }
+    i.scenes = &.{};
+    var boxes = [_]layout.Box{
+        fixtures.box(200, 50, 700, 450, 0),
+        fixtures.box(300, 90, 60, 60, 2000),
+    };
+    for (&boxes) |*box| box.clip = boxes[0].rect;
+    const Step = struct { shape: root.Shape = .{}, want: ?[4]i64 = null };
+    for ([_]Step{
+        .{},
+        .{},
+        .{ .shape = .{ .scale = 0.95, .shade = 0.3 }, .want = want[0] },
+        .{ .shape = .{ .scale = 0.9, .shade = 0.6 }, .want = .{ 216, 60, 668, 430 } },
+        .{ .shape = .{ .scale = 0.9, .shade = 0.6 } },
+        .{ .shape = .{ .shade = 0.6 }, .want = want[0] },
+        .{ .want = want[0] },
+        .{},
+    }, 0..) |step, at| {
+        const scenes = [_]root.Scene{
+            .{ .id = 2, .list = bar[0..1], .boxes = bar_boxes[0..1] },
+            .{ .id = 1, .list = page[0..2], .boxes = &boxes, .shape = step.shape },
+        };
+        target.damaged = 0;
+        try std.testing.expect(painter.begin(&.{}));
+        for (tiers) |tier| for (&scenes) |sc| walk(&i, sc, tier[0], tier[1]);
+        painter.scene.end();
+        try std.testing.expect(!painter.scene.failed);
+        for (l.motions.items) |sent| try painter.animate(sent);
+        l.motions.clearRetainingCapacity();
+        _ = painter.scene.advance(units.clock(.MONOTONIC));
+        canvas.damageAll();
+        if (at == 0) continue;
+        try std.testing.expect(!target.whole);
+        try std.testing.expectEqual(@intFromBool(step.want != null), target.damaged);
+        const expected = step.want orelse continue;
+        const got = target.damage[0];
+        const size = got.extent;
+        const seen = [4]i64{ got.offset.x, got.offset.y, size.width, size.height };
+        try std.testing.expectEqual(expected, seen);
     }
 }

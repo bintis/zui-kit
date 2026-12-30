@@ -19,7 +19,7 @@ pub const State = struct {
 };
 
 pub fn deinit(win: *L.Window) void {
-    const s = &win.cursor;
+    const s = &win.pointed.held.cursor;
     if (s.surface) |v| c.wl_surface_destroy(v);
     s.* = .{};
 }
@@ -40,10 +40,10 @@ pub fn make(win: *L.Window, image: *const w.CursorImage) ?Cursor {
 
 pub fn show(win: *L.Window, cursor: *const Cursor) void {
     const pointer = win.pointer orelse return;
-    const s = &win.cursor;
+    const s = &win.pointed.held.cursor;
     if (s.surface == null) s.surface = c.wl_compositor_create_surface(win.compositor);
     const x, const y = cursor.hot;
-    c.wl_pointer_set_cursor(pointer, win.pointer_serial, s.surface, x, y);
+    c.wl_pointer_set_cursor(pointer, win.pointed.held.serial, s.surface, x, y);
     c.wl_surface_attach(s.surface, cursor.buffer, 0, 0);
     c.wl_surface_set_buffer_scale(s.surface, cursor.scale);
     const width, const height = cursor.side;
@@ -52,7 +52,7 @@ pub fn show(win: *L.Window, cursor: *const Cursor) void {
     win.flush();
 }
 
-pub fn share(
+fn share(
     win: *L.Window,
     width: u32,
     height: u32,

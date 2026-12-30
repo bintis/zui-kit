@@ -4,6 +4,7 @@ const std = @import("std");
 const loop = @import("loop");
 const objc = @import("objc");
 const api = @import("window.zig");
+const world = @import("world.zig");
 const appearance_mod = @import("appearance.zig");
 const ime = @import("macos_ime.zig");
 
@@ -133,6 +134,12 @@ pub const Window = struct {
     cursor_shape: api.CursorShape = .default,
     current_appearance: api.Appearance = .{},
     ime: ime.State = .{},
+
+    pub const Cursor = world.part.Cursor;
+    pub const makeCursor = world.part.makeCursor;
+    pub const setCursorImage = world.part.setCursorImage;
+    pub const freeCursor = world.part.freeCursor;
+    pub const confine = world.part.confine;
 
     pub fn open(
         gpa: std.mem.Allocator,
@@ -382,16 +389,6 @@ pub const Window = struct {
         w.applyCursor();
     }
 
-    pub const Cursor = void;
-
-    pub fn makeCursor(_: *Window, _: *const api.CursorImage) ?Cursor {
-        return null;
-    }
-
-    pub fn setCursorImage(_: *Window, _: Cursor) void {}
-
-    pub fn freeCursor(_: *Window, _: Cursor) void {}
-
     pub fn applyCursor(w: *Window) void {
         const cls = classOf("NSCursor") orelse return;
         const sel: [*:0]const u8 = switch (w.cursor_shape) {
@@ -414,8 +411,6 @@ pub const Window = struct {
         const min_pt: Point = .{ .x = @floatFromInt(width), .y = @floatFromInt(height) };
         send(void, w.window, "setContentMinSize:", .{min_pt});
     }
-
-    pub fn confine(_: *Window, _: bool) void {}
 
     pub fn setMaximizeRect(_: *Window, _: ?[4]f32, _: bool) void {}
 
@@ -548,6 +543,8 @@ pub const Window = struct {
         return switch (send(isize, event, "buttonNumber", .{})) {
             0 => 1,
             1 => 3,
+            3 => 4,
+            4 => 5,
             else => 2,
         };
     }

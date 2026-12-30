@@ -53,23 +53,3 @@ pub fn make(size: [2]u32, hot: ?[2]u32, painter: anytype) H {
 pub fn free(icon: H) void {
     _ = DestroyIcon(icon);
 }
-
-pub const Straight = struct {
-    premultiplied: []const u8,
-
-    pub fn paint(s: *const Straight, rgba: []u8) void {
-        for (rgba, 0..) |*out, at| {
-            const alpha: u32 = s.premultiplied[at | 3];
-            const value: u32 = s.premultiplied[at];
-            const color = if (alpha == 0) 0 else @min(255, (value * 255 + alpha / 2) / alpha);
-            out.* = @intCast(if (at & 3 == 3) alpha else color);
-        }
-    }
-};
-
-test "the colour of a half clear pixel is whole again, and a clear pixel is empty" {
-    var rgba: [8]u8 = @splat(9);
-    const straight: Straight = .{ .premultiplied = &.{ 64, 128, 0, 128, 0, 0, 0, 0 } };
-    straight.paint(&rgba);
-    try std.testing.expectEqualSlices(u8, &.{ 128, 255, 0, 128, 0, 0, 0, 0 }, &rgba);
-}

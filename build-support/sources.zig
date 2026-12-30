@@ -5,12 +5,18 @@ const Build = std.Build;
 const Target = Build.ResolvedTarget;
 const Mode = std.builtin.OptimizeMode;
 
-pub fn pictures(b: *Build, target: Target, mode: Mode) *Build.Step.Compile {
+pub fn pictures(b: *Build, target: Target, mode: Mode) ?*Build.Step.Compile {
+    const packages = [_]?*Build.Dependency{
+        b.lazyDependency("zlib", .{}),
+        b.lazyDependency("libpng", .{}),
+        b.lazyDependency("libjpeg_turbo", .{}),
+    };
+    const zlib = packages[0] orelse return null;
+    const png = packages[1] orelse return null;
+    const jpeg = packages[2] orelse return null;
     const module = create(b, target, mode);
-    const zlib = b.dependency("zlib", .{});
     module.addIncludePath(zlib.path(""));
     module.addCSourceFiles(.{ .root = zlib.path(""), .files = &zlib_files });
-    const png = b.dependency("libpng", .{});
     const config = b.addWriteFiles();
     _ = config.addCopyFile(png.path("scripts/pnglibconf.h.prebuilt"), "pnglibconf.h");
     module.addIncludePath(config.getDirectory());
@@ -20,31 +26,34 @@ pub fn pictures(b: *Build, target: Target, mode: Mode) *Build.Step.Compile {
         .files = &png_files,
         .flags = &.{"-DPNG_ARM_NEON_OPT=0"},
     });
-    addJpeg(b, module, target);
+    addJpeg(b, module, target, jpeg);
     return b.addLibrary(.{ .name = "zui-pictures", .root_module = module });
 }
 
-pub fn text(b: *Build, target: Target, mode: Mode) *Build.Step.Compile {
+pub const Text = struct { library: *Build.Step.Compile, headers: [2]Build.LazyPath };
+
+pub fn text(b: *Build, target: Target, mode: Mode) ?Text {
+    const packages = [_]?*Build.Dependency{
+        b.lazyDependency("freetype", .{}),
+        b.lazyDependency("harfbuzz", .{}),
+    };
+    const freetype = packages[0] orelse return null;
+    const harfbuzz = packages[1] orelse return null;
+    const headers = [2]Build.LazyPath{ freetype.path("include"), harfbuzz.path("src") };
     const module = create(b, target, mode);
     module.link_libcpp = true;
-    for (textHeaders(b)) |headers| module.addIncludePath(headers);
+    for (headers) |path| module.addIncludePath(path);
     module.addCSourceFiles(.{
-        .root = b.dependency("freetype", .{}).path("src"),
+        .root = freetype.path("src"),
         .files = &freetype_files,
         .flags = &.{"-DFT2_BUILD_LIBRARY"},
     });
     module.addCSourceFile(.{
-        .file = b.dependency("harfbuzz", .{}).path("src/harfbuzz.cc"),
+        .file = harfbuzz.path("src/harfbuzz.cc"),
         .flags = &harfbuzz_flags,
     });
-    return b.addLibrary(.{ .name = "zui-text", .root_module = module });
-}
-
-pub fn textHeaders(b: *Build) [2]Build.LazyPath {
-    return .{
-        b.dependency("freetype", .{}).path("include"),
-        b.dependency("harfbuzz", .{}).path("src"),
-    };
+    const library = b.addLibrary(.{ .name = "zui-text", .root_module = module });
+    return .{ .library = library, .headers = headers };
 }
 
 pub fn notices(b: *Build, kit: *Build, dir: []const u8) void {
@@ -55,8 +64,9 @@ pub fn notices(b: *Build, kit: *Build, dir: []const u8) void {
         .{ "libjpeg_turbo", "README.ijg" },
         .{ "libjpeg_turbo", "src/spng/LICENSE" },
     }) |entry| {
+        const package = kit.lazyDependency(entry[0], .{}) orelse continue;
         const kept = b.pathJoin(&.{ dir, entry[0], entry[1] });
-        const file = kit.dependency(entry[0], .{}).path(entry[1]);
+        const file = package.path(entry[1]);
         b.getInstallStep().dependOn(&b.addInstallFileWithDir(file, .prefix, kept).step);
     }
 }
@@ -71,8 +81,12 @@ fn create(b: *Build, target: Target, mode: Mode) *Build.Module {
     });
 }
 
-fn addJpeg(b: *Build, module: *Build.Module, target: Target) void {
-    const jpeg = b.dependency("libjpeg_turbo", .{});
+fn addJpeg(
+    b: *Build,
+    module: *Build.Module,
+    target: Target,
+    jpeg: *Build.Dependency,
+) void {
     const version = "3.2.1";
     module.addConfigHeader(b.addConfigHeader(.{
         .style = .{ .cmake = jpeg.path("src/jconfig.h.in") },

@@ -1,9 +1,10 @@
 // Copyright (c) 2026 Bintis@Xiryn
 // SPDX-License-Identifier: MIT
 const std = @import("std");
+const linux = std.os.linux;
 const c = @import("wayland");
-const cursors = @import("cursor.zig");
 const L = @import("linux.zig");
+const units = @import("../units.zig");
 
 const Surface = ?*c.struct_wl_surface;
 const Layer = ?*c.struct_zwlr_layer_surface_v1;
@@ -26,6 +27,9 @@ pub const State = struct {
     at: [2]i32 = @splat(0),
     output: ?usize = null,
     drawn: bool = false,
+    awaited: ?*c.struct_wl_callback = null,
+    sent_ns: u64 = 0,
+    focus_ns: u64 = 0,
     dismiss: [8]Dismiss = undefined,
     count: usize = 0,
     hover_dismiss: bool = false,
@@ -33,18 +37,30 @@ pub const State = struct {
     views: [8]?*c.struct_zxdg_output_v1 = @splat(null),
 };
 
-pub const Place = struct { output: ?usize = null, left: i32 = 0 };
+pub const Place = struct { output: ?usize = null, left: i32 = 0, low: bool = false };
 
 const popup_listener = L.listener(
     c.struct_zwlr_layer_surface_v1_listener,
     .{ .configure = &popupConfigure, .closed = &popupClosed },
 );
 const dismiss_listener = L.listener(Listener, .{ .configure = &dismissConfigure });
+const shown_listener = L.listener(c.struct_wl_callback_listener, .{ .done = &popupShown });
 const Role = struct { name: [*:0]const u8, listener: *const Listener, cover: bool };
 const output_listener = L.listener(c.struct_zxdg_output_v1_listener, .{
     .logical_position = &outputPosition,
     .logical_size = &outputSize,
 });
+
+fn pixel(win: *L.Window) ?*c.struct_wl_buffer {
+    const rc = linux.memfd_create("zui-pixel", linux.MFD.CLOEXEC);
+    if (linux.errno(rc) != .SUCCESS) return null;
+    const fd: i32 = @intCast(rc);
+    defer _ = linux.close(fd);
+    if (linux.errno(linux.ftruncate(fd, 4)) != .SUCCESS) return null;
+    const pool = c.wl_shm_create_pool(win.shm, fd, 4) orelse return null;
+    defer c.wl_shm_pool_destroy(pool);
+    return c.wl_shm_pool_create_buffer(pool, 0, 1, 1, 4, 0);
+}
 
 fn roleName(
     buf: *[128]u8,
@@ -98,9 +114,7 @@ pub fn create(win: *L.Window, output: ?usize) error{Unavailable}!void {
         .listener = &popup_listener,
         .cover = false,
     };
-    if (p.buffer == null) {
-        p.buffer = cursors.share(win, 1, 1, &.{ 0, 0, 0, 0 }) orelse return error.Unavailable;
-    }
+    if (p.buffer == null) p.buffer = pixel(win) orelse return error.Unavailable;
     for (win.outputs, 0..) |o, index| {
         if (o.proxy == null) continue;
         const d = &p.dismiss[p.count];
@@ -134,9 +148,11 @@ pub fn aim(win: *L.Window) error{Unavailable}!void {
     }
     const spot = place(&p.boxes, p.at, win.width);
     const same = p.count == 1 or (spot.output != null and spot.output == p.output);
-    if (p.layer == null or !same) try create(win, spot.output);
-    c.zwlr_layer_surface_v1_set_anchor(p.layer, if (spot.output == null) 1 | 8 else 1 | 4);
-    c.zwlr_layer_surface_v1_set_margin(p.layer, 48, 8, 0, spot.left);
+    if (p.layer == null or !same or p.awaited != null) try create(win, spot.output);
+    const edge: u32 = if (spot.low) 2 else 1;
+    const side: u32 = if (spot.output == null) 8 else 4;
+    c.zwlr_layer_surface_v1_set_anchor(p.layer, edge | side);
+    c.zwlr_layer_surface_v1_set_margin(p.layer, 8, 8, 8, spot.left);
 }
 
 fn getLayer(win: *L.Window, base: Surface, index: ?usize, role: Role, data: ?*anyopaque) Layer {
@@ -158,20 +174,79 @@ pub fn place(boxes: []const [4]i32, at: [2]i32, width: u32) Place {
     for (boxes, 0..) |b, index| {
         if (at[0] < b[0] or at[1] < b[1] or at[0] >= b[0] + b[2] or at[1] >= b[1] + b[3]) continue;
         const left = at[0] - b[0] - @divTrunc(w, 2);
-        return .{ .output = index, .left = std.math.clamp(left, 8, @max(8, b[2] - w - 8)) };
+        return .{
+            .output = index,
+            .left = std.math.clamp(left, 8, @max(8, b[2] - w - 8)),
+            .low = 2 * (at[1] - b[1]) >= b[3],
+        };
     }
     return .{};
 }
 
-pub fn sync(win: *L.Window) void {
+pub fn rehearse(win: *L.Window) void {
     const p = &win.popup;
-    if (!p.drawn) return;
-    for (p.dismiss[0..p.count]) |d| c.wl_surface_commit(d.surface);
+    if (!win.configured) return;
+    const nothing = c.wl_compositor_create_region(win.compositor) orelse return;
+    defer c.wl_region_destroy(nothing);
+    for (p.dismiss[0..p.count]) |d| c.wl_surface_set_input_region(d.surface, nothing);
+    c.wl_surface_set_input_region(p.parent, nothing);
+    c.zwlr_layer_surface_v1_set_keyboard_interactivity(p.layer, 0);
+    catchClicks(win);
+    awaitShown(win);
+    map(win);
+    win.flush();
+}
+
+pub fn appear(win: *L.Window) void {
+    const p = &win.popup;
+    p.drawn = true;
+    p.focus_ns = 0;
+    awaitShown(win);
+    sync(win);
+    p.sent_ns = units.clock(.MONOTONIC);
+}
+
+fn awaitShown(win: *L.Window) void {
+    const p = &win.popup;
+    p.awaited = c.wl_surface_frame(p.parent);
+    _ = c.wl_callback_add_listener(p.awaited, &shown_listener, win);
+}
+
+fn popupShown(data: ?*anyopaque, _: ?*c.struct_wl_callback, _: u32) callconv(.c) void {
+    const win = L.self(data);
+    const p = &win.popup;
+    if (p.drawn) {
+        c.wl_callback_destroy(p.awaited);
+        p.awaited = null;
+        catchClicks(win);
+        std.log.scoped(.window).info(
+            "popup sent at {d} ns, keyboard focus {d} us later, shown {d} us later",
+            .{
+                p.sent_ns,
+                (p.focus_ns -| p.sent_ns) / std.time.ns_per_us,
+                (units.clock(.MONOTONIC) -| p.sent_ns) / std.time.ns_per_us,
+            },
+        );
+    } else create(win, p.output) catch {};
+    win.flush();
+}
+
+fn catchClicks(win: *L.Window) void {
+    for (win.popup.dismiss[0..win.popup.count]) |d| c.wl_surface_commit(d.surface);
+}
+
+pub fn sync(win: *L.Window) void {
+    if (!win.popup.drawn) return;
+    map(win);
+    c.wl_subsurface_set_desync(win.popup.child);
+}
+
+fn map(win: *L.Window) void {
+    const p = &win.popup;
     c.wp_viewport_set_destination(p.viewport, @intCast(win.width), @intCast(win.height));
     c.wl_surface_attach(p.parent, p.buffer, 0, 0);
     c.wl_surface_damage(p.parent, 0, 0, @intCast(win.width), @intCast(win.height));
     c.wl_surface_commit(p.parent);
-    c.wl_subsurface_set_desync(p.child);
 }
 
 pub fn owns(win: *L.Window, surface: ?*anyopaque) bool {
@@ -200,7 +275,8 @@ fn popupConfigure(
 
 fn popupClosed(data: ?*anyopaque, _: ?*anyopaque) callconv(.c) void {
     const win = L.self(data);
-    if (win.hidden) unmap(win) else win.emit(.close);
+    if (!win.popup.drawn) unmap(win);
+    if (!win.hidden) win.emit(.close);
 }
 
 fn outputPosition(data: ?*anyopaque, _: ?*anyopaque, x: i32, y: i32) callconv(.c) void {
@@ -227,11 +303,14 @@ fn dismissConfigure(
     c.wp_viewport_set_destination(d.viewport, @intCast(@max(width, 1)), @intCast(@max(height, 1)));
     c.wl_surface_attach(d.surface, d.win.popup.buffer, 0, 0);
     c.wl_surface_damage(d.surface, 0, 0, @intCast(width), @intCast(height));
-    if (d.win.popup.drawn) c.wl_surface_commit(d.surface);
+    const p = &d.win.popup;
+    if (p.drawn and p.awaited == null) c.wl_surface_commit(d.surface);
 }
 
 pub fn unmap(win: *L.Window) void {
     const p = &win.popup;
+    if (p.awaited) |v| c.wl_callback_destroy(v);
+    p.awaited = null;
     for (p.dismiss[0..p.count]) |d| {
         if (d.layer) |v| c.zwlr_layer_surface_v1_destroy(v);
         if (d.viewport) |v| c.wp_viewport_destroy(v);
@@ -256,11 +335,11 @@ pub fn deinit(win: *L.Window) void {
     p.* = .{};
 }
 
-test "the popup opens under the click, fully on the output of the click" {
+test "the popup opens at the edge beside the click, fully on the output of the click" {
     const boxes = [_][4]i32{ .{ 0, 0, 1920, 1080 }, .{ 1920, 0, 1600, 900 } };
     const expect = std.testing.expectEqual;
-    try expect(Place{ .output = 0, .left = 1458 }, place(&boxes, .{ 1638, 739 }, 360));
-    try expect(Place{ .output = 1, .left = 1232 }, place(&boxes, .{ 3439, 737 }, 360));
+    try expect(Place{ .output = 0, .left = 1458, .low = true }, place(&boxes, .{ 1638, 739 }, 360));
+    try expect(Place{ .output = 1, .left = 1232, .low = true }, place(&boxes, .{ 3439, 737 }, 360));
     try expect(Place{ .output = 1, .left = 8 }, place(&boxes, .{ 1930, 10 }, 360));
     try expect(Place{ .output = 0, .left = 8 }, place(&boxes, .{ 0, 10 }, 360));
     try expect(Place{}, place(&boxes, .{ 0, 0 }, 360));

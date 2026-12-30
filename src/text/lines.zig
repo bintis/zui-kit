@@ -29,6 +29,7 @@ pub const PLine = struct {
     baseline: f32 = 0,
 };
 pub const Dots = struct { face: u16 = 0, id: u32 = 0, advance: f32 = 0 };
+pub const Cut = struct { glyphs: usize, width: f32, tail: ?PGlyph = null };
 
 pub const Layout = struct {
     glyphs: []PGlyph = &.{},
@@ -73,7 +74,7 @@ fn lineHeight(style: *const Style, r: Range) f32 {
     return if (style.line_height > 0) style.line_height else r.ascent + r.descent;
 }
 
-fn indent(style: *const Style, limit: f32, advance: f32) f32 {
+pub fn indent(style: *const Style, limit: f32, advance: f32) f32 {
     if (!(limit > 0 and std.math.isFinite(limit))) return 0;
     const factor: f32 = switch (style.alignment) {
         .start => 0,
@@ -81,6 +82,32 @@ fn indent(style: *const Style, limit: f32, advance: f32) f32 {
         .end => 1,
     };
     return @max(0, limit - advance) * factor;
+}
+
+pub fn fit(l: *const Layout, box: [2]f32, wrap: bool) ?Cut {
+    const room = box[0] + 0.0625;
+    const single = l.lines.len == 1;
+    var out: Cut = .{ .glyphs = l.glyphs.len, .width = l.width };
+    if (l.width <= room and (single or l.height <= box[1])) return out;
+    const source = l.source orelse return null;
+    if (!single or wrap or source.paragraph.?.rtl) return null;
+    for (l.clusters) |cluster| if (cluster.rtl) return null;
+    var last = l.clusters.len;
+    while (last > 0) : (last -= 1) {
+        const cluster = l.clusters[last - 1];
+        if (out.width + l.dots.advance <= room and cluster.glyphs != 0) break;
+        out.glyphs -= cluster.glyphs;
+        out.width -= cluster.width;
+    }
+    if (last == l.clusters.len) return null;
+    out.width += l.dots.advance;
+    out.tail = .{
+        .face = l.dots.face,
+        .id = l.dots.id,
+        .x = l.clusters[last].x,
+        .y = l.lines[0].baseline,
+    };
+    return out;
 }
 
 pub fn keep(gpa: Allocator, p: *const shape.Paragraph) !*Layout {

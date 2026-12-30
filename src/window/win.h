@@ -4,5 +4,7 @@
 #define COBJMACROS
 #include <windows.h>
 #include <dwmapi.h>
+#ifdef ZUI_WORLD
 #include <dxgi.h>
+#endif
 #include <dwrite_2.h>

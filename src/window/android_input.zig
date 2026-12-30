@@ -113,6 +113,7 @@ pub fn keySymbol(code: i32) u32 {
         112 => 0xffff,
         122 => 0xff50,
         123 => 0xff57,
+        125 => api.side_keys[1],
         else => 0,
     };
 }
@@ -214,6 +215,7 @@ test "key codes map to keysyms and meta state to modifiers" {
     try std.testing.expectEqual(@as(u32, 0xff0d), keySymbol(66));
     try std.testing.expectEqual(@as(u32, 0xff1b), keySymbol(4));
     try std.testing.expectEqual(@as(u32, 0), keySymbol(3));
+    try std.testing.expectEqual(api.side_keys[1], keySymbol(125));
     const mods = modifiers(0x1001);
     try std.testing.expect(mods.shift and mods.ctrl and !mods.alt and !mods.super);
     try std.testing.expectEqual(@as(u32, 3), buttonOf(2));

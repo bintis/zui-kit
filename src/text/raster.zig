@@ -6,12 +6,15 @@ const loop = @import("loop");
 const outlines = @import("outline.zig");
 const android = @import("android_fonts.zig");
 const units = @import("../units.zig");
+const keeps = @import("fonts.zig").keeps;
+const packTag = @import("shape.zig").packTag;
+const Queue = @import("../paint/decoder.zig").Queue;
 
 const Allocator = std.mem.Allocator;
 const log = std.log.scoped(.text);
 const Box = outlines.Box;
 
-pub const capacity = 256;
+pub const capacity = 512;
 const batch = 4;
 pub const free: u32 = 0;
 const posted: u32 = 1;
@@ -21,12 +24,150 @@ const done: u32 = 4;
 const idle: u8 = 0;
 const serving: u8 = 1;
 const closing: u8 = 2;
+const read_limit_ns = 100 * std.time.ns_per_ms;
+const look_ns = 500 * std.time.ns_per_us;
+pub const part_bytes = 128 << 10;
+const part_ns = 50 * std.time.ns_per_us;
+const rest_gap_ns = 4 * std.time.ns_per_s;
+const idle_gap_ns = 30 * std.time.ns_per_s;
+const never = std.math.maxInt(u64);
+const most_bytes = 256 << 10;
+const first_tables = [_]*const [4]u8{
+    "head", "maxp", "hhea", "OS/2", "name", "cmap", "cvt ", "fpgm", "prep",
+};
+
+pub const Place = struct {
+    file: i32 = -1,
+    offsets: u32 = 0,
+    data: u32 = 0,
+    step: u8 = 0,
+    scale: u8 = 1,
+
+    pub fn of(face: ?*c.hb_face_t, start: [*]const u8, path: [*:0]const u8) Place {
+        const linux = std.os.linux;
+        const rc = linux.open(path, .{ .ACCMODE = .RDONLY, .CLOEXEC = true }, 0);
+        if (linux.errno(rc) != .SUCCESS) return .{};
+        var place: Place = .{ .file = @intCast(rc) };
+        const base = @intFromPtr(start);
+        const loca, const glyf = .{ tableOf(face, "loca"), tableOf(face, "glyf") };
+        const head = tableOf(face, "head");
+        if (loca.len != 0 and glyf.len != 0 and head.len > 51) {
+            place.step = if (head[51] != 0) 4 else 2;
+            place.scale = if (head[51] != 0) 1 else 2;
+            place.offsets = @intCast(@intFromPtr(loca.ptr) - base);
+            place.data = @intCast(@intFromPtr(glyf.ptr) - base);
+            return place;
+        }
+        const second = tableOf(face, "CFF2");
+        const cff = if (second.len != 0) second else tableOf(face, "CFF ");
+        const wide: usize = if (second.len != 0) 4 else 2;
+        const at = charStrings(cff, second.len != 0) orelse return place;
+        const count: usize = number(cff, at, wide) orelse return place;
+        const step = number(cff, at + wide, 1) orelse return place;
+        const offsets = at + wide + 1;
+        const end = offsets + (count + 1) * step;
+        if (step == 0 or step > 4 or end > cff.len) return place;
+        const from = @intFromPtr(cff.ptr) - base;
+        place.step = @intCast(step);
+        place.offsets = @intCast(from + offsets);
+        place.data = @intCast(from + end - 1);
+        return place;
+    }
+
+    pub fn span(place: Place, id: u32) ?[2]usize {
+        var ends: [8]u8 = @splat(0);
+        const step: usize = place.step;
+        const at = place.offsets + id * step;
+        if (step != 0 and !place.take(ends[0 .. 2 * step], at)) return null;
+        const from: usize = std.mem.readVarInt(u32, ends[0..step], .big);
+        const to = std.mem.readVarInt(u32, ends[step..][0..step], .big);
+        return .{ place.data + from * place.scale, (to -| from) * place.scale };
+    }
+
+    fn take(place: Place, out: []u8, at: usize) bool {
+        const linux = std.os.linux;
+        const part = [1]linux.iovec{.{ .base = out.ptr, .len = out.len }};
+        const got = linux.preadv2(place.file, &part, part.len, @intCast(at), linux.RWF.NOWAIT);
+        return switch (linux.errno(got)) {
+            .SUCCESS => got == out.len,
+            .AGAIN => false,
+            else => true,
+        };
+    }
+
+    fn holds(place: Place, from: usize, size: usize) bool {
+        var byte: [1]u8 = undefined;
+        var held = true;
+        var at = from;
+        const end = from + @min(size, most_bytes);
+        while (at < end) : (at = std.mem.alignForward(usize, at + 1, std.heap.pageSize()))
+            held = place.take(&byte, at) and held;
+        return held;
+    }
+};
+
+pub fn tableOf(face: ?*const c.hb_face_t, tag: *const [4]u8) []const u8 {
+    const blob = c.hb_face_reference_table(face, packTag(tag.*));
+    defer c.hb_blob_destroy(blob);
+    var length: c_uint = 0;
+    const data: [*]const u8 = @ptrCast(c.hb_blob_get_data(blob, &length) orelse return "");
+    return data[0..length];
+}
+
+fn number(bytes: []const u8, at: usize, size: usize) ?u32 {
+    if (size > 4 or at > bytes.len or size > bytes.len - at) return null;
+    return std.mem.readVarInt(u32, bytes[at..][0..size], .big);
+}
+
+fn charStrings(cff: []const u8, second: bool) ?usize {
+    var at: usize = number(cff, 2, 1) orelse return null;
+    var end = at + (number(cff, 3, 2) orelse return null);
+    if (!second) {
+        const names = number(cff, at, 2) orelse return null;
+        const wide = number(cff, at + 2, 1) orelse return null;
+        const last: usize = number(cff, at + 3 + names * wide, wide) orelse return null;
+        at += 2 + (names + 1) * wide + last;
+        const tops = number(cff, at, 2) orelse return null;
+        const step = number(cff, at + 2, 1) orelse return null;
+        const size = number(cff, at + 3 + step, step) orelse return null;
+        at += 3 + (tops + 1) * step;
+        end = at + size -| 1;
+    }
+    var value: u32 = 0;
+    while (at < end) {
+        const byte = number(cff, at, 1) orelse return null;
+        at += 1;
+        switch (byte) {
+            12 => at += 1,
+            17 => return value,
+            28, 29 => {
+                const size: usize = if (byte == 28) 2 else 4;
+                value = number(cff, at, size) orelse return null;
+                at += size;
+            },
+            30 => {
+                while ((number(cff, at, 1) orelse return null) & 15 != 15) at += 1;
+                at += 1;
+            },
+            32...246 => value = byte -| 139,
+            247...254 => {
+                value = (byte - 247) * 256 + 108 + (number(cff, at, 1) orelse return null);
+                at += 1;
+            },
+            else => {},
+        }
+    }
+    return null;
+}
 
 pub const Job = struct {
     font: ?*c.hb_font_t = null,
     data: []const u8 = "",
     index: c_int = 0,
     han: bool = false,
+    place: Place = .{},
+    asked_ns: u64 = 0,
+    posted_ns: u64 = 0,
     pixels: ?[*]u8 = null,
     box: Box = .{ .left = 0, .top = 0, .w = 0, .h = 0 },
     id: u32 = 0,
@@ -46,6 +187,13 @@ pub const File = struct {
     state: std.atomic.Value(u32) = .init(free),
 };
 
+const Source = struct {
+    data: ?[*]const u8 = null,
+    file: i32 = -1,
+    left: u32 = 0,
+    parts: std.atomic.Value(u32) = .init(0),
+};
+
 pub const Ring = struct {
     jobs: [capacity]Job = @splat(.{}),
     states: [capacity]std.atomic.Value(u32) = @splat(.init(free)),
@@ -58,19 +206,24 @@ pub const Ring = struct {
     live: u32 = 0,
     library: c.FT_Library = null,
     outline: outlines.Outline = .{},
-    faces: [2]Open = @splat(.{}),
-    recent: u1 = 0,
+    faces: [8]Open = @splat(.{}),
     served: std.atomic.Value(u64) = .init(0),
     served_ns: std.atomic.Value(u64) = .init(0),
     since: u32 = 0,
     files: [16]File = @splat(.{}),
+    sources: [32]Source = @splat(.{}),
+    rested: std.atomic.Value(bool) = .init(false),
+    passed_ns: u64 = 0,
     system: std.atomic.Value(?*android.System) = .init(null),
     data: ?loop.WakerRef = null,
+    waits: std.StaticBitSet(capacity) = .empty,
+    unread: ?*c.hb_font_t = null,
 
     pub fn post(r: *Ring, gpa: Allocator, job: Job) ?u16 {
         const at = r.head % capacity;
         if (!r.reclaim(gpa, at)) return null;
         r.jobs[at] = job;
+        r.jobs[at].posted_ns = units.clock(.MONOTONIC);
         r.states[at].store(posted, .release);
         r.head +%= 1;
         r.top.store(r.head, .release);
@@ -97,8 +250,8 @@ pub const Ring = struct {
         return .{ r.served.swap(0, .monotonic), r.served_ns.swap(0, .monotonic) };
     }
 
-    pub fn kick(r: *Ring, data: loop.WakerRef) void {
-        if (r.fresh < batch) return;
+    pub fn kick(r: *Ring, data: loop.WakerRef, soon: bool) void {
+        if (r.fresh < @as(u32, if (soon) 1 else batch)) return;
         r.fresh = 0;
         if (!r.awake.swap(true, .acq_rel)) data.wake();
     }
@@ -125,11 +278,6 @@ pub const Ring = struct {
             done => return &r.jobs[hint - 1],
             else => return null,
         };
-    }
-
-    pub fn wait(r: *Ring, hint: u16) void {
-        if (hint == 0 or hint > capacity) return;
-        settle(&r.states[hint - 1]);
     }
 
     pub fn map(r: *Ring, path: []const u8) void {
@@ -159,6 +307,45 @@ pub const Ring = struct {
             return blob;
         }
         return null;
+    }
+
+    pub fn readWhole(r: *Ring, data: []const u8, file: i32) void {
+        if (file < 0) return;
+        for (&r.sources) |*source| {
+            if (source.data == data.ptr) return;
+            if (source.data != null) continue;
+            const parts: u32 = @intCast((data.len + part_bytes - 1) / part_bytes);
+            source.data, source.file, source.left = .{ data.ptr, file, parts };
+            source.parts.store(parts, .release);
+            if (r.data) |waker| waker.wake();
+            return;
+        }
+    }
+
+    pub fn readAgain(r: *Ring) void {
+        if (r.data) |waker| if (!r.rested.swap(true, .acq_rel)) waker.wake();
+    }
+
+    fn readFiles(r: *Ring) u64 {
+        if (comptime !keeps) return never;
+        const now_ns = units.clock(.MONOTONIC);
+        const gap_ns: u64 = if (r.rested.swap(false, .acq_rel)) rest_gap_ns else idle_gap_ns;
+        const again = now_ns -| r.passed_ns >= gap_ns;
+        if (again) r.passed_ns = now_ns;
+        var due_ns: u64 = never;
+        for (&r.sources) |*source| {
+            const parts = source.parts.load(.acquire);
+            if (parts == 0) continue;
+            if (again) source.left = parts;
+            while (source.left != 0) : (source.left -= 1) {
+                if (units.clock(.MONOTONIC) -| now_ns >= part_ns) return now_ns + look_ns;
+                const at: i64 = @as(i64, parts - source.left) * part_bytes;
+                const advice = std.os.linux.POSIX_FADV.WILLNEED;
+                _ = std.os.linux.fadvise(source.file, at, part_bytes, advice);
+            }
+            due_ns = r.passed_ns + idle_gap_ns;
+        }
+        return due_ns;
     }
 
     fn mapNext(r: *Ring) bool {
@@ -211,6 +398,8 @@ pub const Ring = struct {
         while (r.spare.load(.seq_cst)) : (std.atomic.spinLoopHint()) r.tidy(gpa);
         while (r.bench.cmpxchgWeak(idle, closing, .acquire, .monotonic) != null)
             std.atomic.spinLoopHint();
+        r.shut();
+        r.sources = @splat(.{});
         r.system.store(null, .release);
         r.bench.store(idle, .release);
         for (&r.states) |*state| while (state.load(.acquire) == dropped) std.atomic.spinLoopHint();
@@ -227,25 +416,91 @@ pub const Ring = struct {
             r.tidy(gpa);
         }
         var cleared = false;
+        r.waits, r.unread = .{ .empty, null };
+        if (events) |e| r.look(e, own);
         while (true) {
             const at = r.next() orelse {
                 const system = r.system.load(.acquire);
-                if (cleared) return r.mapNext() or (system != null and system.?.holdNext());
+                if (cleared) {
+                    if (events) |e| r.endReads(e);
+                    return r.mapNext() or (system != null and system.?.holdNext());
+                }
                 _ = r.awake.swap(false, .acq_rel);
                 cleared = true;
                 continue;
             };
             if (events) |e| if (e.pending(own)) return true;
             if (r.states[at].cmpxchgStrong(posted, running, .acquire, .monotonic) != null) continue;
-            r.run(gpa, at);
+            if (events == null or r.isRead(&r.jobs[at])) {
+                r.run(gpa, at);
+                continue;
+            }
+            r.waits.set(at);
+            giveBack(&r.states[at]);
         }
+    }
+
+    fn giveBack(state: *std.atomic.Value(u32)) void {
+        if (state.cmpxchgStrong(running, posted, .release, .monotonic) != null)
+            state.store(free, .release);
+    }
+
+    fn look(r: *Ring, events: *loop.Loop, own: *const anyopaque) void {
+        if (comptime !keeps) return;
+        for (&r.states, &r.jobs) |*state, *job| {
+            if (state.load(.monotonic) != posted) continue;
+            if (state.cmpxchgStrong(posted, running, .acquire, .monotonic) != null) continue;
+            const fresh = job.asked_ns == 0 and job.place.file >= 0;
+            if (fresh) {
+                job.asked_ns = units.clock(.MONOTONIC);
+                if (job.place.span(job.id)) |part| _ = job.place.holds(part[0], part[1]);
+            }
+            giveBack(state);
+            if (fresh and events.pending(own)) return;
+        }
+    }
+
+    fn isRead(r: *Ring, job: *Job) bool {
+        if (comptime !keeps) return true;
+        const place = job.place;
+        if (place.file < 0) return true;
+        const now_ns = units.clock(.MONOTONIC);
+        if (job.asked_ns == 0) job.asked_ns = now_ns;
+        if (now_ns -| job.asked_ns > read_limit_ns) return true;
+        const known = for (r.faces) |open| {
+            if (open.font == job.font) break true;
+        } else job.data.len == 0;
+        var held = known or r.unread != job.font;
+        if (held and !known) for (first_tables) |tag| {
+            const table = tableOf(c.hb_font_get_face(job.font), tag);
+            if (table.len == 0) continue;
+            const at = @intFromPtr(table.ptr) - @intFromPtr(job.data.ptr);
+            held = place.holds(at, table.len) and held;
+        };
+        if (!held) r.unread = job.font;
+        const from, const size = place.span(job.id) orelse return false;
+        return place.holds(from, size) and held;
+    }
+
+    fn endReads(r: *Ring, events: *loop.Loop) void {
+        const files_ns = r.readFiles();
+        const waits = r.waits.count() != 0;
+        const due_ns = if (waits) units.clock(.MONOTONIC) + look_ns else files_ns;
+        if (due_ns == never) return;
+        const q: *Queue = @fieldParentPtr("glyphs", r);
+        if (q.later == null) q.later = events.addTimer(.init(r, rouse)) catch return;
+        events.armAt(q.later.?, due_ns);
+    }
+
+    fn rouse(r: *Ring) void {
+        r.data.?.wake();
     }
 
     fn next(r: *Ring) ?usize {
         const top = r.top.load(.acquire);
         for (0..capacity) |ahead| {
             const at = (top +% @as(u32, @intCast(ahead))) % capacity;
-            if (r.states[at].load(.monotonic) == posted) return at;
+            if (!r.waits.isSet(at) and r.states[at].load(.monotonic) == posted) return at;
         }
         return null;
     }
@@ -255,9 +510,19 @@ pub const Ring = struct {
         const state = &r.states[at];
         defer std.Io.Threaded.global_single_threaded.io().futexWake(u32, &state.raw, 1);
         const begun = units.clock(.MONOTONIC);
+        const cpu = units.clock(.THREAD_CPUTIME_ID);
+        const seen, const read = .{ units.faults(.thread), units.faults(.disk) };
         const made = r.make(gpa, job);
+        const took = units.clock(.MONOTONIC) -| begun;
+        const line = "a glyph job took {d} us, cpu {d}, {d} pages in, {d} read";
+        if (took > std.time.ns_per_ms) log.info(line, .{
+            took / 1000,
+            (units.clock(.THREAD_CPUTIME_ID) -| cpu) / 1000,
+            units.faults(.thread) -| seen,
+            units.faults(.disk) -| read,
+        });
         if (made and state.cmpxchgStrong(running, done, .release, .monotonic) == null) {
-            _ = r.served_ns.fetchAdd(units.clock(.MONOTONIC) -| begun, .monotonic);
+            _ = r.served_ns.fetchAdd(took, .monotonic);
             _ = r.served.fetchAdd(1, .monotonic);
             return;
         }
@@ -288,12 +553,12 @@ pub const Ring = struct {
     }
 
     fn faceOf(r: *Ring, job: *const Job) ?*Open {
-        for (&r.faces, 0..) |*held, at| if (held.font == job.font) {
-            r.recent = @intCast(at);
-            return held;
-        };
-        r.recent ^= 1;
-        const held = &r.faces[r.recent];
+        const at = for (r.faces, 0..) |held, at| {
+            if (held.font == job.font) break at;
+        } else r.faces.len - 1;
+        std.mem.rotate(Open, r.faces[0 .. at + 1], at);
+        const held = &r.faces[0];
+        if (held.font == job.font) return held;
         if (held.ft != null) _ = c.FT_Done_Face(held.ft);
         held.* = .{};
         const length: c.FT_Long = @intCast(job.data.len);
@@ -311,7 +576,8 @@ pub const Ring = struct {
         const glyph = held.ft.*.glyph;
         if (c.FT_Render_Glyph(glyph, 0) != 0) return null;
         const bitmap = glyph.*.bitmap;
-        if (bitmap.width == 0 or bitmap.rows == 0 or bitmap.pitch <= 0) return null;
+        if (bitmap.width == 0 or bitmap.rows == 0) return .{ .left = 0, .top = 0, .w = 0, .h = 0 };
+        if (bitmap.pitch <= 0) return null;
         if (bitmap.pixel_mode != 2) return null;
         const box: Box = .{
             .left = glyph.*.bitmap_left,
@@ -332,12 +598,16 @@ pub const Ring = struct {
         if (!r.spare.load(.seq_cst)) return;
         if (r.bench.cmpxchgStrong(idle, closing, .seq_cst, .seq_cst) != null) return;
         if (r.spare.swap(false, .seq_cst)) {
-            if (r.library != null) _ = c.FT_Done_FreeType(r.library);
-            r.library = null;
-            r.faces = @splat(.{});
+            if (r.faces[0].font == null) r.shut();
             r.outline.deinit(gpa);
         }
         r.bench.store(idle, .seq_cst);
+    }
+
+    fn shut(r: *Ring) void {
+        if (r.library != null) _ = c.FT_Done_FreeType(r.library);
+        r.library = null;
+        r.faces = @splat(.{});
     }
 };
 
@@ -407,6 +677,94 @@ test "glyph jobs on the render thread, on the data thread and mixed equal the re
         r.sweep(gpa, false);
         for (&r.states) |*state| try testing.expectEqual(free, state.load(.acquire));
     }
+}
+
+test "the glyph index of a CFF and a CFF2 table is found in the first dictionary" {
+    const first = [_]u8{ 1, 0, 4, 1, 0, 1, 1, 1, 3, 'a', 'b', 0, 1, 1, 1, 6, 30, 0x1f, 247, 2, 17 };
+    try testing.expectEqual(@as(?usize, 110), charStrings(&first, false));
+    const second = [_]u8{ 2, 0, 5, 0, 7, 139, 12, 7, 28, 0x12, 0x34, 17 };
+    try testing.expectEqual(@as(?usize, 0x1234), charStrings(&second, true));
+    try testing.expectEqual(@as(?usize, null), charStrings(second[0..9], true));
+}
+
+test "a glyph job knows its parts of the font file and starts when they are read" {
+    if (!keeps) return error.SkipZigTest;
+    const gpa = testing.allocator;
+    var f = try Fonts.init(gpa);
+    defer f.deinit();
+    const r = try gpa.create(Ring);
+    defer gpa.destroy(r);
+    r.* = .{};
+    defer r.close(gpa);
+    const chain = f.chain(&.{}, 400, "zh-CN") orelse return error.SkipZigTest;
+    for ([_]u21{ 'A', 0x97f3 }) |scalar| {
+        const index = f.covering(chain, scalar, false) orelse return error.SkipZigTest;
+        var id: c.hb_codepoint_t = 0;
+        _ = c.hb_font_get_nominal_glyph(f.fontAt(index), scalar, &id);
+        var job = f.faces.items[index].job(id, size26) orelse return error.SkipZigTest;
+        try testing.expect(job.place.file >= 0 and job.place.step != 0);
+        _ = r.post(gpa, job).?;
+        try testing.expect(!r.serve(gpa, null, r));
+        try testing.expect(r.isRead(&job));
+    }
+}
+
+test "the data thread asks for the file parts of all new glyph jobs before it draws one" {
+    if (!keeps) return error.SkipZigTest;
+    const gpa = testing.allocator;
+    var f = try Fonts.init(gpa);
+    defer f.deinit();
+    var events = try loop.Loop.init(gpa, .{});
+    defer events.deinit();
+    const r = try gpa.create(Ring);
+    defer gpa.destroy(r);
+    r.* = .{};
+    defer r.close(gpa);
+    const chain = f.chain(&.{}, 400, "") orelse return error.SkipZigTest;
+    const index = f.covering(chain, 'A', false) orelse return error.SkipZigTest;
+    for (1..4) |id| {
+        const job = f.faces.items[index].job(@intCast(id), size26) orelse return error.SkipZigTest;
+        _ = r.post(gpa, job).?;
+    }
+    r.look(&events, r);
+    for (r.jobs[0..3], r.states[0..3]) |*job, *state| {
+        try testing.expect(job.asked_ns != 0);
+        try testing.expectEqual(posted, state.load(.acquire));
+    }
+}
+
+test "the data thread asks for a whole font file in short steps and again at a later rest" {
+    if (!keeps) return error.SkipZigTest;
+    const gpa = testing.allocator;
+    var f = try Fonts.init(gpa);
+    defer f.deinit();
+    var events = try loop.Loop.init(gpa, .{});
+    defer events.deinit();
+    var q: Queue = .{ .gpa = gpa };
+    const r = &q.glyphs;
+    defer r.close(gpa);
+    f.ring = r;
+    const chain = f.chain(&.{}, 400, "") orelse return error.SkipZigTest;
+    const index = f.covering(chain, 'A', false) orelse return error.SkipZigTest;
+    const face = f.faces.items[index];
+    if (face.place.file < 0) return error.SkipZigTest;
+    const source = &r.sources[0];
+    try testing.expectEqual(face.data.ptr, source.data.?);
+    try testing.expect(source.parts.load(.monotonic) * part_bytes >= face.data.len);
+    try testing.expectEqual(source.parts.load(.monotonic), source.left);
+    f.readLetters();
+    try testing.expect(r.sources[f.faces.items.len].data == null);
+    for (0..10_000) |_| if (r.readFiles() == r.passed_ns + idle_gap_ns) break;
+    try testing.expectEqual(@as(u32, 0), source.left);
+    r.endReads(&events);
+    try testing.expect(events.waitMs() > rest_gap_ns / std.time.ns_per_ms);
+    r.passed_ns -= rest_gap_ns;
+    const passed_ns = r.passed_ns;
+    _ = r.readFiles();
+    try testing.expectEqual(passed_ns, r.passed_ns);
+    r.rested.store(true, .release);
+    _ = r.readFiles();
+    try testing.expect(r.passed_ns > passed_ns);
 }
 
 test "a full ring keeps the jobs of this frame and takes back an older waiting job" {

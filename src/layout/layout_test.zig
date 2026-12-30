@@ -325,6 +325,30 @@ test "a scroll inside the built reach slides the content on the GPU without a re
     try std.testing.expect(l.stale);
 }
 
+test "a wheel jump from rest moves at once in its reach and asks for its layout after the image" {
+    var l: Layout = .{ .gpa = std.testing.allocator, .texts = undefined };
+    defer dropScenes(&l);
+    l.lead_ns = std.time.ns_per_s / 240;
+    try l.scenes.put(l.gpa, 1, .{});
+    const built: Entry = .{
+        .view = .{ 0, 800 },
+        .limit = .{ 0, 10000 },
+        .base = .{ 0, 1000 },
+        .scroll = .{ 0, 1000 },
+        .reach = .{ .{ 0, 0 }, .{ 800, 1200 } },
+        .tags = .{ 7, 8 },
+    };
+    for ([_]f32{ 16, 8 }, [_]bool{ false, true }) |notches, leads| {
+        l.stale = false;
+        try l.scenes.getPtr(1).?.map.put(l.gpa, hash(0, "list"), built);
+        try std.testing.expect(l.scrollBy(1, "list", .{ 0, 0 }, .{ 0, notches }, 0));
+        try std.testing.expect(l.owing == leads and l.stale != leads);
+        try std.testing.expectEqual(@as(usize, if (leads) 2 else 0), l.motions.items.len);
+    }
+    try std.testing.expect(l.scrollBy(1, "list", .{ 0, 0 }, .{ 0, 8 }, 4 * std.time.ns_per_ms));
+    try std.testing.expect(!l.owing and l.stale);
+}
+
 test "a glide at 160 Hz has each visible row one frame before and a far jump asks for its target" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
@@ -371,6 +395,69 @@ test "a glide at 160 Hz has each visible row one frame before and a far jump ask
     }
 }
 
+test "a list at rest gets rows past its view once and its first wheel step needs no layout" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var l: Layout = .{ .gpa = std.testing.allocator, .texts = undefined };
+    defer dropScenes(&l);
+    const wrap: types.Style = .{ .width = 200, .height = 400, .scroll_y = true };
+    const wide: types.Style = .{ .full_width = true };
+    var all = [_]Node{
+        fixtures.node("wrap", .container, &wrap),
+        fixtures.node("list", .{ .window_list = list.flat(1000, 0) }, &wide),
+    };
+    adopt(&all);
+    _ = arranged(&l, arena.allocator(), &all);
+    const opened = l.rows(1, "list").?;
+    try std.testing.expect(l.widen(true) and l.stale);
+    l.stale = false;
+    try std.testing.expect(!l.widen(true) and !l.stale);
+    _ = arranged(&l, arena.allocator(), &all);
+    l.stale = false;
+    try std.testing.expect(l.rows(1, "list").?.end > opened.end);
+    try std.testing.expect(!l.widen(true) and !l.stale);
+    try std.testing.expect(l.scrollBy(1, "wrap", .{ 0, 0 }, .{ 0, 1 }, 0) and !l.stale);
+    try std.testing.expect(l.eyed(1, "list") == null);
+    l.scrollTo(1, "wrap", .{ 0, 8000 }, 0);
+    try std.testing.expectEqual([2]u64{ 400, 420 }, l.eyed(1, "list").?);
+    const e = l.find(1, "wrap").?;
+    e.target = .{ 0, 20 };
+    e.paused = false;
+    try std.testing.expect(!l.widen(true));
+    e.paused = true;
+    try std.testing.expect(l.widen(true));
+}
+
+test "a short list that comes into an open page gets its far rows in the layout at rest" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var l: Layout = .{ .gpa = std.testing.allocator, .texts = undefined };
+    defer dropScenes(&l);
+    const wrap: types.Style = .{ .width = 200, .height = 400, .scroll_y = true };
+    const wide: types.Style = .{ .full_width = true };
+    const tall: types.Style = .{ .width = 200, .height = 100 };
+    var all: [22]Node = @splat(fixtures.node("row", .container, &tall));
+    all[0] = fixtures.node("wrap", .container, &wrap);
+    var bare = [_]Node{all[0]};
+    all[1] = fixtures.node("list", .{ .window_list = list.flat(20, 0) }, &wide);
+    adopt(&all);
+    all[1].end = all.len;
+    for (all[2..], 0..) |*node, at| {
+        node.parent = 1;
+        node.row = at;
+    }
+    _ = arranged(&l, arena.allocator(), &bare);
+    const opened = arranged(&l, arena.allocator(), &all);
+    try std.testing.expect(opened[2].shown and opened[21].rect.w == 0);
+    try std.testing.expectEqual(20, l.rows(1, "list").?.end);
+    l.find(1, "wrap").?.rested = true;
+    try std.testing.expect(l.widen(false) and l.stale);
+    l.stale = false;
+    const whole = arranged(&l, arena.allocator(), &all);
+    try std.testing.expectEqual(200, whole[21].rect.w);
+    try std.testing.expect(!l.widen(false) and !l.stale);
+}
+
 test "a scroll past the built rows asks for the new rows before the layout and not after it" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
@@ -387,7 +474,7 @@ test "a scroll past the built rows asks for the new rows before the layout and n
     const wide: types.Style = .{ .full_width = true };
     const line: types.Style = .{ .width = 200, .height = 20 };
     var wl = list.flat(1000, 0);
-    wl.ranges = &.{.{ .start = 0, .len = 1000 }};
+    wl.ranges = &.{.{ .start = 0, .len = 400 }};
     var scenes = [_]@import("../interact/interact.zig").Scene{
         .{ .id = 1, .handler = stub.handler(), .list = &.{}, .boxes = &.{} },
     };
@@ -416,7 +503,121 @@ test "a scroll past the built rows asks for the new rows before the layout and n
         i.setScenes(&scenes);
         try std.testing.expect(!stub.stale);
         if (notches != 0) try std.testing.expectEqual(told, l.rows(1, "list").?);
+        if (notches != 0) try std.testing.expect(!i.wanting);
     }
+    const e = l.find(1, "wrap").?;
+    try std.testing.expect(e.reach[1][0] == e.scroll[1] and e.reach[1][1] > e.base[1]);
+    const pointer = @import("../interact/pointer.zig");
+    try std.testing.expect(pointer.rowsDue(&i, 0) == null);
+    l.scrollTo(1, "wrap", .{ 0, 10_000 }, 0);
+    try std.testing.expectEqual(pointer.rows_ns, pointer.rowsDue(&i, 0).?);
+    try std.testing.expect(i.wanting and !i.passing);
+    try std.testing.expect(pointer.rowsDue(&i, pointer.rows_ns) == null);
+    i.drag.axis, i.waited_ns = .{ 1, pointer.rows_ns };
+    try std.testing.expect(pointer.rowsDue(&i, 0) == null);
+    const View = struct {
+        fn held(_: *anyopaque, _: *const Node) ?[2]u64 {
+            return .{ 400, 600 };
+        }
+    };
+    scenes[0].handler.?.held = View.held;
+    for ([_]bool{ false, true }) |news| {
+        stub.stale, i.stale, i.waited_ns = .{ news, false, 0 };
+        try std.testing.expectEqual(news, pointer.rowsDue(&i, 0) == null);
+        try std.testing.expectEqual(news, i.stale);
+    }
+}
+
+fn heldRows(l: *Layout, a: Allocator, first: u64, count: u32) ![]const Box {
+    const all = try a.alloc(Node, 2 + count);
+    @memset(all, fixtures.node("line", .container, &.{ .width = 200, .height = 20 }));
+    const wrap: *const types.Style = &.{ .width = 200, .height = 400, .scroll_y = true };
+    all[0] = fixtures.node("wrap", .container, wrap);
+    const ranges = try a.alloc(types.WindowRange, 1);
+    ranges[0] = .{ .start = first, .len = count };
+    var wl = list.flat(1000, 0);
+    wl.ranges = ranges;
+    all[1] = fixtures.node("list", .{ .window_list = wl }, &.{ .full_width = true });
+    adopt(all);
+    all[1].end = @intCast(all.len);
+    for (all[2..], first..) |*node, at| {
+        node.parent = 1;
+        node.row = at;
+    }
+    l.stale = false;
+    return arranged(l, a, all);
+}
+
+test "a glide goes as far as the held rows, asks for its whole path and goes on when it arrives" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var l: Layout = .{ .gpa = std.testing.allocator, .texts = undefined };
+    defer dropScenes(&l);
+    _ = try heldRows(&l, a, 0, 40);
+    try std.testing.expect(l.scrollBy(1, "wrap", .{ 0, 0 }, .{ 0, 12 }, 0));
+    try std.testing.expectEqual(399, l.find(1, "wrap").?.glide[1].to);
+    try std.testing.expect(l.stale and l.foresee(0));
+    try std.testing.expect(l.rows(1, "list").?.end >= 50);
+    for ([_]u32{ 40, 45, 60 }, [_]f32{ 399, 499, 600 }) |count, to| {
+        _ = try heldRows(&l, a, 0, count);
+        const e = l.find(1, "wrap").?;
+        try std.testing.expect(e.glide[1].active and !l.lacksRows(1));
+        try std.testing.expectEqual(to, e.glide[1].to);
+        try std.testing.expectEqual(to != 600, l.owesGoal(1));
+    }
+}
+
+test "a wheel run waits for the rows of its place, a step from rest shows the held rows at once" {
+    const pointer = @import("../interact/pointer.zig");
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var l: Layout = .{ .gpa = std.testing.allocator, .texts = undefined, .reduced = true };
+    defer dropScenes(&l);
+    l.lead_ns = 4 * std.time.ns_per_ms;
+    var i = fixtures.interact(std.testing.allocator, .{ .layout = &l });
+    i.scenes = &.{.{ .id = 1, .list = &.{}, .boxes = &.{} }};
+    _ = try heldRows(&l, a, 0, 40);
+    try std.testing.expect(l.scrollBy(1, "wrap", .{ 0, 0 }, .{ 0, 12 }, 0));
+    try std.testing.expect(l.awaitsGoal(1) and !l.lacksRows(1));
+    for ([_]u64{ std.math.maxInt(u64), l.lead_ns }, [_]bool{ false, true }) |gap_ns, waits| {
+        i.gap_ns = gap_ns;
+        try std.testing.expectEqual(waits, pointer.rowsDue(&i, 0) != null);
+    }
+    try std.testing.expect(pointer.rowsDue(&i, pointer.rows_ns - 1) == null);
+    _ = try heldRows(&l, a, 0, 60);
+    try std.testing.expectEqual(600, l.find(1, "wrap").?.scroll[1]);
+    try std.testing.expect(!l.awaitsGoal(1));
+}
+
+test "a jump with no answer stays at the last whole view and goes on when its rows arrive" {
+    const pointer = @import("../interact/pointer.zig");
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var l: Layout = .{ .gpa = std.testing.allocator, .texts = undefined };
+    defer dropScenes(&l);
+    var i = fixtures.interact(std.testing.allocator, .{ .layout = &l });
+    i.scenes = &.{.{ .id = 1, .list = &.{}, .boxes = &.{} }};
+    _ = try heldRows(&l, a, 0, 40);
+    l.scrollTo(1, "wrap", .{ 0, 10_000 }, 0);
+    _ = try heldRows(&l, a, 0, 40);
+    l.paced = 1;
+    try std.testing.expect(pointer.waitsRows(&i) and i.heldUntil() != null);
+    i.lack_ns = 1;
+    try std.testing.expect(pointer.parks(&i) and l.isParked(1, "list"));
+    const boxes = try heldRows(&l, a, 0, 40);
+    var filled: f32 = 0;
+    for (boxes[2..]) |b| filled += b.rect.overlap(boxes[0].rect).h;
+    try std.testing.expectEqual(400, filled);
+    l.scrollTo(1, "wrap", .{ 0, 10_000 }, 0);
+    try std.testing.expect(!l.stale and !pointer.waitsRows(&i) and i.lack_ns == 1);
+    l.unparkViews();
+    try std.testing.expect(l.stale and l.foresee(0));
+    _ = try heldRows(&l, a, 490, 60);
+    try std.testing.expectEqual(10_000, l.find(1, "wrap").?.scroll[1]);
+    try std.testing.expect(!l.lacksRows(1) and !pointer.waitsRows(&i) and i.lack_ns == 0);
 }
 
 fn stampOf(node: *const Node) u64 {
@@ -652,6 +853,13 @@ test "an absolute node inside the column header band scrolls away with the list"
     l.scrollTo(1, "list", .{ 0, 20 }, 0);
     const scrolled = arranged(&l, arena.allocator(), &all);
     try fixtures.expectRect(.{ .x = 164, .y = -17.5, .w = 28, .h = 28 }, scrolled[12].rect);
+    l.stale = false;
+    l.scrollTo(1, "list", .{ 0, 270 }, 0);
+    try std.testing.expect(l.stale and l.foresee(0));
+    const told = l.rows(1, "list").?;
+    try std.testing.expectEqual(5, told.first);
+    _ = arranged(&l, arena.allocator(), &all);
+    try std.testing.expectEqual(told, l.rows(1, "list").?);
 }
 
 test "a popup that a secondary press on its parent opened sits at the pointer until it closes" {
@@ -934,6 +1142,156 @@ test "a reveal node placed but not drawn sends its rest look again when it is dr
     }
 }
 
+test "a scene placed ahead keeps its motions until it is shown and starts again elsewhere" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const hidden: types.Motion = .{ .hover = .{ .ancestor = true, .opacity = .{ 0, 1 } } };
+    const wrap: types.Style = .{ .width = 200, .height = 400, .scroll_y = true };
+    const shade: types.Style = .{ .full_width = true, .height = 40, .motion = &hidden };
+    const wide: types.Style = .{ .full_width = true };
+    var all = [_]Node{
+        fixtures.node("wrap", .container, &wrap),
+        fixtures.node("shade", .container, &shade),
+        fixtures.node("list", .{ .window_list = list.flat(1000, 0) }, &wide),
+    };
+    adopt(&all);
+    for ([_]bool{ true, false }) |kept| {
+        var l: Layout = .{ .gpa = std.testing.allocator, .texts = undefined };
+        defer dropScenes(&l);
+        const boxes = arranged(&l, arena.allocator(), &all);
+        const state = list.settled(&l, 1, &all, boxes);
+        const sent = l.motions.items.len;
+        try std.testing.expect(state.lit != 0 and sent != 0);
+        l.hold(1, 0);
+        try std.testing.expect(l.motions.items.len == 0 and !l.widen(true) and !l.foresee(0));
+        try std.testing.expectEqual(state, list.settled(&l, 1, &all, boxes));
+        l.reveal(1, kept);
+        try std.testing.expectEqual(if (kept) sent else 0, l.motions.items.len);
+        try std.testing.expectEqual(kept, l.widen(true));
+    }
+}
+
+test "a hover step moves the boxes as a whole layout does, a new layer asks for a layout" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const fade: types.Hover = .{ .ancestor = true, .opacity = .{ 0, 1 }, .duration_ms = 100 };
+    var reveal: types.Motion = .{ .hover = fade };
+    const rise: types.Motion = .{ .hover = .{
+        .ancestor = true,
+        .translation = .{ 0, 4 },
+        .duration_ms = 100,
+    } };
+    const shade: types.Style = .{ .full_width = true, .height = 40, .motion = &reveal };
+    const card: types.Style = .{ .full_width = true, .height = 40, .motion = &rise };
+    const art: types.Style = .{ .width = 20, .height = 20, .clip = true, .rotation = 8 };
+    const mark: types.Style = .{ .width = 30, .height = 10, .motion = &rise };
+    var all = [_]Node{
+        fixtures.node("root", .container, &fixtures.plain),
+        fixtures.node("a", .container, &shade),
+        fixtures.node("b", .container, &card),
+        fixtures.node("art", .container, &art),
+        fixtures.node("mark", .container, &mark),
+        fixtures.node("dot", .container, &fixtures.plain),
+    };
+    adopt(&all);
+    for (all[3..], 2..) |*kid, up| kid.parent = @intCast(up);
+    for (all[2..]) |*kid| kid.end = all.len;
+    var both: [2]Layout = @splat(.{ .gpa = std.testing.allocator, .texts = undefined });
+    defer for (&both) |*l| {
+        l.gpa.free(l.hover.id);
+        dropScenes(l);
+    };
+    var held: [2][]Box = undefined;
+    for (&both, &held) |*l, *boxes| boxes.* = @constCast(arranged(l, arena.allocator(), &all));
+    const base = list.settled(&both[0], 1, &all, held[0]).base;
+    for ([_]?[]const u8{ "a", "b", "b", null, null }, 1..) |id, step| {
+        const at_ns = step * 60 * std.time.ns_per_ms;
+        for (&both) |*l| {
+            l.motions.clearRetainingCapacity();
+            l.mark(&l.hover, 1, id);
+        }
+        try std.testing.expectEqual(base, list.settled(&both[0], 1, &all, held[0]).base);
+        try std.testing.expect(list.relight(&both[0], 1, &all, held[0], at_ns));
+        held[1] = @constCast(both[1].arrange(arena.allocator(), .{
+            .scene = 1,
+            .list = &all,
+            .area = .{ .x = 0, .y = 0, .w = 400, .h = 500 },
+            .now_ns = at_ns,
+        }));
+        try std.testing.expectEqualDeep(held[1], held[0]);
+        try std.testing.expectEqualDeep(both[1].frames(1), both[0].frames(1));
+        try std.testing.expectEqualDeep(both[1].motions.items, both[0].motions.items);
+    }
+    reveal.hover.?.z_index = 1;
+    both[0].mark(&both[0].hover, 1, "a");
+    _ = list.settled(&both[0], 1, &all, held[0]);
+    try std.testing.expect(!list.relight(&both[0], 1, &all, held[0], 0));
+}
+
+test "a hover does not take a node below the layer of its paint" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var l: Layout = .{ .gpa = std.testing.allocator, .texts = undefined };
+    defer dropScenes(&l);
+    defer l.gpa.free(l.hover.id);
+    const reveal: types.Motion = .{ .hover = .{ .ancestor = true, .opacity = .{ 0, 1 } } };
+    const over: types.Paint = .{ .z_index = 1000 };
+    const shade: types.Style =
+        .{ .width = 200, .height = 40, .paint = &over, .motion = &reveal };
+    var all = [_]Node{
+        fixtures.node("bar", .container, &fixtures.plain),
+        fixtures.node("shade", .container, &shade),
+        fixtures.button("close"),
+    };
+    adopt(&all);
+    all[1].end = 3;
+    all[2].parent = 1;
+    for ([_]?[]const u8{ null, "close" }) |at| {
+        l.mark(&l.hover, 1, at);
+        const boxes = arranged(&l, arena.allocator(), &all);
+        try std.testing.expectEqual(1000, boxes[1].layer);
+        try std.testing.expectEqual(1000, boxes[2].layer);
+    }
+}
+
+test "a hover after a scroll in the built reach keeps the boxes, a farther scroll does not" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var l: Layout = .{ .gpa = std.testing.allocator, .texts = undefined };
+    defer dropScenes(&l);
+    defer l.gpa.free(l.hover.id);
+    const reveal: types.Motion = .{ .hover = .{ .ancestor = true, .opacity = .{ 0, 1 } } };
+    const wrap: types.Style = .{ .width = 200, .height = 400, .scroll_y = true };
+    const above: types.Style = .{ .width = 200, .height = 430 };
+    const shade: types.Style = .{ .width = 200, .height = 40, .motion = &reveal };
+    const below: types.Style = .{ .width = 200, .height = 1530 };
+    var all = [_]Node{
+        fixtures.node("wrap", .container, &wrap),
+        fixtures.node("above", .container, &above),
+        fixtures.node("shade", .container, &shade),
+        fixtures.node("below", .container, &below),
+    };
+    adopt(&all);
+    _ = arranged(&l, arena.allocator(), &all);
+    try std.testing.expect(l.widen(true));
+    l.stale = false;
+    const boxes = @constCast(arranged(&l, arena.allocator(), &all));
+    const state = list.settled(&l, 1, &all, boxes);
+    try std.testing.expect(state.lit != 0 and boxes[2].shown and boxes[2].ahead);
+    try std.testing.expect(l.scrollBy(1, "wrap", .{ 0, 0 }, .{ 0, 1 }, 0) and !l.stale);
+    l.mark(&l.hover, 1, "shade");
+    const moved = list.settled(&l, 1, &all, boxes);
+    try std.testing.expect(moved.base == state.base and moved.lit != state.lit);
+    try std.testing.expect(list.relight(&l, 1, &all, boxes, 2 * std.time.ns_per_s));
+    try std.testing.expect(!boxes[2].ahead and !boxes[2].hidden);
+    const now_ns = @import("../units.zig").clock(.MONOTONIC);
+    try std.testing.expect(l.scrollBy(1, "wrap", .{ 0, 0 }, .{ 0, 1 }, now_ns) and !l.stale);
+    try std.testing.expectEqual(0, list.settled(&l, 1, &all, boxes).base);
+    l.scrollTo(1, "wrap", .{ 0, 1600 }, now_ns);
+    try std.testing.expect(l.stale);
+    try std.testing.expectEqual(0, list.settled(&l, 1, &all, boxes).base);
+}
+
 test {
     _ = @import("grid.zig");
 }
@@ -1208,7 +1566,7 @@ test "a new jump request on a list in a scroll box puts its row at the top once"
     try std.testing.expectEqual(40, l.find(1, "wrap").?.scroll[1]);
 }
 
-test "a list in a scroll box gives its first visible row as the top row" {
+test "a list in a scroll box gives its top row and a jump puts its GPU shift back to zero" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     var l: Layout = .{ .gpa = std.testing.allocator, .texts = undefined };
@@ -1233,6 +1591,20 @@ test "a list in a scroll box gives its first visible row as the top row" {
     const rows = l.rows(1, "list").?;
     try std.testing.expectEqual(101, rows.top);
     try std.testing.expect(rows.first <= rows.top and rows.top < rows.end);
+    for ([_]f32{ 2035, 2055, 9000 }, [_]usize{ 0, 4, 2 }) |to, sent| {
+        l.motions.clearRetainingCapacity();
+        l.scrollTo(1, "wrap", .{ 0, to }, 0);
+        _ = l.arrange(arena.allocator(), task);
+        try std.testing.expectEqual(sent, l.motions.items.len);
+        const seen: u64 = @intFromFloat((to + 10) / 20);
+        try std.testing.expectEqual(seen, l.rows(1, "list").?.top);
+    }
+    try std.testing.expectEqual([2]f32{ 0, 0 }, l.motions.items[0].to);
+    for ([_]f32{ 100, 120, 140 }) |to| {
+        l.scrollTo(1, "wrap", .{ 0, to }, 0);
+        _ = l.arrange(arena.allocator(), task);
+    }
+    try std.testing.expectEqual(120, l.find(1, "wrap").?.base[1]);
 }
 
 test "the held rows fill the view until the asked rows arrive" {
@@ -1278,6 +1650,27 @@ test "a row in the built reach past the sight is ahead and a row in the sight is
     const boxes = arranged(&l, arena.allocator(), &all);
     try std.testing.expect(boxes[1].shown and !boxes[1].ahead);
     try std.testing.expect(boxes[26].shown and boxes[26].ahead);
+}
+
+test "a node past the edge is shown while its ring reaches the sight" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const wrap: types.Style = .{ .width = 200, .height = 400, .scroll_y = true };
+    const row: types.Style = .{ .width = 200, .height = 20 };
+    const line: types.Shadow = .{ .color = @splat(1), .offset = @splat(0), .blur = 0, .spread = 1 };
+    var ringed = row;
+    ringed.paint = &.{ .shadow = line };
+    for ([_]bool{ false, true }) |lit| {
+        var l: Layout = .{ .gpa = std.testing.allocator, .texts = undefined };
+        defer dropScenes(&l);
+        var all: [41]Node = @splat(fixtures.node("row", .container, if (lit) &ringed else &row));
+        all[0] = fixtures.node("wrap", .container, &wrap);
+        adopt(&all);
+        const boxes = arranged(&l, arena.allocator(), &all);
+        try std.testing.expect(boxes[20].shown and !boxes[20].ahead);
+        try std.testing.expectEqual(lit, boxes[21].shown);
+        try std.testing.expect(boxes[21].ahead and !boxes[22].shown);
+    }
 }
 
 test "a popup in a popup row of a sheet opens in the flow under its row" {
@@ -1379,4 +1772,134 @@ test "a node that shows only on hover is shown when the touch layout has no hove
         if (m.tag == tag and m.property == .opacity) break m.to[0];
     } else null;
     try std.testing.expectApproxEqAbs(@as(f32, 0.75), seen.?, 0.001);
+}
+
+test "a scene that lost its last scroll area before the rest is arranged again after it" {
+    var l: Layout = .{ .gpa = std.testing.allocator, .texts = undefined };
+    defer dropScenes(&l);
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var all = [_]Node{
+        fixtures.node("root", .container, &fixtures.plain),
+        fixtures.node("row", .container, &fixtures.plain),
+    };
+    adopt(&all);
+    _ = arranged(&l, arena.allocator(), &all);
+    try l.scenes.getPtr(1).?.map.put(l.gpa, hash(0, "list"), .{});
+    _ = arranged(&l, arena.allocator(), &all);
+    try std.testing.expectEqual(null, l.find(1, "list"));
+    l.rest();
+    try std.testing.expectEqual(2, arranged(&l, arena.allocator(), &all).len);
+}
+
+fn leaveRoom(l: *Layout, count: u32) !void {
+    try l.scenes.put(l.gpa, 1, .{});
+    const map = &l.scenes.getPtr(1).?.map;
+    try map.ensureTotalCapacity(l.gpa, count);
+    while (map.available > count) try map.put(l.gpa, map.available, .{});
+}
+
+test "a scroll area keeps its new place when a list in it makes the map grow" {
+    const follow: types.ScrollFollow = .{ .identity = "f", .enabled = true, .@"align" = 0 };
+    const wrap: types.Style = .{
+        .width = 200,
+        .height = 400,
+        .scroll_y = true,
+        .scroll_follow = follow,
+    };
+    const fixed: types.Style = .{ .width = 200, .height = 2000 };
+    for ([_]u64{ 0, 1 }) |request| {
+        var l: Layout = .{ .gpa = std.testing.allocator, .texts = undefined };
+        defer dropScenes(&l);
+        var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+        defer arena.deinit();
+        var wl = list.flat(100, 0);
+        wl.anchor = .{ .request = request, .index = 40 };
+        var all = [_]Node{
+            fixtures.node("wrap", .container, &wrap),
+            fixtures.node("list", .{ .window_list = wl }, &fixed),
+        };
+        adopt(&all);
+        try leaveRoom(&l, 1);
+        _ = arranged(&l, arena.allocator(), &all);
+        try std.testing.expectEqual(800, l.find(1, "wrap").?.scroll[1]);
+        try std.testing.expectEqual(request, l.find(1, "wrap").?.anchor);
+    }
+}
+
+test "rows with different heights touch, and the followed row stays in the middle" {
+    var l: Layout = .{ .gpa = std.testing.allocator, .texts = undefined, .reduced = true };
+    defer dropScenes(&l);
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const pane: types.Style = .{ .width = 200, .height = 200, .scroll_y = true, .scroll_follow = .{
+        .identity = "f",
+        .enabled = true,
+        .@"align" = 0.5,
+        .reach = true,
+    } };
+    const tall = [_]types.Style{
+        .{ .width = 200, .height = 40 },
+        .{ .width = 200, .height = 20 },
+        .{ .width = 200, .height = 20 },
+    };
+    var names: [90][2]u8 = undefined;
+    var all: [91]Node = undefined;
+    all[0] = fixtures.node("lines", .{ .window_list = list.flat(90, 0) }, &pane);
+    for (all[1..], &names, 0..) |*n, *name, row| {
+        name.* = .{ @intCast('a' + row / 10), @intCast('0' + row % 10) };
+        n.* = fixtures.node(name, .container, &tall[row % tall.len]);
+        n.row = row;
+    }
+    adopt(&all);
+    const area: Rect = .{ .x = 0, .y = 0, .w = 200, .h = 200 };
+    const task: Arrange = .{ .scene = 1, .list = &all, .area = area, .now_ns = 0 };
+    for ([_]u32{ 20, 4, 60 }, [_]u32{ 1, 3, 3 }) |active, turns| {
+        all[0].widget.window_list.anchor = .{ .request = 0, .index = active };
+        var boxes: []const Box = &.{};
+        for (0..turns) |_| boxes = l.arrange(arena.allocator(), task);
+        const at = boxes[active + 1].rect;
+        try std.testing.expectApproxEqAbs(100, at.y + at.h / 2, 0.5);
+        var end = at.y;
+        for (boxes[active + 1 ..], active..) |b, row| {
+            if (b.rect.y >= 200 or !b.shown) break;
+            try std.testing.expectApproxEqAbs(end, b.rect.y, 0.01);
+            try std.testing.expectEqual(tall[row % tall.len].height.?, b.rect.h);
+            end += b.rect.h;
+        }
+        try std.testing.expect(end >= 200);
+    }
+    const e = l.find(1, "lines").?;
+    e.paused = true;
+    e.scroll[1] -= 700;
+    const was = l.arrange(arena.allocator(), task);
+    const top: usize = @intCast(l.find(1, "lines").?.rows.?.top + 1);
+    const now = l.arrange(arena.allocator(), task);
+    try std.testing.expect(was[top].shown and now[top].shown);
+    try std.testing.expectApproxEqAbs(was[top].rect.y, now[top].rect.y, 0.5);
+}
+
+test "a list keeps its row heights when a list in a row makes the map grow" {
+    var l: Layout = .{ .gpa = std.testing.allocator, .texts = undefined };
+    defer dropScenes(&l);
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const follow: types.ScrollFollow = .{ .identity = "", .reach = true };
+    const pane: types.Style =
+        .{ .width = 200, .height = 400, .scroll_y = true, .scroll_follow = follow };
+    const rows = list.flat(2, 0);
+    var all = [_]Node{
+        fixtures.node("list", .{ .window_list = rows }, &pane),
+        fixtures.node("r0", .container, &fixtures.plain),
+        fixtures.node("a", .{ .window_list = list.flat(1, 0) }, &fixtures.plain),
+        fixtures.node("r1", .container, &fixtures.plain),
+        fixtures.node("b", .{ .window_list = list.flat(5, 0) }, &fixtures.plain),
+    };
+    for (&all, [_]u32{ types.none, 0, 1, 0, 3 }, [_]u32{ 5, 3, 3, 5, 5 }) |*n, parent, end| {
+        n.parent, n.end = .{ parent, end };
+    }
+    all[3].row = 1;
+    try leaveRoom(&l, 2);
+    _ = arranged(&l, arena.allocator(), &all);
+    try std.testing.expectEqual(120, l.find(1, "list").?.heights.prefix(2));
 }

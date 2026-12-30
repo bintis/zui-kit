@@ -40,6 +40,39 @@ test "a popup pinned to the right of a bar button opens above it, ends at its ri
     try fixtures.expectRect(l.screen, boxes[3].clip);
 }
 
+test "a popup taller than the space cuts its scrolling child and has no scroll bar of its own" {
+    const controls = @import("controls.zig");
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const l = try layout.Layout.open(std.testing.allocator, undefined);
+    defer l.close();
+    l.screen = .{ .w = 400, .h = 300 };
+    const tool: types.Style = .{ .width = 36, .height = 36 };
+    const pinned: types.Style = .{ .inset = .{ 0, 36, null, null } };
+    const head: types.Style = .{ .width = 200, .height = 30 };
+    const body: types.Style = .{ .width = 200, .scroll_y = true };
+    const row: types.Style = .{ .full_width = true, .height = 1000 };
+    var all = [_]types.Node{
+        fixtures.node("at", .container, &tool),
+        fixtures.node("pop", fixtures.popup(true), &pinned),
+        fixtures.node("head", .container, &head),
+        fixtures.node("body", .container, &body),
+        fixtures.node("row", .container, &row),
+        fixtures.node("foot", .container, &head),
+    };
+    const ends = [_]u32{ 6, 6, 3, 5, 5, 6 };
+    const ups = [_]u32{ types.none, 0, 1, 1, 3, 1 };
+    for (&all, ends, ups) |*n, end, up| n.end, n.parent = .{ end, up };
+    const area: units.Rect = .{ .w = 36, .h = 36 };
+    const task: layout.Arrange = .{ .scene = 1, .list = &all, .area = area, .now_ns = 0 };
+    const boxes = l.arrange(arena.allocator(), task);
+    try std.testing.expectEqual(@as(f32, 300), boxes[1].rect.h);
+    try std.testing.expectEqual(@as(f32, 228), boxes[3].rect.h);
+    try std.testing.expectEqual(@as(f32, 264), boxes[5].rect.y);
+    try std.testing.expect(controls.barThumb(&all[1], &boxes[1], 1) == null);
+    try std.testing.expect(controls.barThumb(&all[3], &boxes[3], 1) != null);
+}
+
 test "a turned box gets its own frame that turns it clockwise about its centre" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
@@ -139,9 +172,10 @@ test "a custom widget participates in layout measurement and variable-height win
     const h1: f32 = 120;
     const h2: f32 = 60;
     var wl = @import("list.zig").flat(3, 0);
-    wl.variable_height = true;
     wl.estimate = 30;
-    const wrap: types.Style = .{ .width = 300, .height = 400, .scroll_y = true, .gap = 10 };
+    const follow: types.ScrollFollow = .{ .identity = "", .reach = true };
+    const wrap: types.Style =
+        .{ .width = 300, .height = 400, .scroll_y = true, .gap = 10, .scroll_follow = follow };
     const w0: types.Widget = .{
         .custom = .{ .context = &h0, .measure = Custom.measure, .draw = Custom.draw },
     };
@@ -169,10 +203,10 @@ test "a custom widget participates in layout measurement and variable-height win
         .area = .{ .x = 0, .y = 0, .w = 300, .h = 400 },
         .now_ns = 0,
     });
-    try fixtures.expectRect(.{ .x = 0, .y = 0, .w = 300, .h = 40 }, boxes[1].rect);
-    try fixtures.expectRect(.{ .x = 0, .y = 50, .w = 300, .h = 120 }, boxes[2].rect);
-    try fixtures.expectRect(.{ .x = 0, .y = 180, .w = 300, .h = 60 }, boxes[3].rect);
-    try std.testing.expectApproxEqAbs(@as(f32, 240), boxes[0].content[1], 0.01);
+    try fixtures.expectRect(.{ .x = 0, .y = 200, .w = 300, .h = 40 }, boxes[1].rect);
+    try fixtures.expectRect(.{ .x = 0, .y = 250, .w = 300, .h = 120 }, boxes[2].rect);
+    try fixtures.expectRect(.{ .x = 0, .y = 380, .w = 300, .h = 60 }, boxes[3].rect);
+    try std.testing.expectApproxEqAbs(@as(f32, 640), boxes[0].content[1], 0.01);
 }
 
 fn adopt(all: []types.Node) void {
