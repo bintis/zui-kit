@@ -4,6 +4,7 @@ const std = @import("std");
 const linux = std.os.linux;
 const c = @import("wayland");
 const L = @import("linux.zig");
+const units = @import("../units.zig");
 
 const Surface = ?*c.struct_wl_surface;
 const Layer = ?*c.struct_zwlr_layer_surface_v1;
@@ -26,7 +27,9 @@ pub const State = struct {
     at: [2]i32 = @splat(0),
     output: ?usize = null,
     drawn: bool = false,
-    trial: ?*c.struct_wl_callback = null,
+    awaited: ?*c.struct_wl_callback = null,
+    sent_ns: u64 = 0,
+    focus_ns: u64 = 0,
     dismiss: [8]Dismiss = undefined,
     count: usize = 0,
     hover_dismiss: bool = false,
@@ -41,7 +44,7 @@ const popup_listener = L.listener(
     .{ .configure = &popupConfigure, .closed = &popupClosed },
 );
 const dismiss_listener = L.listener(Listener, .{ .configure = &dismissConfigure });
-const trial_listener = L.listener(c.struct_wl_callback_listener, .{ .done = &trialShown });
+const shown_listener = L.listener(c.struct_wl_callback_listener, .{ .done = &popupShown });
 const Role = struct { name: [*:0]const u8, listener: *const Listener, cover: bool };
 const output_listener = L.listener(c.struct_zxdg_output_v1_listener, .{
     .logical_position = &outputPosition,
@@ -145,11 +148,11 @@ pub fn aim(win: *L.Window) error{Unavailable}!void {
     }
     const spot = place(&p.boxes, p.at, win.width);
     const same = p.count == 1 or (spot.output != null and spot.output == p.output);
-    if (p.layer == null or !same or p.trial != null) try create(win, spot.output);
+    if (p.layer == null or !same or p.awaited != null) try create(win, spot.output);
     const edge: u32 = if (spot.low) 2 else 1;
     const side: u32 = if (spot.output == null) 8 else 4;
     c.zwlr_layer_surface_v1_set_anchor(p.layer, edge | side);
-    c.zwlr_layer_surface_v1_set_margin(p.layer, 0, 8, 0, spot.left);
+    c.zwlr_layer_surface_v1_set_margin(p.layer, 8, 8, 8, spot.left);
 }
 
 fn getLayer(win: *L.Window, base: Surface, index: ?usize, role: Role, data: ?*anyopaque) Layer {
@@ -188,16 +191,48 @@ pub fn rehearse(win: *L.Window) void {
     for (p.dismiss[0..p.count]) |d| c.wl_surface_set_input_region(d.surface, nothing);
     c.wl_surface_set_input_region(p.parent, nothing);
     c.zwlr_layer_surface_v1_set_keyboard_interactivity(p.layer, 0);
-    p.trial = c.wl_surface_frame(p.parent);
-    _ = c.wl_callback_add_listener(p.trial, &trial_listener, win);
+    catchClicks(win);
+    awaitShown(win);
     map(win);
     win.flush();
 }
 
-fn trialShown(data: ?*anyopaque, _: ?*c.struct_wl_callback, _: u32) callconv(.c) void {
+pub fn appear(win: *L.Window) void {
+    const p = &win.popup;
+    p.drawn = true;
+    p.focus_ns = 0;
+    awaitShown(win);
+    sync(win);
+    p.sent_ns = units.clock(.MONOTONIC);
+}
+
+fn awaitShown(win: *L.Window) void {
+    const p = &win.popup;
+    p.awaited = c.wl_surface_frame(p.parent);
+    _ = c.wl_callback_add_listener(p.awaited, &shown_listener, win);
+}
+
+fn popupShown(data: ?*anyopaque, _: ?*c.struct_wl_callback, _: u32) callconv(.c) void {
     const win = L.self(data);
-    create(win, win.popup.output) catch {};
+    const p = &win.popup;
+    if (p.drawn) {
+        c.wl_callback_destroy(p.awaited);
+        p.awaited = null;
+        catchClicks(win);
+        std.log.scoped(.window).info(
+            "popup sent at {d} ns, keyboard focus {d} us later, shown {d} us later",
+            .{
+                p.sent_ns,
+                (p.focus_ns -| p.sent_ns) / std.time.ns_per_us,
+                (units.clock(.MONOTONIC) -| p.sent_ns) / std.time.ns_per_us,
+            },
+        );
+    } else create(win, p.output) catch {};
     win.flush();
+}
+
+fn catchClicks(win: *L.Window) void {
+    for (win.popup.dismiss[0..win.popup.count]) |d| c.wl_surface_commit(d.surface);
 }
 
 pub fn sync(win: *L.Window) void {
@@ -208,7 +243,6 @@ pub fn sync(win: *L.Window) void {
 
 fn map(win: *L.Window) void {
     const p = &win.popup;
-    for (p.dismiss[0..p.count]) |d| c.wl_surface_commit(d.surface);
     c.wp_viewport_set_destination(p.viewport, @intCast(win.width), @intCast(win.height));
     c.wl_surface_attach(p.parent, p.buffer, 0, 0);
     c.wl_surface_damage(p.parent, 0, 0, @intCast(win.width), @intCast(win.height));
@@ -269,13 +303,14 @@ fn dismissConfigure(
     c.wp_viewport_set_destination(d.viewport, @intCast(@max(width, 1)), @intCast(@max(height, 1)));
     c.wl_surface_attach(d.surface, d.win.popup.buffer, 0, 0);
     c.wl_surface_damage(d.surface, 0, 0, @intCast(width), @intCast(height));
-    if (d.win.popup.drawn) c.wl_surface_commit(d.surface);
+    const p = &d.win.popup;
+    if (p.drawn and p.awaited == null) c.wl_surface_commit(d.surface);
 }
 
 pub fn unmap(win: *L.Window) void {
     const p = &win.popup;
-    if (p.trial) |v| c.wl_callback_destroy(v);
-    p.trial = null;
+    if (p.awaited) |v| c.wl_callback_destroy(v);
+    p.awaited = null;
     for (p.dismiss[0..p.count]) |d| {
         if (d.layer) |v| c.zwlr_layer_surface_v1_destroy(v);
         if (d.viewport) |v| c.wp_viewport_destroy(v);
