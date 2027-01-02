@@ -7,6 +7,7 @@ const api = @import("window.zig");
 const world = @import("world.zig");
 const input = @import("android_input.zig");
 const ime = @import("android_ime.zig");
+const media = @import("android_media.zig");
 const handover = @import("handover.zig");
 const units = @import("../units.zig");
 
@@ -29,7 +30,7 @@ const SensorManager = opaque {};
 const Sensor = opaque {};
 const SensorQueue = opaque {};
 const Table = [256]?*const anyopaque;
-const Env = *const *const Table;
+pub const Env = *const *const Table;
 
 const Rect = extern struct { left: i32, top: i32, right: i32, bottom: i32 };
 const SensorEvent = extern struct {
@@ -1034,16 +1035,21 @@ fn key(event: *const InputEvent) bool {
     return true;
 }
 
-const Value = extern union { i: i32, j: i64, l: ?*anyopaque };
+pub const Value = extern union { i: i32, j: i64, f: f32, l: ?*anyopaque };
 const Find = *const fn (Env, [*:0]const u8) callconv(.c) ?*anyopaque;
-const Method = *const fn (Env, *anyopaque, [*:0]const u8, [*:0]const u8) callconv(.c) ?*anyopaque;
-const Make = *const fn (Env, *anyopaque, *anyopaque, [*]const Value) callconv(.c) ?*anyopaque;
+pub const Method = *const fn (
+    Env,
+    *anyopaque,
+    [*:0]const u8,
+    [*:0]const u8,
+) callconv(.c) ?*anyopaque;
+pub const Make = *const fn (Env, *anyopaque, *anyopaque, [*]const Value) callconv(.c) ?*anyopaque;
 const CallInt = *const fn (Env, *anyopaque, *anyopaque, [*]const Value) callconv(.c) i32;
 const Drop = *const fn (Env, ?*anyopaque) callconv(.c) void;
-const Check = *const fn (Env) callconv(.c) u8;
-const Clear = *const fn (Env) callconv(.c) void;
+pub const Check = *const fn (Env) callconv(.c) u8;
+pub const Clear = *const fn (Env) callconv(.c) void;
 
-fn jni(env: Env, comptime index: usize, comptime F: type) F {
+pub fn jni(env: Env, comptime index: usize, comptime F: type) F {
     return @ptrCast(@alignCast(env.*[index].?));
 }
 
@@ -1068,22 +1074,22 @@ fn unicodeOf(code: i32, meta: i32) u21 {
     return @intCast(point);
 }
 
-const Object = *const fn (Env, ?*anyopaque) callconv(.c) ?*anyopaque;
-const CallVoid = *const fn (Env, ?*anyopaque, ?*anyopaque, [*]const Value) callconv(.c) void;
+pub const Object = *const fn (Env, ?*anyopaque) callconv(.c) ?*anyopaque;
+pub const CallVoid = *const fn (Env, ?*anyopaque, ?*anyopaque, [*]const Value) callconv(.c) void;
 const Length = *const fn (Env, ?*anyopaque) callconv(.c) i32;
 const Region = *const fn (Env, ?*anyopaque, i32, i32, [*]u16) callconv(.c) void;
-const NewString = *const fn (Env, [*]const u16, i32) callconv(.c) ?*anyopaque;
+pub const NewString = *const fn (Env, [*]const u16, i32) callconv(.c) ?*anyopaque;
 const SetObject = *const fn (Env, *anyopaque, *anyopaque, ?*anyopaque) callconv(.c) void;
 const SetInt = *const fn (Env, *anyopaque, *anyopaque, i32) callconv(.c) void;
-const Register = *const fn (Env, ?*anyopaque, [*]const Native, i32) callconv(.c) i32;
-const Native = extern struct {
+pub const Register = *const fn (Env, ?*anyopaque, [*]const Native, i32) callconv(.c) i32;
+pub const Native = extern struct {
     name: [*:0]const u8,
     signature: [*:0]const u8,
     function: *const anyopaque,
 };
-const Vm = *const *const [8]?*const anyopaque;
-const Attach = *const fn (Vm, *?Env, ?*anyopaque) callconv(.c) c_int;
-const Detach = *const fn (Vm) callconv(.c) c_int;
+pub const Vm = *const *const [8]?*const anyopaque;
+pub const Attach = *const fn (Vm, *?Env, ?*anyopaque) callconv(.c) c_int;
+pub const Detach = *const fn (Vm) callconv(.c) c_int;
 
 const natives = [_]Native{
     .{ .name = "edit", .signature = "(ILjava/lang/String;II)V", .function = @ptrCast(&onEdit) },
@@ -1093,7 +1099,7 @@ const natives = [_]Native{
     .{ .name = "density", .signature = "(I)V", .function = @ptrCast(&onDensity) },
 };
 
-fn invoke(vm: Vm, comptime index: usize, comptime F: type) F {
+pub fn invoke(vm: Vm, comptime index: usize, comptime F: type) F {
     return @ptrCast(@alignCast(vm.*[index].?));
 }
 
@@ -1103,6 +1109,7 @@ fn register(activity: *Activity) void {
     const class = jni(env, 31, Object)(env, activity.clazz) orelse return;
     defer jni(env, 23, Drop)(env, class);
     _ = jni(env, 215, Register)(env, class, &natives, natives.len);
+    media.adopt(env, activity, class);
 }
 
 fn onEdit(

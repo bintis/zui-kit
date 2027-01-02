@@ -63,6 +63,11 @@ public class KitActivity extends NativeActivity {
         density(config.densityDpi);
     }
 
+    Class<?> media() {
+        KitMedia.app = getApplicationContext();
+        return KitMedia.class;
+    }
+
     public void sync() {
         runOnUiThread(this::apply);
     }

@@ -1,0 +1,62 @@
+// Copyright (c) 2026 Bintis@Xiryn
+// SPDX-License-Identifier: MIT
+const std = @import("std");
+const android = @import("android.zig");
+
+const Env = android.Env;
+const Value = android.Value;
+const jni = android.jni;
+
+const text_type = "Ljava/lang/String;";
+const show_type = "(" ++ text_type ++ text_type ++ text_type ++ text_type ++ "IJJJF)V";
+const natives = [_]android.Native{
+    .{ .name = "command", .signature = "(JJ)V", .function = @ptrCast(&onCommand) },
+};
+
+const Target = struct { vm: android.Vm, class: *anyopaque, method: *anyopaque };
+
+var target: ?Target = null;
+pub var command: ?*const fn (i64, i64) void = null;
+
+pub fn adopt(env: Env, activity: *android.Activity, kit: *anyopaque) void {
+    if (target != null) return;
+    const vm: android.Vm = @ptrCast(@alignCast(activity.vm orelse return));
+    const find = jni(env, 33, android.Method);
+    const give = find(env, kit, "media", "()Ljava/lang/Class;") orelse return;
+    const object = activity.clazz orelse return;
+    const local = jni(env, 36, android.Make)(env, object, give, &[_]Value{}) orelse return;
+    const method = jni(env, 113, android.Method)(env, local, "show", show_type) orelse return;
+    if (jni(env, 215, android.Register)(env, local, &natives, natives.len) != 0) return;
+    const class = jni(env, 21, android.Object)(env, local) orelse return;
+    target = .{ .vm = vm, .class = class, .method = method };
+}
+
+pub fn show(texts: [4][]const u8, state: i32, actions: i64, times: [2]i64, rate: f32) void {
+    const known = target orelse return;
+    var arena: std.heap.ArenaAllocator = .init(std.heap.c_allocator);
+    defer arena.deinit();
+    var attached: ?Env = null;
+    if (android.invoke(known.vm, 4, android.Attach)(known.vm, &attached, null) != 0) return;
+    defer _ = android.invoke(known.vm, 5, android.Detach)(known.vm);
+    const env = attached orelse return;
+    defer if (jni(env, 228, android.Check)(env) != 0) {
+        jni(env, 16, android.Clear)(env);
+        jni(env, 17, android.Clear)(env);
+    };
+    var values: [9]Value = undefined;
+    for (texts, values[0..4]) |text, *value| {
+        const units = std.unicode.utf8ToUtf16LeAlloc(arena.allocator(), text) catch return;
+        const string = jni(env, 163, android.NewString)(env, units.ptr, @intCast(units.len));
+        value.* = .{ .l = string orelse return };
+    }
+    values[4] = .{ .i = state };
+    values[5] = .{ .j = actions };
+    values[6] = .{ .j = times[0] };
+    values[7] = .{ .j = times[1] };
+    values[8] = .{ .f = rate };
+    jni(env, 143, android.CallVoid)(env, known.class, known.method, &values);
+}
+
+fn onCommand(_: Env, _: ?*anyopaque, action: i64, position: i64) callconv(.c) void {
+    if (command) |send| send(action, position);
+}

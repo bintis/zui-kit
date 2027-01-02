@@ -159,3 +159,4 @@ pub const launch = switch (builtin.os.tag) {
 };
 
 pub const dataPath = if (builtin.abi.isAndroid()) @import("android.zig").dataPath else void;
+pub const media = if (builtin.abi.isAndroid()) @import("android_media.zig") else void;
