@@ -107,6 +107,7 @@ pub const Entry = struct {
     rows: ?Rows = null,
     have: [2]u64 = .{ 0, std.math.maxInt(u64) },
     goal: ?f32 = null,
+    dragged: bool = false,
     kept: f32 = 0,
     base: [2]f32 = .{ 0, 0 },
     reach: [2][2]f32 = .{ .{ 0, 0 }, .{ 0, 0 } },
@@ -127,6 +128,8 @@ pub const Entry = struct {
     axis: u1 = 1,
     target: ?[2]f32 = null,
     heights: list.HeightCache = .{},
+
+    pub const heldGoal = list.heldGoal;
 };
 
 const Scene = struct {
@@ -440,7 +443,7 @@ pub const Ctx = struct {
     fn scrolled(c: *Ctx, i: u32, parent: u32, local: Rect, round: f32) u32 {
         const e = c.entry(i);
         for (0..2) |a| e.pace[a] = if (controls.barSpan(&c.all[i], &c.boxes[i], a)) |v| v[1] else 0;
-        const apart = !std.meta.eql(e.base, e.scroll);
+        const apart = e.heldGoal() != null or !std.meta.eql(e.base, e.scroll);
         if (e.drift or apart) {
             const glide = e.glide[0].active or e.glide[1].active;
             var rest = e.base;
@@ -1795,9 +1798,10 @@ pub const Layout = struct {
             .{ e.base[0] - to[0], e.base[1] - to[1] },
         };
         var bars = moves;
-        for (&bars) |*pair| for (pair, e.pace) |*v, pace| {
-            v.* = -v.* * pace;
-        };
+        for (&bars) |*pair| {
+            if (e.heldGoal()) |goal| pair[1] = e.base[1] - goal;
+            for (pair, e.pace) |*v, pace| v.* = -v.* * pace;
+        }
         const curve = if (glide) motion.glide else motion.linear;
         for (e.tags, [2][2][2]f32{ moves, bars }) |tag, pair| {
             const made: paint.Motion = .{

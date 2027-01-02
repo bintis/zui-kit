@@ -611,6 +611,9 @@ test "a jump with no answer stays at the last whole view and goes on when its ro
     var filled: f32 = 0;
     for (boxes[2..]) |b| filled += b.rect.overlap(boxes[0].rect).h;
     try std.testing.expectEqual(400, filled);
+    const by, const bar = .{ l.find(1, "wrap").?, l.motions.getLast() };
+    try std.testing.expectEqual(by.tags[1], bar.tag);
+    try std.testing.expectApproxEqAbs((10_000 - by.base[1]) * by.pace[1], bar.to[1], 0.01);
     l.scrollTo(1, "wrap", .{ 0, 10_000 }, 0);
     try std.testing.expect(!l.stale and !pointer.waitsRows(&i) and i.lack_ns == 1);
     l.unparkViews();
@@ -618,6 +621,9 @@ test "a jump with no answer stays at the last whole view and goes on when its ro
     _ = try heldRows(&l, a, 490, 60);
     try std.testing.expectEqual(10_000, l.find(1, "wrap").?.scroll[1]);
     try std.testing.expect(!l.lacksRows(1) and !pointer.waitsRows(&i) and i.lack_ns == 0);
+    l.scrollTo(1, "wrap", .{ 0, 0 }, 0);
+    i.drag.axis = 1;
+    try std.testing.expect(pointer.parks(&i) and l.isParked(1, "list") and i.lack_ns != 0);
 }
 
 fn stampOf(node: *const Node) u64 {

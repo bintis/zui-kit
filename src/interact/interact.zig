@@ -510,8 +510,9 @@ pub const Interact = struct {
                 const eye: [2]u64 = i.layout.eyed(sc.id, node.id) orelse .{ rows.first, rows.end };
                 const bare = !slot.found_existing and held and built != 0 and
                     (eye[0] < sc.list[n + 1].row or built < eye[1]);
+                const parked = i.layout.isParked(sc.id, node.id);
                 i.wanting = i.wanting or !covered;
-                i.passing = i.wanting and dragged;
+                i.passing = i.passing or ((i.wanting or parked) and dragged);
                 const still = plan.shift == 0;
                 const resting = slot.found_existing and still and old.rows.top != rows.top;
                 const next = if (still) 0 else plan.next;
@@ -522,7 +523,6 @@ pub const Interact = struct {
                     if (flying) span = old.asked else if (held) span = has;
                 }
                 const kept = if (still) covered or bare else plan.holds(has, rows, next, wl.total);
-                const parked = i.layout.isParked(sc.id, node.id);
                 const near = parked or (!resting and (kept or flying));
                 if (bare) {
                     handler.mark_dirty(handler.context);

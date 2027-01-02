@@ -481,7 +481,12 @@ fn nearestTo(l: *const layout.Layout, scene: u32, key: u64, by: *const layout.En
     return std.math.clamp(l.snap(std.math.clamp(to, low, high)), 0, by.limit[1]);
 }
 
+pub fn heldGoal(e: *const layout.Entry) ?f32 {
+    return if (e.dragged) @min(e.goal orelse return null, e.limit[1]) else null;
+}
+
 pub fn nearGoal(e: *const layout.Entry) ?f32 {
+    if (e.dragged) return null;
     const goal = e.goal orelse return null;
     return if (@abs(goal - e.scroll[1]) <= layout.room_views * e.view[1]) goal else null;
 }
@@ -571,7 +576,7 @@ pub fn advanceGoal(l: *layout.Layout, scene: u32, key: u64, e: *layout.Entry, no
 
 pub fn leavePlace(l: *const layout.Layout, scene: u32, key: u64, e: *layout.Entry) void {
     if (completeAt(l, scene, key, e.scroll[1])) e.kept = l.snap(e.scroll[1]);
-    e.goal, e.seat = .{ null, null };
+    e.goal, e.seat, e.dragged = .{ null, null, false };
 }
 
 fn boundTo(l: *const layout.Layout, scene: u32, key: u64, e: *layout.Entry, to: f32) f32 {
@@ -597,13 +602,13 @@ pub fn scrollTo(
     var moved = false;
     for (0..2) |a| {
         const to = std.math.clamp(l.snap(offset[a]), 0, e.limit[a]);
-        if (a == 1 and e.goal == to) continue;
+        if (a == 1 and e.goal == to and !completeAt(l, scene, key, to)) continue;
         if (a == 1) leavePlace(l, scene, key, e);
         moved = moved or e.glide[a].active or to != e.scroll[a];
         e.scroll[a] = to;
         e.glide[a].active = false;
     }
-    e.paused = true;
+    e.paused, e.dragged = .{ true, true };
     if (moved) l.follow(e, before, now_ns, false, !placeLacks(l, scene, key, e));
 }
 

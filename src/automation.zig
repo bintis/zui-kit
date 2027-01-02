@@ -124,7 +124,10 @@ pub fn execute(
                 ix.layout.drift(sc.id, rolled, n, now)
             else
                 b.scroll;
-            const share = if (span > 1) (b.scroll[axis] - slid[axis]) / span else 0;
+            const e = if (kind[0] == 's') ix.layout.find(sc.id, n.id) else null;
+            const goal = if (axis == 1 and e != null) e.?.heldGoal() else null;
+            const place = goal orelse b.scroll[axis] - slid[axis];
+            const share = if (span > 1) place / span else 0;
             const active: ?f64 = if (hints) |f|
                 (if (f(n).report_active) (if (n.active) @as(f64, 1) else 0) else null)
             else

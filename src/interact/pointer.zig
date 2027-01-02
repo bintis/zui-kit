@@ -297,6 +297,7 @@ pub fn barAt(i: *Interact, h: Hit, pressed: bool, slack: f32) void {
     const e = i.layout.find(sc.id, sc.list[h.n].id) orelse return;
     layout.current(e, @as(f64, @floatFromInt(units.clock(.MONOTONIC))) / 1e6);
     var to = e.scroll;
+    if (e.heldGoal()) |goal| to[1] = goal;
     const at = laid(i, h)[a] - if (a == 1) box.rect.y else box.rect.x;
     const lo = at - pace * to[a];
     const held = pressed and lo >= 0 and lo <= size;
@@ -980,9 +981,12 @@ pub fn owes(i: *const Interact) bool {
 }
 
 pub fn parks(i: *Interact) bool {
-    if (i.lack_ns == 0 or units.clock(.MONOTONIC) < i.lack_ns +| bare_ns) return false;
+    const now_ns = units.clock(.MONOTONIC);
+    const late = i.lack_ns != 0 and now_ns >= i.lack_ns +| bare_ns;
+    if (i.drag.axis == null and !late) return false;
     var stays = false;
     for (i.scenes) |sc| stays = i.layout.parkView(sc.id) or stays;
+    if (stays and i.lack_ns == 0) i.lack_ns = now_ns;
     i.stale = i.stale or stays;
     return stays;
 }

@@ -1009,6 +1009,7 @@ pub const Driver = struct {
             defer d.painter.spare = null;
             return d.settle(d.interact.paint(), begun, ns);
         }
+        if (!d.stale and i.drag.axis != null) _ = pointer.parks(i);
         if (!d.arrange(style, ns)) return;
         if (pointer.parks(i) and !d.arrange(style, ns)) return;
         const rested = composes and d.wide_ns == i.input_ns and i.hover_ns == 0;
