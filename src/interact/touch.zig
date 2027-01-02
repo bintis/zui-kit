@@ -305,7 +305,7 @@ fn scroller(i: *const Interact, at: [2]f32, axis: u1) ?Hit {
 }
 
 fn stop(i: *Interact, from: Hit) bool {
-    const now_ns = units.clock(.MONOTONIC);
+    const now_ns = units.clock(.MONOTONIC) +| i.layout.lead_ns;
     const now = @as(f64, @floatFromInt(now_ns)) / 1e6;
     var h = from;
     var stopped = false;
@@ -543,8 +543,11 @@ test "a touch on a moving list stops it and presses nothing" {
     _ = r.touch(1, .move, .{ 50, 10 }, 20);
     _ = r.touch(1, .up, .{ 50, 0 }, 30);
     try std.testing.expect(r.entry().glide[1].active);
+    const end: f32 = @floatCast(r.entry().glide[1].to);
+    r.l.lead_ns = std.time.ns_per_hour;
     _ = r.touch(1, .down, .{ 50, 30 }, 40);
     try std.testing.expectEqual(Mode.caught, r.i.touch.mode);
+    try std.testing.expectApproxEqAbs(end, r.entry().scroll[1], 1);
     try std.testing.expect(!r.entry().glide[1].active and r.i.press == null);
     _ = r.touch(1, .up, .{ 50, 30 }, 50);
     try std.testing.expectEqualStrings("", r.probe.sent);

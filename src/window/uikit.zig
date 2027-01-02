@@ -253,8 +253,7 @@ pub const Window = struct {
     draw_now: bool = false,
     link: Id = null,
     ticking: std.atomic.Value(bool) = .init(false),
-    bound_ms: u64 = units.FrameGate.bound(0),
-    period_ns: u64 = 0,
+    period_ns: std.atomic.Value(u64) = .init(std.time.ns_per_s / 60),
     vsync: std.atomic.Value(u64) = .init(0),
     cb_ns: std.atomic.Value(u64) = .init(0),
     in_ns: std.atomic.Value(u64) = .init(0),
@@ -330,9 +329,7 @@ pub const Window = struct {
         errdefer w.release();
         const screen = send(Id, classOf("UIScreen"), "mainScreen", .{});
         const fps = send(isize, screen, "maximumFramesPerSecond", .{});
-        const rate: u64 = @intCast(@max(fps, 0));
-        w.bound_ms = units.FrameGate.bound(rate);
-        w.period_ns = if (rate > 0) std.time.ns_per_s / rate else 0;
+        if (fps > 0) w.period_ns.raw = std.time.ns_per_s / @as(u64, @intCast(fps));
         w.timer = events.addTimer(.init(w, frameReady)) catch return failed("timer");
         w.wake = loop.Waker.create(gpa) catch return failed("waker");
         const cb = loop.SourceCallback.init(w, ready);
@@ -404,7 +401,12 @@ pub const Window = struct {
     pub fn requestFrame(w: *Window, delay_ms: u64) void {
         if (w.background) return;
         const wait_ms = if (w.draw_now) 0 else delay_ms;
-        if (w.frames.request(wait_ms)) w.events.arm(w.timer.?, wait_ms);
+        const asks = w.frames.request(wait_ms) or (w.draw_now and w.frames.blank);
+        if (asks) w.events.arm(w.timer.?, wait_ms);
+    }
+
+    pub fn periodNs(w: *const Window) u64 {
+        return w.period_ns.load(.acquire);
     }
 
     pub fn presented(w: *Window, drawn: bool) void {
@@ -665,7 +667,8 @@ pub const Window = struct {
         const now = w.events.now();
         const paced = w.link != null and !w.background;
         const timed = vsync_ns == null;
-        const step = w.frames.refresh(timed, paced, w.draw_now, vsync_ns orelse now, w.period_ns);
+        const period = w.periodNs();
+        const step = w.frames.refresh(timed, paced, w.draw_now, vsync_ns orelse now, period);
         if (step == .idle) return w.ticking.store(false, .release);
         w.frames.cb_ns = w.cb_ns.load(.acquire);
         w.frames.in_ns = w.in_ns.load(.acquire);
@@ -677,7 +680,8 @@ pub const Window = struct {
             w.emit(.{ .resize = w.readSize() });
             w.emit(.{ .insets = w.safeInsets() });
         }
-        if (w.frames.pending) w.events.arm(w.timer.?, w.frames.wait(w.bound_ms));
+        const bound_ms = units.FrameGate.bound((std.time.ns_per_s + period / 2) / period);
+        if (w.frames.pending) w.events.arm(w.timer.?, w.frames.wait(bound_ms));
         if (w.link != null and !w.ticking.swap(true, .acq_rel)) resumeLink(w.link);
         if (step == .draw) w.emit(.{ .frame = now });
     }
@@ -726,7 +730,11 @@ fn refreshed(self: Id, _: Sel, link: Id) callconv(.c) void {
     if (!w.ticking.load(.acquire)) return send(void, link, "setPaused:", .{@as(u8, 1)});
     w.cb_ns.store(loop.monotonicNs(), .release);
     w.cb_cpu.store(w.cpu.read(), .release);
-    const age: f64 = @max(w.shared.media_time() - send(f64, link, "timestamp", .{}), 0);
+    const begun = send(f64, link, "timestamp", .{});
+    const slot_ns = (send(f64, link, "targetTimestamp", .{}) - begun) * std.time.ns_per_s;
+    if (slot_ns >= std.time.ns_per_ms and slot_ns <= std.time.ns_per_s)
+        w.period_ns.store(@intFromFloat(slot_ns), .release);
+    const age: f64 = @max(w.shared.media_time() - begun, 0);
     w.vsync.store(loop.monotonicNs() -| @as(u64, @intFromFloat(age * std.time.ns_per_s)), .release);
     if (w.wake) |waker| waker.wake();
 }

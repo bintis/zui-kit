@@ -67,6 +67,7 @@ pub const FrameGate = struct {
     begun_ns: u64 = 0,
     shown_ns: u64 = 0,
     seen_ns: u64 = 0,
+    blank: bool = false,
 
     pub const Step = enum { idle, wait, draw };
 
@@ -78,9 +79,10 @@ pub const FrameGate = struct {
 
     pub fn refresh(g: *FrameGate, timed: bool, paced: bool, urgent: bool, ns: u64, gap: u64) Step {
         if (!g.pending and !timed) return .idle;
-        g.silent = if (timed) g.silent +| @intFromBool(g.pending) else 0;
+        const silent = @intFromBool(g.pending and !(urgent and g.blank));
+        g.silent = if (timed) g.silent +| silent else 0;
         const held = timed and !urgent and g.silent == 0 and g.vsync_ns != null;
-        g.pending = false;
+        g.pending, g.blank = .{ false, false };
         if (!timed) g.vsync_ns = ns;
         if (!g.wanted) return .idle;
         const since = ns -| (g.vsync_ns orelse ns);
@@ -95,6 +97,7 @@ pub const FrameGate = struct {
     }
 
     pub fn presented(g: *FrameGate, drawn: bool) void {
+        g.blank = !drawn;
         if (drawn) g.shown_ns = g.begun_ns;
     }
 
@@ -810,6 +813,27 @@ test "FrameGate holds a timer frame to the next display callback and marks timer
     try std.testing.expect(g.request(0));
     try std.testing.expect(g.refresh(true, true, true, 15 * p + 3 * ms, p) == .draw);
     try std.testing.expect(g.timed);
+}
+
+test "FrameGate repeats an urgent frame with no image in the same refresh" {
+    const p: u64 = std.time.ns_per_s / 120;
+    const ms = std.time.ns_per_ms;
+    var g: FrameGate = .{};
+    try std.testing.expect(g.request(0));
+    try std.testing.expect(g.refresh(true, true, false, 10 * p + 2 * ms, p) == .draw);
+    g.presented(true);
+    try std.testing.expect(!g.request(0) and !g.blank);
+    for ([_]u64{ 0, ms, 2 * ms }) |late_ns| {
+        try std.testing.expect(g.refresh(late_ns != 0, true, true, 11 * p + late_ns, p) == .draw);
+        try std.testing.expect(g.pending and g.silent == 0);
+        g.presented(false);
+        try std.testing.expect(!g.request(0) and g.blank);
+    }
+    try std.testing.expect(g.refresh(true, true, true, 11 * p + 3 * ms, p) == .draw);
+    g.presented(true);
+    try std.testing.expect(!g.request(0) and !g.blank);
+    try std.testing.expect(g.refresh(true, true, true, 11 * p + 4 * ms, p) == .wait);
+    try std.testing.expect(g.refresh(false, true, false, 12 * p, p) == .draw);
 }
 
 test "ThreadCpu reads the CPU clock of the thread that adopted it" {
