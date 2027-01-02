@@ -17,6 +17,7 @@ const Interact = root.Interact;
 const Hit = root.Hit;
 
 pub const hold_ms: u64 = 480;
+const ahead_ms: u64 = 50;
 pub const most = 10;
 const still_ns: u64 = 100 * std.time.ns_per_ms;
 const blend_ms: f32 = 32;
@@ -112,7 +113,7 @@ fn down(i: *Interact, arena: Allocator, id: u32, at: [2]f32, now_ns: u64) bool {
     s.slide = if (i.hit(at)) |h| ptr.rangeAxis(i, h) else null;
     if (s.slide == null) {
         ptr.press(i, arena, pointer(at, 1));
-        arm(i);
+        arm(i, ahead_ms);
     } else {
         i.point = at;
         i.down = true;
@@ -172,6 +173,7 @@ fn pan(i: *Interact, from: [2]f32, to: [2]f32, now_ns: u64) bool {
     var delta: [2]f32 = .{ 0, 0 };
     delta[s.axis] = from[s.axis] - to[s.axis];
     const gap = now_ns -| s.moved_ns;
+    i.gap_ns = gap;
     if (gap > 0) {
         const v = delta[s.axis] * std.time.ns_per_ms / @as(f32, @floatFromInt(gap));
         s.speed = if (s.speed == 0) v else (v + s.speed) / 2;
@@ -286,7 +288,9 @@ fn fling(i: *Interact, now_ns: u64) bool {
     var delta: [2]f32 = .{ 0, 0 };
     delta[s.axis] = s.speed * reach_ms;
     if (delta[s.axis] == 0) return false;
-    return ptr.scrollFrom(i, h, delta, .{ 0, 0 });
+    const moved = ptr.scrollFrom(i, h, delta, .{ 0, 0 });
+    if (moved and !i.layout.reduced) i.glided_ns = i.input_ns;
+    return moved;
 }
 
 fn cancel(i: *Interact) bool {
@@ -342,10 +346,10 @@ fn stop(i: *Interact, from: Hit) bool {
     return stopped;
 }
 
-fn arm(i: *Interact) void {
+fn arm(i: *Interact, ms: u64) void {
     const timer = i.touch.timer orelse (i.win.events.addTimer(.init(i, hold)) catch return);
     i.touch.timer = timer;
-    i.win.events.arm(timer, hold_ms);
+    i.win.events.arm(timer, ms);
 }
 
 fn disarm(i: *Interact) void {
@@ -356,12 +360,20 @@ fn hold(i: *Interact) void {
     const s = &i.touch;
     if (s.mode != .tap) return;
     const c = slot(s, s.primary orelse return) orelse return;
-    ptr.cancel(i);
-    s.mode = .spent;
-    i.input_ns = units.clock(.MONOTONIC);
-    i.win.draw_now = true;
     var state = std.heap.ArenaAllocator.init(i.gpa);
     defer state.deinit();
+    const now_ns = units.clock(.MONOTONIC);
+    const held_ms = (now_ns -| s.moved_ns) / std.time.ns_per_ms;
+    if (held_ms < hold_ms) {
+        if (i.findRef(i.press)) |h| if (!i.interactive(h, .hover)) {
+            i.send(state.allocator(), h.s, h.n, .hover, .{});
+        };
+        return arm(i, hold_ms - held_ms);
+    }
+    ptr.cancel(i);
+    s.mode = .spent;
+    i.input_ns = now_ns;
+    i.win.draw_now = true;
     ptr.press(i, state.allocator(), pointer(c.at, 3));
 }
 
@@ -449,7 +461,10 @@ test "a touch inside the slop presses, past the slop it scrolls one axis and fli
     _ = r.touch(2, .move, .{ 90, 0 }, 130);
     try std.testing.expectEqual(0, r.entry().scroll[0]);
     try std.testing.expectEqual(30, r.entry().scroll[1]);
+    try std.testing.expectEqual(10 * std.time.ns_per_ms, r.i.gap_ns);
+    r.i.input_ns = 7;
     try std.testing.expect(r.touch(2, .up, .{ 90, 0 }, 140));
+    try std.testing.expectEqual(7, r.i.glided_ns);
     const e = r.entry();
     try std.testing.expect(e.glide[1].active and !e.glide[0].active);
     try std.testing.expectApproxEqAbs(30 + reach_ms, @as(f32, @floatCast(e.glide[1].to)), 0.01);
@@ -589,6 +604,43 @@ test "a long touch sends the secondary action and a cancel drops the press" {
     hold(r.i);
     _ = r.touch(4, .up, .{ 50, 20 }, 720);
     try std.testing.expectEqualStrings("", r.probe.sent);
+}
+
+test "a held touch tells a hover with no action of its own, a scroll stops the timer" {
+    const Host = struct {
+        fn event(
+            _: *anyopaque,
+            _: Allocator,
+            _: *const root.Node,
+            ev: types.Event,
+            _: root.Input,
+        ) root.Error!root.Outcome {
+            return .{ .handled = ev == .hover };
+        }
+    };
+    const rules = [_]ptr.Stub.Rule{
+        .{ .id = "row", .event = .press, .act = .call },
+        .{ .id = "row", .event = .hover, .act = .set },
+    };
+    for ([_]usize{ 1, 2 }, [_][]const u8{ "row", "" }) |count, sent| {
+        var r: Rig = undefined;
+        try r.open();
+        defer r.close();
+        var stub: ptr.Stub = .{ .rules = rules[0..count] };
+        r.scenes[0].handler = stub.handler();
+        r.scenes[0].handler.?.event = Host.event;
+        const now_ms = units.clock(.MONOTONIC) / std.time.ns_per_ms;
+        _ = r.touch(1, .down, .{ 50, 30 }, now_ms);
+        const slots = r.events.timers;
+        const at = r.i.touch.timer.?.index;
+        hold(r.i);
+        try std.testing.expectEqual(Mode.tap, r.i.touch.mode);
+        try std.testing.expectEqualStrings(sent, r.probe.sent);
+        try std.testing.expect(slots[at].timer.?.due != null);
+        _ = r.touch(1, .move, .{ 50, 10 }, now_ms + 20);
+        try std.testing.expectEqual(Mode.scroll, r.i.touch.mode);
+        try std.testing.expect(slots[at].timer.?.due == null);
+    }
 }
 
 test "a touch on a slider scrolls across it, slides along it and sets it on a tap" {
