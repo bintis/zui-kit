@@ -17,6 +17,7 @@ const tch = @import("touch.zig");
 const ted = @import("edit.zig");
 pub const history = @import("history.zig");
 pub const rails = @import("bars.zig");
+pub const pose = @import("pose.zig");
 pub const History = history.History;
 pub const selection = @import("selection.zig");
 pub const Selection = selection.Selection;
@@ -68,8 +69,7 @@ pub const Shape = struct {
     round: f32 = 0,
     lifted: bool = false,
     rim: Rim = .none,
-    scale: f32 = 1,
-    shade: f32 = 0,
+    pose: ?*const pose.Pose = null,
 };
 const Rows = struct {
     rows: layout.Rows,
@@ -327,6 +327,7 @@ pub const Interact = struct {
     dirty: [2]Rect = @splat(.{}),
     asked: std.StringHashMapUnmanaged(bool) = .empty,
     arrival: bool = false,
+    posed: bool = false,
     input_ns: u64 = 0,
     gap_ns: u64 = std.math.maxInt(u64),
     first_run: bool = false,
@@ -811,7 +812,7 @@ pub const Interact = struct {
     }
 
     pub fn rest(i: *const Interact, sc: Scene, frame: u32, p: [2]f32, now: u64) [2]f32 {
-        var q = p;
+        var q = pose.under(sc, p, now);
         var at = frame;
         while (at != types.none) : (at = sc.frames[at].parent) {
             const f = sc.frames[at];
@@ -831,7 +832,7 @@ pub const Interact = struct {
     }
 
     fn spotOf(i: *const Interact, sc: Scene, spots: []Spot, frame: u32, p: [2]f32, now: u64) Spot {
-        if (frame == types.none) return .{ .at = p };
+        if (frame == types.none) return .{ .at = pose.under(sc, p, now) };
         const held = &spots[frame % spots.len];
         if (held.frame == frame) return held.*;
         const f = sc.frames[frame];
@@ -854,7 +855,7 @@ pub const Interact = struct {
         var top: i32 = 0;
         for (i.scenes, 0..) |sc, s| {
             var spots: [16]Spot = @splat(.{});
-            var spot: Spot = .{ .at = p };
+            var spot = i.spotOf(sc, &spots, types.none, p, now);
             for (sc.boxes, sc.list, 0..) |*b, *node, n| {
                 if (!b.shown or (best != null and b.layer < top)) continue;
                 if (b.frame != spot.frame) spot = i.spotOf(sc, &spots, b.frame, p, now);

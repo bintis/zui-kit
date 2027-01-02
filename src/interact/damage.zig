@@ -10,6 +10,7 @@ const controls = @import("../layout/controls.zig");
 const layout = @import("../layout/layout.zig");
 const root = @import("interact.zig");
 const ptr = @import("pointer.zig");
+const pose = @import("pose.zig");
 const decoder = @import("../paint/paint.zig").decoder;
 const stage = if (features.active.glass) @import("../glass/stage.zig") else struct {};
 
@@ -164,6 +165,7 @@ pub fn keepAsks(i: *root.Interact, list: []const Node) void {
 }
 
 pub fn owe(i: *root.Interact) void {
+    i.arrival = i.arrival or pose.ended(i);
     if (!i.hopped or !i.painter.drawn()) return;
     i.hopped, i.owed = .{ false, true };
 }
@@ -380,26 +382,9 @@ fn frameEdge(
     if (first and panel) i.painter.outline(rim, round, border, 1);
 }
 
-fn pose(i: *root.Interact, sc: root.Scene, area: Rect) void {
-    const tag = layout.tagOf(sc.id, "scene.pose", 3);
-    const size: [2]f32 = @splat(sc.shape.scale);
-    const middle = [6]f32{ 1, 0, 0, 1, area.x + area.w / 2, area.y + area.h / 2 };
-    i.painter.group(tag, null, 0, middle, null);
-    i.layout.motions.append(i.layout.gpa, .{
-        .tag = tag,
-        .property = .scale,
-        .to = size,
-        .from = size,
-        .transition = tokens.motion.tint,
-        .at_ns = i.painter.begun_ns,
-    }) catch {};
-}
-
 fn walk(i: *root.Interact, sc: root.Scene, lo: i32, end: i32) void {
     const low = lo < tiers[2][0];
-    const turned = low and sc.shape.scale != 1;
-    const shaded = low and sc.shape.shade > 0;
-    const posed = turned or shaded;
+    const posed = low and if (sc.shape.pose) |p| !p.rests(i.painter.begun_ns) else false;
     if (posed and lo == tiers[1][0]) return;
     const hi = if (posed) tiers[2][0] else end;
     var layer: i32 = std.math.maxInt(i32);
@@ -408,10 +393,8 @@ fn walk(i: *root.Interact, sc: root.Scene, lo: i32, end: i32) void {
     };
     if (layer == std.math.maxInt(i32)) return;
     defer i.painter.lap(.nodes, sc.id);
-    const area = sc.boxes[0].clip;
-    if (turned) pose(i, sc, area);
-    defer if (turned) i.painter.restore();
-    defer if (shaded) i.painter.fill(area, @splat(sc.shape.round), .{ 0, 0, 0, sc.shape.shade });
+    if (posed) pose.begin(i, sc);
+    defer if (posed) pose.end(i, sc);
     const framed = sc.boxes.len != 0 and (sc.shape.round > 0 or sc.shape.rim != .none);
     const panel = framed and sc.shape.round > 0 and lo < 100000;
     const rim = if (framed) sc.boxes[0].rect else Rect{};
@@ -685,6 +668,7 @@ pub fn paintAll(i: *root.Interact) bool {
     for (i.layout.motions.items) |m| p.animate(m) catch {};
     p.scene = p.canvas.scene(0);
     p.scene.begin();
+    i.posed = false;
     if (!i.down) i.bars = root.rails.under(i, if (i.over) i.hit(i.point) else null);
     var tops: [32]i32 = @splat(std.math.maxInt(i32));
     for (pages[0..@min(pages.len, tops.len)], 0..) |sc, s| {
@@ -1836,7 +1820,9 @@ test "a posed page scales about its middle with its raised nodes under one shade
     var l: layout.Layout = .{ .gpa = std.testing.allocator, .texts = undefined };
     defer l.motions.deinit(l.gpa);
     var i = fixtures.interact(std.testing.allocator, .{ .painter = &painter, .layout = &l });
-    for ([_]root.Shape{ .{}, .{ .scale = 0.9, .shade = 0.5 } }, 0..) |shape, posed| {
+    const turned: pose.Look = .{ .x = 40, .scale = 0.9, .shade = 0.5 };
+    const held: pose.Pose = .{ .from = turned, .to = turned, .area = area };
+    for ([_]root.Shape{ .{}, .{ .pose = &held } }, 0..) |shape, posed| {
         painter.layers[0].clearRetainingCapacity();
         const sc: root.Scene = .{ .id = 1, .list = &list, .boxes = &boxes, .shape = shape };
         for (tiers) |tier| walk(&i, sc, tier[0], tier[1]);
@@ -1848,20 +1834,23 @@ test "a posed page scales about its middle with its raised nodes under one shade
                 drawn[count] = one.value.box.rect;
                 count += 1;
                 if (count != 3 or posed == 0) continue;
-                try std.testing.expectEqual([4]f32{ 0, 0, 0, 0.5 }, one.value.box.fill.color);
+                try std.testing.expectEqual([4]f32{ 0, 0, 0, 1 }, one.value.box.fill.color);
             },
             .push => |one| if (one.tag != 0) {
+                const at: [2]f32 = if (turns == 0) .{ 200, 350 } else .{ 0, 0 };
                 turns += 1;
-                try std.testing.expectEqual([6]f32{ 1, 0, 0, 1, 200, 350 }, one.group.transform);
+                const seat = [6]f32{ 1, 0, 0, 1, at[0], at[1] };
+                try std.testing.expectEqual(seat, one.group.transform);
             },
             .pop => {},
         };
         const all = [_]Rect{ area, raised, area, menu };
         const want: []const Rect = if (posed == 0) &.{ area, raised, menu } else &all;
         try std.testing.expectEqualSlices(Rect, want, drawn[0..count]);
-        try std.testing.expectEqual(posed, turns);
-        try std.testing.expectEqual(posed, l.motions.items.len);
-        for (l.motions.items) |sent| try std.testing.expectEqual([2]f32{ 0.9, 0.9 }, sent.to);
+        try std.testing.expectEqual(2 * posed, turns);
+        try std.testing.expectEqual(3 * posed, l.motions.items.len);
+        const goals = [_][2]f32{ .{ 40, 0 }, .{ 0.9, 0.9 }, .{ 0.5, 0.5 } };
+        for (l.motions.items, 0..) |sent, at| try std.testing.expectEqual(goals[at], sent.to);
     }
 }
 
@@ -1945,20 +1934,22 @@ test "a page change damages the page and two route rows, a pose the page at each
         fixtures.box(300, 90, 60, 60, 2000),
     };
     for (&boxes) |*box| box.clip = boxes[0].rect;
-    const Step = struct { shape: root.Shape = .{}, want: ?[4]i64 = null };
+    const Step = struct { scale: f32 = 1, shade: f32 = 0, want: ?[4]i64 = null };
     for ([_]Step{
         .{},
         .{},
-        .{ .shape = .{ .scale = 0.95, .shade = 0.3 }, .want = want[0] },
-        .{ .shape = .{ .scale = 0.9, .shade = 0.6 }, .want = .{ 216, 60, 668, 430 } },
-        .{ .shape = .{ .scale = 0.9, .shade = 0.6 } },
-        .{ .shape = .{ .shade = 0.6 }, .want = want[0] },
+        .{ .scale = 0.95, .shade = 0.3, .want = want[0] },
+        .{ .scale = 0.9, .shade = 0.6, .want = .{ 216, 60, 668, 430 } },
+        .{ .scale = 0.9, .shade = 0.6 },
+        .{ .shade = 0.6, .want = want[0] },
         .{ .want = want[0] },
         .{},
     }, 0..) |step, at| {
+        const turned: pose.Look = .{ .x = 0, .scale = step.scale, .shade = step.shade };
+        const held: pose.Pose = .{ .from = turned, .to = turned, .area = boxes[0].rect };
         const scenes = [_]root.Scene{
             .{ .id = 2, .list = bar[0..1], .boxes = bar_boxes[0..1] },
-            .{ .id = 1, .list = page[0..2], .boxes = &boxes, .shape = step.shape },
+            .{ .id = 1, .list = page[0..2], .boxes = &boxes, .shape = .{ .pose = &held } },
         };
         target.damaged = 0;
         try std.testing.expect(painter.begin(&.{}));
