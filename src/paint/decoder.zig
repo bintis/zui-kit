@@ -284,7 +284,8 @@ pub const Queue = struct {
         q.lock.unlock();
         if (pipelines) |bytes| zui.pipeline_cache.store(bytes);
         if (q.glyphs.serve(q.gpa, q.events, q)) return q.data.?.wake();
-        var got = q.pick() orelse return;
+        const search = &q.glyphs.search;
+        var got = q.pick() orelse return if (search.step()) q.data.?.wake();
         const begun_ns = units.clock(.MONOTONIC);
         got.image = if (got.full_res)
             pictures.fromFileFullRes(q.gpa, got.path)
@@ -295,7 +296,8 @@ pub const Queue = struct {
         defer q.lock.unlock();
         q.waited_ns = @max(q.waited_ns, units.clock(.MONOTONIC) -| got.pushed_ns);
         q.note(units.clock(.MONOTONIC) -| begun_ns, isCoded(got.image));
-        if (q.items.items.len != 0 and q.hasRoom(got.image)) q.data.?.wake();
+        const sought = search.state.load(.monotonic) == raster.posted;
+        if (sought or (q.items.items.len != 0 and q.hasRoom(got.image))) q.data.?.wake();
         if (got.to.alone()) return q.free(got);
         q.done.append(q.gpa, got) catch return q.free(got);
         got.to.wake();

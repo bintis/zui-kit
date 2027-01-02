@@ -5,9 +5,11 @@ const c = @import("text_c");
 const stacks = @import("../tokens.zig").font;
 const units = @import("../units.zig");
 const zui = @import("zui");
-const Job = @import("raster.zig").Job;
-const Place = @import("raster.zig").Place;
-const tableOf = @import("raster.zig").tableOf;
+const loop = @import("loop");
+const raster = @import("raster.zig");
+const Job = raster.Job;
+const Place = raster.Place;
+const tableOf = raster.tableOf;
 pub const windows = @import("builtin").os.tag == .windows;
 const page_advice = if (@import("builtin").abi.isAndroid())
     .{std.posix.MADV.RANDOM}
@@ -180,6 +182,101 @@ fn countedLibrary(library: *c.FT_Library) c.FT_Error {
     return 0;
 }
 
+pub const Search = struct {
+    to: ?loop.WakerRef = null,
+    state: std.atomic.Value(u32) = .init(raster.free),
+    scalar: u21 = 0,
+    wanted: stacks.Families = &.{},
+    asked_ns: u64 = 0,
+    library: c.FT_Library = null,
+    dir: std.Io.Dir = undefined,
+    walker: ?std.Io.Dir.Walker = null,
+    root: usize = 0,
+    size: usize = 0,
+    path: [1024]u8 = undefined,
+
+    pub fn step(s: *Search) bool {
+        if (s.state.cmpxchgStrong(raster.posted, raster.running, .acquire, .monotonic) != null)
+            return false;
+        const io = std.Io.Threaded.global_single_threaded.io();
+        const going = s.look(io);
+        if (!going) s.end(io);
+        const to = if (going) null else s.to;
+        s.state.store(if (going) raster.posted else raster.done, .release);
+        io.futexWake(u32, &s.state.raw, 1);
+        if (to) |waker| {
+            waker.wake();
+            waker.release();
+        }
+        return going;
+    }
+
+    pub fn cancel(s: *Search) void {
+        while (s.state.cmpxchgStrong(raster.posted, raster.free, .acquire, .acquire)) |seen| {
+            if (seen != raster.running) return s.state.store(raster.free, .release);
+            raster.settle(&s.state);
+        }
+        s.end(std.Io.Threaded.global_single_threaded.io());
+        if (s.to) |to| to.release();
+    }
+
+    fn end(s: *Search, io: std.Io) void {
+        if (s.walker) |*walker| {
+            walker.deinit(io);
+            s.dir.close(io);
+        }
+        _ = c.FT_Done_FreeType(s.library);
+        s.walker, s.library = .{ null, null };
+    }
+
+    fn look(s: *Search, io: std.Io) bool {
+        const roots = [_][]const u8{ folder, if (sweeps) system_folder else "" };
+        const walker = if (s.walker) |*open| open else {
+            if (s.size != 0 or s.root == roots.len) return false;
+            const root = roots[s.root];
+            s.root += 1;
+            if (root.len == 0) return true;
+            if (s.library == null and c.FT_Init_FreeType(&s.library) != 0) return true;
+            s.dir = std.Io.Dir.cwd().openDir(io, root, .{ .iterate = true }) catch return true;
+            s.walker = s.dir.walk(std.heap.c_allocator) catch null;
+            if (s.walker == null) s.dir.close(io);
+            return true;
+        };
+        const entry = (walker.next(io) catch null) orelse {
+            s.end(io);
+            return true;
+        };
+        if (entry.kind != .file and entry.kind != .sym_link) return true;
+        if (!fontFile(entry.basename)) return true;
+        var path: [1024]u8 = undefined;
+        const names = .{ roots[s.root - 1], entry.path };
+        const full = std.mem.printSentinel(&path, "{s}/{s}", names, 0) catch return true;
+        const rank = s.faceRank(full) orelse return true;
+        if (rank == 0 or s.size == 0) {
+            @memcpy(s.path[0..full.len], full);
+            s.size = full.len;
+        }
+        return rank != 0;
+    }
+
+    fn faceRank(s: *const Search, path: [*:0]const u8) ?u1 {
+        var best: ?u1 = null;
+        var index: c.FT_Long = 0;
+        var count: c.FT_Long = 1;
+        while (index < count) : (index += 1) {
+            var ft: c.FT_Face = null;
+            if (c.FT_New_Face(s.library, path, index, &ft) != 0) return best;
+            defer _ = c.FT_Done_Face(ft);
+            count = ft.*.num_faces;
+            if (c.FT_Get_Char_Index(ft, s.scalar) == 0) continue;
+            const family = if (ft.*.family_name != null) std.mem.span(ft.*.family_name) else "";
+            if (listed(s.wanted, family)) return 0;
+            best = 1;
+        }
+        return best;
+    }
+};
+
 pub const Fonts = struct {
     gpa: Allocator,
     library: c.FT_Library,
@@ -203,7 +300,8 @@ pub const Fonts = struct {
     counted: bool = false,
     harfbuzz: i64 = 0,
     swept: std.AutoHashMapUnmanaged(u21, void) = .empty,
-    ring: ?*@import("raster.zig").Ring = null,
+    lost: bool = false,
+    ring: ?*raster.Ring = null,
     opened: [3]u64 = @splat(0),
 
     pub fn init(gpa: Allocator) error{Unavailable}!Fonts {
@@ -243,13 +341,12 @@ pub const Fonts = struct {
         if (windows) return;
         f.inked, f.owed_ns = .{ false, 1 };
         f.releaseInked(false);
-        if (@import("builtin").os.tag == .linux)
-            if (lookup.config != .freed or !f.rested) releaseCaches();
+        if (keeps) if (lookup.config != .freed or !f.rested) releaseCaches();
         f.rested = true;
     }
 
     pub fn releaseInked(f: *Fonts, going: bool) void {
-        if (windows or !(f.inked or f.owed_ns != 0)) return;
+        if (windows or (sweeps and going) or !(f.inked or f.owed_ns != 0)) return;
         const now_ns = units.clock(.MONOTONIC);
         const fresh = f.inked;
         f.inked = false;
@@ -260,7 +357,7 @@ pub const Fonts = struct {
             const start = @constCast(face.data.ptr);
             if (face.data.len == 0 or @intFromPtr(start) % std.heap.pageSize() != 0) continue;
             if (!whole) {
-                if (comptime @import("builtin").abi.isAndroid()) continue;
+                if (comptime sweeps) continue;
                 const face_hb = c.hb_font_get_face(face.hb);
                 for ([_]*const [4]u8{ "CFF2", "CFF ", "glyf" }) |tag| {
                     const table = tableOf(face_hb, tag);
@@ -397,69 +494,50 @@ pub const Fonts = struct {
     }
 
     fn sweep(f: *Fonts, chain_index: usize, scalar: u21) ?usize {
-        if (folder.len == 0 and !sweeps) return null;
-        if (f.swept.contains(scalar)) return null;
+        if ((folder.len == 0 and !sweeps) or f.swept.contains(scalar)) return null;
         const wanted = if (f.chains.items[chain_index].japanese) f.jp else f.ui;
-        const io = std.Io.Threaded.global_single_threaded.io();
-        var buffer: [1024]u8 = undefined;
-        for ([_][]const u8{ folder, if (sweeps) system_folder else "" }) |root| {
-            if (root.len == 0) continue;
-            const picked = f.pick(io, root, scalar, wanted, &buffer) orelse continue;
-            const first = f.bundled.items.len;
-            f.addFile(picked) catch continue;
-            var other: ?usize = null;
-            for (f.bundled.items[first..]) |entry| {
-                if (c.FT_Get_Char_Index(f.faces.items[entry.face_index].ft, scalar) == 0) continue;
-                if (listed(wanted, entry.family)) return entry.face_index;
-                if (other == null) other = entry.face_index;
-            }
-            if (other) |index| return index;
-        }
-        f.swept.put(f.gpa, scalar, {}) catch {};
-        return null;
+        if (f.ring) |r| if (r.search.to) |to| {
+            f.lost = true;
+            const s = &r.search;
+            if (s.state.load(.acquire) != raster.free) return null;
+            s.scalar, s.wanted, s.root, s.size = .{ scalar, wanted, 0, 0 };
+            s.asked_ns = units.clock(.MONOTONIC);
+            to.retain();
+            s.state.store(raster.posted, .release);
+            r.data.?.wake();
+            return null;
+        };
+        var own: Search = .{ .scalar = scalar, .wanted = wanted, .state = .init(raster.posted) };
+        own.asked_ns = units.clock(.MONOTONIC);
+        while (own.step()) {}
+        return f.adopt(&own);
     }
 
-    fn pick(
-        f: *Fonts,
-        io: std.Io,
-        root: []const u8,
-        scalar: u21,
-        wanted: stacks.Families,
-        out: *[1024]u8,
-    ) ?[:0]const u8 {
-        var dir = std.Io.Dir.cwd().openDir(io, root, .{ .iterate = true }) catch return null;
-        defer dir.close(io);
-        var walker = dir.walk(f.gpa) catch return null;
-        defer walker.deinit(io);
-        var kept: ?[:0]const u8 = null;
-        var path: [1024]u8 = undefined;
-        while (walker.next(io) catch null) |entry| {
-            if (entry.kind != .file and entry.kind != .sym_link) continue;
-            if (!fontFile(entry.basename)) continue;
-            const full = std.mem.printSentinel(&path, "{s}/{s}", .{ root, entry.path }, 0) catch
-                continue;
-            const rank = f.faceRank(full, scalar, wanted) orelse continue;
-            if (rank == 0) return std.mem.printSentinel(out, "{s}", .{full}, 0) catch null;
-            if (kept == null) kept = std.mem.printSentinel(out, "{s}", .{full}, 0) catch null;
-        }
-        return kept;
+    pub fn answered(f: *Fonts) bool {
+        const s = if (f.ring) |r| &r.search else return false;
+        if (s.state.load(.acquire) != raster.done) return false;
+        _ = f.adopt(s);
+        s.state.store(raster.free, .release);
+        return true;
     }
 
-    fn faceRank(f: *Fonts, path: [*:0]const u8, scalar: u21, wanted: stacks.Families) ?u1 {
-        var best: ?u1 = null;
-        var index: c.FT_Long = 0;
-        var count: c.FT_Long = 1;
-        while (index < count) : (index += 1) {
-            var ft: c.FT_Face = null;
-            if (c.FT_New_Face(f.library, path, index, &ft) != 0) return best;
-            defer _ = c.FT_Done_Face(ft);
-            count = ft.*.num_faces;
-            if (c.FT_Get_Char_Index(ft, scalar) == 0) continue;
-            const family = if (ft.*.family_name != null) std.mem.span(ft.*.family_name) else "";
-            if (listed(wanted, family)) return 0;
-            best = 1;
+    fn adopt(f: *Fonts, s: *const Search) ?usize {
+        f.swept.put(f.gpa, s.scalar, {}) catch {};
+        const path = s.path[0..s.size];
+        std.log.scoped(.fonts).info("the font search for U+{X:0>4} took {d} us: {s}", .{
+            s.scalar,
+            (units.clock(.MONOTONIC) -| s.asked_ns) / std.time.ns_per_us,
+            if (path.len == 0) "no font" else path,
+        });
+        const first = f.bundled.items.len;
+        f.addFile(path) catch return null;
+        var other: ?usize = null;
+        for (f.bundled.items[first..]) |entry| {
+            if (c.FT_Get_Char_Index(f.faces.items[entry.face_index].ft, s.scalar) == 0) continue;
+            if (listed(s.wanted, entry.family)) return entry.face_index;
+            if (other == null) other = entry.face_index;
         }
-        return best;
+        return other;
     }
 
     fn registerBlob(
@@ -608,8 +686,7 @@ pub const Fonts = struct {
         errdefer matched.deinit(f.gpa);
         f.matchBundled(&matched, names, weight, italic);
         var found = f.system.chain(f.gpa, names, weight, italic, lang);
-        if (@import("builtin").os.tag == .linux and f.rested and lookup.config == .live)
-            releaseCaches();
+        if (keeps and f.rested and lookup.config == .live) releaseCaches();
         if (found == null and matched.items.len == 0 and f.bundled.items.len == 0) {
             matched.deinit(f.gpa);
             return null;
@@ -748,6 +825,7 @@ pub const Fonts = struct {
             face_out = best_fb orelse bundled_other;
         }
         if (face_out == null and !emoji) face_out = f.sweep(chain_index, scalar);
+        const waits = face_out == null and f.lost;
         if (face_out == null) {
             if (chain_ptr.bundled_faces.items.len > 0) {
                 face_out = chain_ptr.bundled_faces.items[0];
@@ -757,6 +835,7 @@ pub const Fonts = struct {
                 face_out = f.bundled.items[0].face_index;
             }
         }
+        if (waits) return face_out;
         chain_ptr.covered.put(f.gpa, key, if (face_out) |index| @intCast(index) else -1) catch {};
         return face_out;
     }
@@ -1048,4 +1127,17 @@ test "a sweep of a given CJK font folder shapes the 4 glyphs of the Chinese lang
     for (glyphs[0..count]) |glyph| try std.testing.expect(glyph.codepoint != 0);
     try std.testing.expectEqual(@as(?usize, null), f.sweep(chain, 0x10fffd));
     try std.testing.expect(f.swept.contains(0x10fffd));
+    const waker = try loop.Waker.create(std.testing.allocator);
+    defer waker.release();
+    const r = try std.testing.allocator.create(raster.Ring);
+    defer std.testing.allocator.destroy(r);
+    const me = loop.WakerRef.from(waker);
+    r.* = .{ .data = me, .search = .{ .to = me } };
+    defer r.close(std.testing.allocator);
+    f.ring = r;
+    const before = f.covering(chain, 0x10fffc, false);
+    try std.testing.expect(f.lost and !f.answered() and !f.swept.contains(0x10fffc));
+    while (r.search.step()) {}
+    try std.testing.expect(f.answered() and f.swept.contains(0x10fffc));
+    try std.testing.expectEqual(before, f.covering(chain, 0x10fffc, false));
 }
