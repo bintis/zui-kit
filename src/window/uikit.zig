@@ -126,6 +126,7 @@ const scene_methods = .{
     .{ "sceneDidDisconnect:", &disconnected, "v@:@" },
     .{ "sceneDidEnterBackground:", &backgrounded, "v@:@" },
     .{ "sceneWillEnterForeground:", &foregrounded, "v@:@" },
+    .{ "sceneDidBecomeActive:", &activated, "v@:@" },
     .{ "zuiStart", &started, "v@:" },
 };
 
@@ -1181,6 +1182,10 @@ fn backgrounded(_: Id, _: Sel, _: Id) callconv(.c) void {
 fn foregrounded(_: Id, _: Sel, _: Id) callconv(.c) void {
     const w = current() orelse return;
     w.emit(.{ .lifecycle = .foreground });
+}
+
+fn activated(_: Id, _: Sel, _: Id) callconv(.c) void {
+    api.power.move();
 }
 
 fn warned(_: Id, _: Sel, _: Id) callconv(.c) void {

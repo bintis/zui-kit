@@ -53,7 +53,10 @@ public class KitActivity extends NativeActivity {
     native void refused(boolean link);
 
     public void ask(int kind, String text) {
-        runOnUiThread(() -> files.ask(kind, text));
+        runOnUiThread(() -> {
+            if (kind == KitPower.LOCAL_NETWORK) KitPower.ask(this);
+            else files.ask(kind, text);
+        });
     }
 
     @Override
@@ -63,7 +66,13 @@ public class KitActivity extends NativeActivity {
 
     @Override
     public void onRequestPermissionsResult(int kind, String[] names, int[] answers) {
-        files.answered(kind);
+        if (kind != KitPower.LOCAL_NETWORK) files.answered(kind);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        KitPower.read(this);
     }
 
     @Override
