@@ -6,9 +6,11 @@ import android.app.NativeActivity;
 import android.content.res.Configuration;
 import android.os.Build;
 import android.os.Bundle;
+import android.view.Display;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
+import android.view.WindowManager;
 import android.view.inputmethod.BaseInputConnection;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.ExtractedText;
@@ -40,10 +42,13 @@ public class KitActivity extends NativeActivity {
 
     native void density(int dpi);
 
+    native void fastest(float hz);
+
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         density(getResources().getConfiguration().densityDpi);
+        readModes();
         if (Build.VERSION.SDK_INT >= 33) {
             int priority = OnBackInvokedDispatcher.PRIORITY_DEFAULT;
             getOnBackInvokedDispatcher().registerOnBackInvokedCallback(priority, this::back);
@@ -61,6 +66,27 @@ public class KitActivity extends NativeActivity {
     public void onConfigurationChanged(Configuration config) {
         super.onConfigurationChanged(config);
         density(config.densityDpi);
+        readModes();
+    }
+
+    private void readModes() {
+        Display display = getDisplay();
+        if (display == null) return;
+        Display.Mode now = display.getMode();
+        Display.Mode best = now;
+        for (Display.Mode mode : display.getSupportedModes()) {
+            boolean fits = mode.getPhysicalWidth() == now.getPhysicalWidth()
+                && mode.getPhysicalHeight() == now.getPhysicalHeight();
+            if (fits && mode.getRefreshRate() > best.getRefreshRate()) best = mode;
+        }
+        fastest(best.getRefreshRate());
+        if (best == now || Build.VERSION.SDK_INT < 31) return;
+        for (float rate : now.getAlternativeRefreshRates()) {
+            if (rate >= best.getRefreshRate()) return;
+        }
+        WindowManager.LayoutParams params = getWindow().getAttributes();
+        params.preferredDisplayModeId = best.getModeId();
+        getWindow().setAttributes(params);
     }
 
     public void sync() {

@@ -754,14 +754,16 @@ pub const Driver = struct {
         if (!d.ready) return never;
         const mono = units.clock(.MONOTONIC);
         d.due_ns = @min(d.due_ns, d.painter.due_ns);
+        const idle = !d.interact.arrival and d.painter.fade == null;
+        const beat = window.phone and idle and d.painter.due_ns <= mono;
         if (d.painter.due_ns <= mono) d.interact.arrival, d.painter.due_ns = .{ true, never };
         if (d.due_ns == never or d.due_ns > mono) return d.due_ns;
         d.due_ns = never;
         d.window.requestFrame(0);
         const i = d.interact;
-        const calm = !d.stale and !i.stale and !i.arrival and i.hover_ns == 0;
+        const calm = !d.stale and !i.stale and (beat or !i.arrival) and i.hover_ns == 0;
         if (@hasField(window.Window, "turning"))
-            d.window.turning = calm and d.painter.turns and !d.painter.moving();
+            d.window.turning = calm and (beat or d.painter.turns) and !d.painter.moving();
         return never;
     }
 
@@ -1213,6 +1215,8 @@ pub const Driver = struct {
         const soon_ns = @min(d.due_ns, d.painter.due_ns);
         if (soon_ns != never) d.events.armAt(d.change_timer, @max(ns, @min(soon_ns, d.next_ns)));
         const going = d.painter.moving() or @min(step_ns, d.painter.due_ns) != never;
+        if (comptime @hasDecl(window.Window, "quicken"))
+            if (d.painter.moving() or d.painter.fade != null) d.window.quicken();
         d.text.fonts.releaseInked(going or again or d.interact.down);
         d.restAgain(ns, going, again or late);
         if (again or d.retry()) {

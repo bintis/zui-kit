@@ -151,7 +151,8 @@ pub const Window = switch (builtin.os.tag) {
 
 pub const Cursor = if (world.on) Window.Cursor else @compileError(world.missing("Cursor"));
 
-pub const app_buttons = !(builtin.abi.isAndroid() or builtin.os.tag == .ios);
+pub const phone = builtin.abi.isAndroid() or builtin.os.tag == .ios;
+pub const app_buttons = !phone;
 
 pub const launch = switch (builtin.os.tag) {
     .ios => @import("uikit.zig").launch,

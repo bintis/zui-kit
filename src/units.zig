@@ -96,6 +96,10 @@ pub const FrameGate = struct {
         return .draw;
     }
 
+    pub fn quiet(g: FrameGate, turning: bool, now_ns: u64) bool {
+        return turning and now_ns -| (g.vsync_ns orelse 0) < std.time.ns_per_s;
+    }
+
     pub fn presented(g: *FrameGate, drawn: bool) void {
         g.blank = !drawn;
         if (drawn) g.shown_ns = g.begun_ns;
@@ -834,6 +838,27 @@ test "FrameGate repeats an urgent frame with no image in the same refresh" {
     try std.testing.expect(!g.request(0) and !g.blank);
     try std.testing.expect(g.refresh(true, true, true, 11 * p + 4 * ms, p) == .wait);
     try std.testing.expect(g.refresh(false, true, false, 12 * p, p) == .draw);
+}
+
+test "FrameGate draws a turning step with no display callback for one second after the last one" {
+    const p: u64 = std.time.ns_per_s / 120;
+    const from = 10 * std.time.ns_per_s;
+    var g: FrameGate = .{};
+    try std.testing.expect(!g.quiet(true, from));
+    try std.testing.expect(g.request(0));
+    try std.testing.expect(g.refresh(true, true, false, from, p) == .draw);
+    g.presented(true);
+    try std.testing.expect(g.refresh(false, true, false, from + p, p) == .idle);
+    for ([_]bool{ true, true, false }, [_]u64{ 8, 119, 130 }) |quiet, turn| {
+        const ns = from + turn * p;
+        try std.testing.expectEqual(quiet, g.quiet(true, ns));
+        try std.testing.expect(!g.quiet(false, ns));
+        try std.testing.expect(g.request(0));
+        const step: FrameGate.Step = if (quiet) .draw else .wait;
+        try std.testing.expectEqual(step, g.refresh(true, !quiet, false, ns, p));
+        g.presented(quiet);
+        try std.testing.expectEqual(!quiet, g.pending);
+    }
 }
 
 test "ThreadCpu reads the CPU clock of the thread that adopted it" {
