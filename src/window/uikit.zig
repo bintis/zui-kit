@@ -1104,6 +1104,7 @@ fn configure(_: Id, _: Sel, _: Id, session: Id, _: Id) callconv(.c) Id {
 fn connected(self: Id, _: Sel, scene: Id, _: Id, _: Id) callconv(.c) void {
     const s = &shared.?;
     s.scene = scene;
+    log.info("scene connected at {d} ns", .{loop.monotonicNs()});
     if (s.window) |w| {
         send(void, w.window, "setWindowScene:", .{scene});
         send(void, w.window, "makeKeyAndVisible", .{});
