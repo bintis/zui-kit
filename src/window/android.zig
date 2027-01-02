@@ -1159,6 +1159,7 @@ const natives = [_]Native{
     .{ .name = "back", .signature = "()V", .function = @ptrCast(&onBack) },
     .{ .name = "density", .signature = "(I)V", .function = @ptrCast(&onDensity) },
     .{ .name = "fastest", .signature = "(F)V", .function = @ptrCast(&onFastest) },
+    .{ .name = "power", .signature = "(IZ)V", .function = @ptrCast(&onPower) },
 };
 
 pub fn invoke(vm: Vm, comptime index: usize, comptime F: type) F {
@@ -1242,6 +1243,10 @@ fn onDensity(_: Env, _: ?*anyopaque, dpi: i32) callconv(.c) void {
 
 fn onFastest(_: Env, _: ?*anyopaque, hz: f32) callconv(.c) void {
     change("fastest", hz);
+}
+
+fn onPower(_: Env, _: ?*anyopaque, signal: i32, on: u8) callconv(.c) void {
+    api.power.tell(@fromBackingInt(@intCast(signal)), on != 0);
 }
 
 fn setText(

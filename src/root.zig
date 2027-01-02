@@ -72,6 +72,7 @@ test {
     _ = @import("trace_lines.zig");
     _ = window.Window;
     _ = @import("window/appearance.zig");
+    _ = window.power;
     _ = @import("window/apple_text.zig");
     _ = @import("window/uikit_input.zig");
     _ = @import("window/handover.zig");
