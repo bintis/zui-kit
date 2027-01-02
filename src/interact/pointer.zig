@@ -73,6 +73,12 @@ fn isRange(n: *const root.Node) bool {
     return n.widget == .range and n.enabled;
 }
 
+pub fn rangeAxis(i: *const Interact, from: Hit) ?u1 {
+    const h = ancestor(i, from, isRange) orelse return null;
+    if (!i.interactive(h, .edit)) return null;
+    return @intFromBool(controls.upright(&i.scenes[h.s].list[h.n]));
+}
+
 fn isRegion(n: *const root.Node) bool {
     return n.widget == .drag_region;
 }
