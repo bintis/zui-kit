@@ -826,6 +826,7 @@ pub const Driver = struct {
             .token => |token| d.window.activate(if (token.len == 0) null else token),
             .surface => |given| if (d.ready) d.swapSurface(given),
             .lifecycle => |phase| {
+                if (phase != .memory_warning) window.power.tell(.hidden, phase == .background);
                 if (d.ready) switch (phase) {
                     .background => {
                         log.info("window close, reason background", .{});

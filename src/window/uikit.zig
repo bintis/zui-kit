@@ -1087,6 +1087,7 @@ fn launched(self: Id, _: Sel, _: Id, _: Id) callconv(.c) u8 {
     const observe = "addObserver:selector:name:object:";
     const changed = rt.sel_registerName("keyboardChanged:");
     send(void, center, observe, .{ self, changed, name, @as(Id, null) });
+    @import("uikit_power.zig").watch(uikit);
     return 1;
 }
 

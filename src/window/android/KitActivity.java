@@ -44,11 +44,14 @@ public class KitActivity extends NativeActivity {
 
     native void fastest(float hz);
 
+    static native void power(int signal, boolean on);
+
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         density(getResources().getConfiguration().densityDpi);
         readModes();
+        KitPower.watch(getApplicationContext());
         if (Build.VERSION.SDK_INT >= 33) {
             int priority = OnBackInvokedDispatcher.PRIORITY_DEFAULT;
             getOnBackInvokedDispatcher().registerOnBackInvokedCallback(priority, this::back);

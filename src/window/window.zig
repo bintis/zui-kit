@@ -33,6 +33,7 @@ pub fn cursorScale(scale: f32) f32 {
 }
 
 pub const Appearance = @import("appearance.zig").Appearance;
+pub const power = @import("power.zig");
 pub const ClipboardImage = struct {
     png: []const u8 = &.{},
     rgba: []const u8 = &.{},
