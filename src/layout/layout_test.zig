@@ -1752,6 +1752,8 @@ test "a popup in a popup row of a sheet opens in the flow under its row" {
     const row = boxes[2].rect;
     try fixtures.expectRect(.{ .x = 38, .y = row.y + row.h, .w = 308, .h = 12 }, boxes[4].rect);
     try std.testing.expect(boxes[4].rect.y + boxes[4].rect.h <= boxes[1].rect.y + boxes[1].rect.h);
+    const frames = l.frames(1);
+    try std.testing.expectEqual(boxes[1].own, frames[frames[boxes[4].own].parent].parent);
 }
 
 test "a button keeps min_press_pt over zoom as its least width and height at every zoom" {
