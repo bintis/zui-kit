@@ -736,11 +736,22 @@ pub const Window = struct {
         if (win.panel_mode) panel.sync(win);
         if (!kept) win.emit(.{ .resize = s });
     }
+
+    fn tellTurn(win: *const Window, at: [4]u64) void {
+        const end_ns = units.clock(.MONOTONIC);
+        if (end_ns - at[0] <= @max(win.periodNs(), std.time.ns_per_ms)) return;
+        const line = "slow window turn at {d} ns: events, hide, size, frame {any} us";
+        var us = [_]u64{ at[1] - at[0], at[2] - at[1], at[3] - at[2], end_ns - at[3] };
+        for (&us) |*one| one.* /= std.time.ns_per_us;
+        std.log.scoped(.window).info(line, .{ at[0], us });
+    }
 };
 
 fn deliver(win: *Window) void {
     win.inside = true;
+    var at: [4]u64 = @splat(units.clock(.MONOTONIC));
     defer {
+        win.tellTurn(at);
         win.inside = false;
         if (!win.live) win.close();
     }
@@ -749,8 +760,11 @@ fn deliver(win: *Window) void {
         if (!win.receive()) return lost(win);
         if (win.dead or !win.live) return;
     }
+    @memset(at[1..], units.clock(.MONOTONIC));
     if (win.leaving) win.hide();
+    @memset(at[2..], units.clock(.MONOTONIC));
     win.settle();
+    at[3] = units.clock(.MONOTONIC);
     if (win.frame_wanted and win.draw_now and win.sent_valid) {
         if (world.on) {
             const left_ns = win.displayed.due_ns -| win.events.now();

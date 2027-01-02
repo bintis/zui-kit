@@ -117,21 +117,34 @@ pub fn wallMs() i64 {
         @divTrunc(@as(i64, @intCast(stamp.nsec)), std.time.ns_per_ms);
 }
 
-pub fn readySwapchain(canvas: *zui.Canvas) void {
+pub fn readySwapchain(canvas: *zui.Canvas) bool {
     const target = canvas.target;
-    target.stale = true;
-    if (comptime builtin.os.tag != .linux or builtin.abi.isAndroid()) return;
-    target.settle();
-    target.current = null;
-    if (target.begin()) |_| {} else |err| log.warn("no swapchain in advance: {t}", .{err});
-    target.settle();
-    _ = target.trim(0);
+    if (comptime builtin.os.tag != .linux or builtin.abi.isAndroid()) return false;
+    if (target.stale) target.current = null;
+    target.laps.start();
+    defer target.laps.tell();
+    defer target.laps.end(.after);
+    if (target.current != null) {
+        _ = target.trim(0);
+        return false;
+    }
+    const again = target.begin() catch |err| failed: {
+        if (err != error.Busy) log.warn("no swapchain in advance: {t}", .{err});
+        break :failed err == error.Busy;
+    };
+    target.laps.end(.acquire);
+    target.send() catch |err| log.warn("no image in advance: {t}", .{err});
+    return again;
 }
 
 pub fn rehearse(inter: *interact_module.Interact) void {
     const painter = inter.painter;
     const target = painter.canvas.target;
-    if (target.current == null) readySwapchain(painter.canvas);
+    if (target.current == null) {
+        target.stale = true;
+        target.settle();
+        _ = readySwapchain(painter.canvas);
+    }
     target.whole = true;
     _ = inter.paint();
     inter.win.presented(painter.shown.drawn);
@@ -366,12 +379,19 @@ pub const Driver = struct {
         d.hidden = true;
         d.drawn = false;
         d.reported = false;
+        const from_ns = units.clock(.MONOTONIC);
         d.purgeDecode(&[_]interact_module.Scene{});
+        const purged_ns = units.clock(.MONOTONIC);
         if (d.ready) d.events.arm(d.rest_timer, features.active.rest_ms);
         d.armRelease(ahead_ms);
         d.window.hide();
-        if (d.ready) readySwapchain(d.painter.canvas);
-        log.info("window hidden at {d} ns", .{units.clock(.MONOTONIC)});
+        if (d.ready) d.painter.canvas.target.stale = true;
+        const at_ns = units.clock(.MONOTONIC);
+        log.info("window hidden at {d} ns: pictures {d} us, window {d} us", .{
+            at_ns,
+            (purged_ns - from_ns) / std.time.ns_per_us,
+            (at_ns - purged_ns) / std.time.ns_per_us,
+        });
         return true;
     }
 
@@ -678,6 +698,8 @@ pub const Driver = struct {
             (units.clock(.THREAD_CPUTIME_ID) -| release_cpu) / std.time.ns_per_us,
             units.faults(.thread) -| release_flt,
         });
+        if (d.hidden and !d.detached and readySwapchain(d.painter.canvas))
+            return d.armRelease(ahead_ms);
         if (d.interact.heldDown(d.zoom, never)) return d.armRelease(release_ms);
         const i = d.interact;
         const owed = d.widened;
@@ -810,9 +832,7 @@ pub const Driver = struct {
                     log.err("open modules failed: {s}", .{@errorName(err)});
                     return d.host.close(d.host.context, .failed);
                 };
-                const canvas = d.painter.canvas;
                 resizePainter(d.painter, size);
-                if (d.hidden and canvas.target.stale) readySwapchain(canvas);
                 d.interact.event(d.event_arena.allocator(), event);
                 d.place();
                 if (d.host.resized) |f| f(d.host.context, size);
