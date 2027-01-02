@@ -498,9 +498,27 @@ test "a second tap inside the window is a double tap and a late second tap is no
     defer p.close();
     try std.testing.expectEqualStrings("", p.stroke(.{ 50, 50 }, .{ 50, 50 }));
     try std.testing.expectEqualStrings("double", p.stroke(.{ 52, 50 }, .{ 52, 50 }));
+    ptr.single(p.i);
+    try std.testing.expectEqualStrings("double", p.v.last());
     try std.testing.expectEqualStrings("", p.stroke(.{ 50, 50 }, .{ 50, 50 }));
     p.i.drag.tapped_ms -= 400;
     try std.testing.expectEqualStrings("", p.stroke(.{ 50, 50 }, .{ 50, 50 }));
+    ptr.single(p.i);
+    try std.testing.expectEqualStrings("tap", p.v.last());
+}
+
+test "a node with the follow mark moves with the finger and goes back at the release" {
+    var p: Pad = undefined;
+    try p.open(.{ .distance = 40, .follow = true }, 200);
+    defer p.close();
+    defer p.l.motions.deinit(p.l.gpa);
+    p.l.stale = true;
+    try std.testing.expectEqualStrings("swipe left", p.stroke(.{ 200, 20 }, .{ 150, 30 }));
+    const sent = p.l.motions.items;
+    try std.testing.expectEqual(2, sent.len);
+    for (sent) |m| try std.testing.expectEqual([2]f32{ -50, 0 }, m.from.?);
+    try std.testing.expectEqual([2]f32{ -50, 0 }, sent[0].to);
+    try std.testing.expectEqual([2]f32{ 0, 0 }, sent[1].to);
 }
 
 test "a mouse press in a swipe row holds no swipe and presses on release; a touch waits" {
