@@ -295,6 +295,7 @@ pub const Window = struct {
         sink: api.Sink,
     ) api.Error!*Window {
         if (pthread_main_np() == 0) {
+            _ = std.c.pthread_set_qos_class_self_np(.USER_INTERACTIVE, 0);
             const made = try onMain(open, .{ gpa, events, options, sink });
             made.cpu.adopt();
             return made;
