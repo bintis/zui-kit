@@ -175,8 +175,8 @@ pub fn reveal(i: *Interact) void {
         const tall = if (n == 0) @min(seen.h, l.keyboard.y - seen.y) else seen.h;
         if (e.limit[1] <= 0 or tall <= 0) continue;
         layout.current(e, @as(f64, @floatFromInt(now_ns)) / 1e6);
-        const field = sc.boxes[h.n].rect;
-        const spot = if (field.h + 2 * gap <= tall) field else i.ed.line;
+        const box = sc.boxes[h.n].rect;
+        const spot = if (box.h + 2 * gap <= tall) box else i.ed.line;
         const at = spot.y + slid - gap - seen.y + e.base[1];
         const whole = tall + e.limit[1];
         const to = controls.caretScrollY(e.scroll[1], at, spot.h + 2 * gap, tall, whole);
@@ -887,12 +887,12 @@ test "the keyboard brings the focused field into view, a taller one again, a scr
         .{ .keyboard = 50, .tall = 150, .want = 128 },
         .{ .keyboard = 60, .top = 60, .want = 128 },
     };
-    for (steps) |step| {
+    for (steps) |case| {
         e.scroll[1] = 0;
-        l.keyboard = .{ .y = step.top, .w = 100, .h = step.keyboard };
-        boxes[1].rect.h = step.tall;
+        l.keyboard = .{ .y = case.top, .w = 100, .h = case.keyboard };
+        boxes[1].rect.h = case.tall;
         reveal(&i);
-        try std.testing.expectEqual(step.want, e.scroll[1]);
+        try std.testing.expectEqual(case.want, e.scroll[1]);
     }
 }
 
