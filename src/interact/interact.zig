@@ -69,6 +69,7 @@ pub const Shape = struct {
     round: f32 = 0,
     lifted: bool = false,
     rim: Rim = .none,
+    bleed: [3]f32 = @splat(0),
     pose: ?*const pose.Pose = null,
 };
 const Rows = struct {
@@ -861,9 +862,8 @@ pub const Interact = struct {
                 if (b.frame != spot.frame) spot = i.spotOf(sc, &spots, b.frame, p, now);
                 const area = b.pressArea();
                 const sway = spot.sway;
-                const near = [2]f32{ area.w + 2 * sway, area.h + 2 * sway };
-                const wide: Rect =
-                    .{ .x = area.x - sway, .y = area.y - sway, .w = near[0], .h = near[1] };
+                const w, const h = .{ area.w + 2 * sway, area.h + 2 * sway };
+                const wide: Rect = .{ .x = area.x - sway, .y = area.y - sway, .w = w, .h = h };
                 const pinned = if (controls.locateRect(node, b)) |r| inside(r, spot.at) else false;
                 if (!pinned and !inside(wide, spot.at)) continue;
                 const passive = sc.handler != null and node.widget == .container and

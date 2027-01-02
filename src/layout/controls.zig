@@ -59,7 +59,8 @@ pub fn pressFloor(n: *const Node, size: [2]f32, least: f32) [2]f32 {
 
 pub fn pressable(n: *const Node, least: f32) bool {
     return least > 0 and (n.interactive or switch (n.widget) {
-        .button, .item, .toggle, .choice, .menu, .file_picker, .text_input, .range => true,
+        .button, .item, .toggle, .choice, .menu, .file_picker, .text_input => true,
+        .range => |w| w.interactive,
         else => false,
     });
 }
@@ -949,6 +950,13 @@ test "a range track keeps room for the label and the thumb" {
     const level = fixtures.node("", fixtures.slider(), &tall);
     const narrow = fixtures.box(2, 6, 20, 52, 0);
     try fixtures.expectRect(.{ .x = 10, .y = 11, .w = 4, .h = 42 }, track(&level, &narrow));
+}
+
+test "a range that takes no input has no press area" {
+    var line = fixtures.slider();
+    try std.testing.expect(pressable(&fixture(line), 44));
+    line.range.interactive = false;
+    try std.testing.expect(!pressable(&fixture(line), 44));
 }
 
 test "a secret value shows one bullet for each character" {
