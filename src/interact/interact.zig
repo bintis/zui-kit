@@ -621,7 +621,7 @@ pub const Interact = struct {
             .resize => lost = true,
             .touch => |t| lost = tch.event(i, arena, t, units.clock(.MONOTONIC)),
             .frame, .close, .disconnected, .token, .appearance, .paste_image => {},
-            .lifecycle, .surface, .insets, .keyboard => {},
+            .lifecycle, .surface, .insets, .keyboard, .picked, .refused => {},
         }
         const glides = lost and e == .scroll and e.scroll.wheel and !i.layout.reduced;
         if (glides) i.gap_ns, i.glided_ns = .{ std.math.maxInt(u64), i.input_ns };

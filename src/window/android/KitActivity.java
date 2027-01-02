@@ -3,6 +3,7 @@
 package org.zui.kit;
 
 import android.app.NativeActivity;
+import android.content.Intent;
 import android.content.res.Configuration;
 import android.os.Build;
 import android.os.Bundle;
@@ -29,6 +30,7 @@ public class KitActivity extends NativeActivity {
     int shown;
     private Field field;
     private InputMethodManager manager;
+    private KitFiles files;
     private boolean open;
     private int kind = -1;
 
@@ -44,8 +46,27 @@ public class KitActivity extends NativeActivity {
 
     native void fastest(float hz);
 
+    native void picked(byte[] paths);
+
+    native void refused(boolean link);
+
+    public void ask(int kind, String text) {
+        runOnUiThread(() -> files.ask(kind, text));
+    }
+
+    @Override
+    protected void onActivityResult(int kind, int code, Intent data) {
+        files.result(kind, code, data);
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int kind, String[] names, int[] answers) {
+        files.answered(kind);
+    }
+
     @Override
     protected void onCreate(Bundle state) {
+        files = new KitFiles(this);
         super.onCreate(state);
         density(getResources().getConfiguration().densityDpi);
         readModes();

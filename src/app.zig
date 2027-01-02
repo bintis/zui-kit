@@ -103,6 +103,7 @@ pub const Host = struct {
     first_drawn: ?*const fn (*anyopaque) void = null,
     rest: ?*const fn (*anyopaque) void = null,
     lifecycle: ?*const fn (*anyopaque, window.Lifecycle) void = null,
+    refused: ?*const fn (window.Refusal) void = null,
 };
 
 pub fn wallMs() i64 {
@@ -842,6 +843,15 @@ pub const Driver = struct {
                     },
                 };
                 if (d.host.lifecycle) |f| f(d.host.context, phase);
+            },
+            .picked => |text| {
+                var paths: std.ArrayList([]const u8) = .empty;
+                dialog_module.parseLines(d.event_arena.allocator(), text, &paths) catch {};
+                onChosen(d, paths.items);
+            },
+            .refused => |what| {
+                if (what == .file) onChosen(d, &.{});
+                if (d.host.refused) |f| f(what);
             },
             .insets => |edges| {
                 d.insets = edges;

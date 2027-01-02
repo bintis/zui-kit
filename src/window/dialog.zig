@@ -24,7 +24,7 @@ fn pushBytes(gpa: Allocator, list: *std.ArrayList(u8), bytes: []const u8) Alloca
     try list.appendSlice(gpa, bytes);
 }
 
-fn parseLines(
+pub fn parseLines(
     gpa: Allocator,
     text: []const u8,
     out: *std.ArrayList([]const u8),
@@ -751,11 +751,25 @@ const mac_impl = if (builtin.os.tag == .macos) struct {
     pub const Impl = void;
 };
 
-pub const Dialog = switch (builtin.os.tag) {
+const PhoneDialog = struct {
+    pub fn init(_: Allocator, _: loop.EventLoop) PhoneDialog {
+        return .{};
+    }
+
+    pub fn deinit(_: *PhoneDialog) void {}
+
+    pub fn open(_: *PhoneDialog, _: ?*window.Window, req: Request, _: Callback) void {
+        const name = if (req.save) |save| save.suggested_filename else "";
+        switch (req.mode) {
+            inline else => |mode| window.ask(@field(window.Ask, @tagName(mode)), name),
+        }
+    }
+};
+
+pub const Dialog = if (window.phone) PhoneDialog else switch (builtin.os.tag) {
     .windows => win_impl.Impl,
     .macos => mac_impl.Impl,
-    .ios => @import("unsupported.zig").Dialog,
-    else => if (builtin.abi.isAndroid()) @import("unsupported.zig").Dialog else linux_impl.Impl,
+    else => linux_impl.Impl,
 };
 
 test "parseLines extracts non-empty newline separated paths" {

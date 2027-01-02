@@ -198,6 +198,8 @@ const Note = union(enum) {
     key: Key,
     close,
     memory,
+    picked: []const u8,
+    refused: api.Refusal,
 };
 
 const State = struct {
@@ -269,6 +271,41 @@ pub fn dataPath() ?[*:0]const u8 {
     defer unhold(s);
     const activity = s.activity orelse return null;
     return activity.internal_data_path;
+}
+
+pub fn ask(what: api.Ask, text: []const u8) void {
+    const s = hold();
+    const known = s.activity;
+    unhold(s);
+    const activity = known orelse return;
+    const vm: Vm = @ptrCast(@alignCast(activity.vm orelse return));
+    var found: ?Env = null;
+    const fresh = invoke(vm, 6, Current)(vm, &found, jni_version) != 0;
+    if (fresh and invoke(vm, 4, Attach)(vm, &found, null) != 0) return;
+    defer if (fresh) {
+        _ = invoke(vm, 5, Detach)(vm);
+    };
+    const env = found orelse return;
+    const wide = std.unicode.utf8ToUtf16LeAlloc(std.heap.c_allocator, text) catch return;
+    defer std.heap.c_allocator.free(wide);
+    const string = jni(env, 163, NewString)(env, wide.ptr, @intCast(wide.len)) orelse return;
+    defer jni(env, 23, Drop)(env, string);
+    const args = [_]Value{ .{ .i = @backingInt(what) }, .{ .l = string } };
+    call(env, activity, "ask", "(ILjava/lang/String;)V", &args);
+}
+
+fn call(
+    env: Env,
+    activity: *Activity,
+    name: [*:0]const u8,
+    signature: [*:0]const u8,
+    args: [*]const Value,
+) void {
+    defer if (jni(env, 228, Check)(env) != 0) jni(env, 17, Clear)(env);
+    const class = jni(env, 31, Object)(env, activity.clazz) orelse return;
+    defer jni(env, 23, Drop)(env, class);
+    const method = jni(env, 33, Method)(env, class, name, signature) orelse return;
+    jni(env, 63, CallVoid)(env, activity.clazz, method, args);
 }
 
 fn signal(waker: ?*loop.Waker) void {
@@ -529,16 +566,8 @@ pub const Window = struct {
         const known = s.activity;
         unhold(s);
         const activity = known orelse return;
-        if (changed) win.call(activity);
-    }
-
-    fn call(win: *Window, activity: *Activity) void {
-        const env = win.attach(activity) orelse return;
-        defer if (jni(env, 228, Check)(env) != 0) jni(env, 17, Clear)(env);
-        const class = jni(env, 31, Object)(env, activity.clazz) orelse return;
-        defer jni(env, 23, Drop)(env, class);
-        const method = jni(env, 33, Method)(env, class, "sync", "()V") orelse return;
-        jni(env, 63, CallVoid)(env, activity.clazz, method, &[_]Value{});
+        if (!changed) return;
+        call(win.attach(activity) orelse return, activity, "sync", "()V", &[_]Value{});
     }
 
     fn attach(win: *Window, activity: *Activity) ?Env {
@@ -800,6 +829,11 @@ pub const Window = struct {
             },
             .close => win.emit(.close),
             .memory => win.emit(.{ .lifecycle = .memory_warning }),
+            .picked => |text| {
+                defer std.heap.c_allocator.free(text);
+                win.emit(.{ .picked = text });
+            },
+            .refused => |what| win.emit(.{ .refused = what }),
         }
     }
 };
@@ -1144,6 +1178,9 @@ const Native = extern struct {
 const Vm = *const *const [8]?*const anyopaque;
 const Attach = *const fn (Vm, *?Env, ?*anyopaque) callconv(.c) c_int;
 const Detach = *const fn (Vm) callconv(.c) c_int;
+const Current = *const fn (Vm, *?Env, i32) callconv(.c) c_int;
+const Bytes = *const fn (Env, ?*anyopaque, i32, i32, [*]u8) callconv(.c) void;
+const jni_version = 0x00010006;
 
 const natives = [_]Native{
     .{ .name = "edit", .signature = "(ILjava/lang/String;II)V", .function = @ptrCast(&onEdit) },
@@ -1152,6 +1189,8 @@ const natives = [_]Native{
     .{ .name = "back", .signature = "()V", .function = @ptrCast(&onBack) },
     .{ .name = "density", .signature = "(I)V", .function = @ptrCast(&onDensity) },
     .{ .name = "fastest", .signature = "(F)V", .function = @ptrCast(&onFastest) },
+    .{ .name = "picked", .signature = "([B)V", .function = @ptrCast(&onPicked) },
+    .{ .name = "refused", .signature = "(Z)V", .function = @ptrCast(&onRefused) },
 };
 
 fn invoke(vm: Vm, comptime index: usize, comptime F: type) F {
@@ -1204,6 +1243,19 @@ fn onBack(_: Env, _: ?*anyopaque) callconv(.c) void {
         .repeated = false,
         .meta = 0,
     } });
+    poke();
+}
+
+fn onPicked(env: Env, _: ?*anyopaque, paths: ?*anyopaque) callconv(.c) void {
+    const length = jni(env, 171, Length)(env, paths);
+    const text = std.heap.c_allocator.alloc(u8, @intCast(length)) catch return;
+    jni(env, 200, Bytes)(env, paths, 0, length, text.ptr);
+    if (!shared.notes.push(.{ .picked = text })) std.heap.c_allocator.free(text);
+    poke();
+}
+
+fn onRefused(_: Env, _: ?*anyopaque, link: u8) callconv(.c) void {
+    push(.{ .refused = if (link != 0) .link else .file });
     poke();
 }
 

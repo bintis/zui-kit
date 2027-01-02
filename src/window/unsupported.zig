@@ -24,15 +24,3 @@ pub const Tray = struct {
 
     pub fn update(_: *Tray, _: tray.Tip) std.mem.Allocator.Error!void {}
 };
-
-pub const Dialog = struct {
-    pub fn init(_: std.mem.Allocator, _: loop.EventLoop) Dialog {
-        return .{};
-    }
-
-    pub fn deinit(_: *Dialog) void {}
-
-    pub fn open(_: *Dialog, _: anytype, _: anytype, cb: anytype) void {
-        cb.done(cb.context, &.{});
-    }
-};
