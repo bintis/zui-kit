@@ -178,7 +178,7 @@ fn coded(comptime kind: Kind, texels: [4]Row) [16]u8 {
 }
 
 fn astcBits(ends: [2]Color, steps: [16]u8) [16]u8 {
-    var bits: u128 = 0x53 | 8 << 13;
+    var bits: u128 = 0x53 | (8 << 13);
     for (ends, 0..) |end, side| {
         const code: [4]u8 = @as(@Vector(4, u8), @intFromFloat(end));
         for (code[0..3], 0..) |value, k| {
