@@ -115,7 +115,7 @@ pub const TextInput = struct {
 pub const TouchPhase = enum(u8) { down, move, up, cancel };
 pub const Touch = struct { id: u32, phase: TouchPhase, x: f32, y: f32 };
 pub const Lifecycle = enum(u8) { background, foreground, memory_warning };
-pub const Ask = enum(u16) { file, files, directory, save, link };
+pub const Ask = enum(u16) { file, files, directory, save, link, local_network };
 pub const Refusal = enum(u8) { none, file, link };
 pub const Event = union(enum) {
     frame: u64,

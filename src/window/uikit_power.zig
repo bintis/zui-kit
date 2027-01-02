@@ -11,6 +11,7 @@ const network = "/System/Library/Frameworks/Network.framework/Network";
 const handler = "v16@?0@8";
 const unplugged = 1;
 const serious = 2;
+const unsatisfied = 2;
 const log = std.log.scoped(.power);
 
 extern "c" var _dispatch_main_q: u8;
@@ -25,6 +26,7 @@ const Paths = struct {
     nw_path_monitor_set_queue: *const fn (Id, *anyopaque) callconv(.c) void,
     nw_path_monitor_set_update_handler: *const fn (Id, Id) callconv(.c) void,
     nw_path_monitor_start: *const fn (Id) callconv(.c) void,
+    nw_path_get_status: *const fn (Id) callconv(.c) c_uint,
     nw_path_is_expensive: *const fn (Id) callconv(.c) u8,
     nw_path_is_constrained: *const fn (Id) callconv(.c) u8,
 };
@@ -66,4 +68,5 @@ fn moved(_: Id, path: Id) callconv(.c) void {
     const api = paths orelse return;
     const expensive = api.nw_path_is_expensive(path) != 0;
     power.tell(.metered, expensive or api.nw_path_is_constrained(path) != 0);
+    power.tell(.offline, api.nw_path_get_status(path) == unsatisfied);
 }
