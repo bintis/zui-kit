@@ -21,7 +21,16 @@ const HintSession = opaque {};
 const Hint = struct {
     session: *HintSession,
     report: *const fn (*HintSession, i64) callconv(.c) c_int,
+    update: *const fn (*HintSession, i64) callconv(.c) c_int,
     close: *const fn (*HintSession) callconv(.c) void,
+    target_ns: i64 = hint_target_ns,
+
+    fn aim(h: *Hint, period_ns: u64) void {
+        const target_ns: i64 = @intCast(period_ns * 7 / 10);
+        if (target_ns == 0 or target_ns == h.target_ns) return;
+        h.target_ns = target_ns;
+        _ = h.update(h.session, target_ns);
+    }
 };
 const Refresh = *const fn (i64, ?*anyopaque) callconv(.c) void;
 const Configuration = opaque {};
@@ -166,7 +175,8 @@ const line_limit = 1000;
 const log_tag = "zui-kit";
 const log_info = 4;
 const log_warn = 5;
-const hint_target_ns: i64 = std.time.ns_per_s / 120;
+const hint_target_ns: i64 = std.time.ns_per_s / 120 * 7 / 10;
+const calm_ms = 1000;
 
 const Key = struct {
     sym: u32,
@@ -200,6 +210,7 @@ const State = struct {
     night: bool = false,
     resumed: bool = false,
     focused: bool = false,
+    fastest: f32 = 120,
     ack: bool = false,
     refreshed: ?u64 = null,
     ime: i32 = -1,
@@ -307,6 +318,12 @@ pub const Window = struct {
     frames: units.FrameGate = .{},
     choreographer: ?*Choreographer = null,
     draw_now: bool = false,
+    turning: bool = false,
+    touched: bool = false,
+    calm: ?loop.Timer = null,
+    quick_ns: u64 = 0,
+    fastest: f32 = 120,
+    rate: f32 = 0,
     text_input: ?api.TextInput = null,
     cursor_shape: api.CursorShape = .default,
     inside: bool = false,
@@ -358,10 +375,12 @@ pub const Window = struct {
             .choreographer = choreographer,
         };
         win.hint = openHint();
-        const told = if (win.hint == null) "frame hint: off" else "frame hint: on, 8.33 ms target";
+        const told = if (win.hint == null) "frame hint: off" else "frame hint: on";
         _ = __android_log_write(log_info, log_tag, told);
         win.timer = events.addTimer(.init(win, frameReady)) catch return error.Unavailable;
         errdefer events.removeTimer(win.timer.?);
+        win.calm = events.addTimer(.init(win, calmed)) catch return error.Unavailable;
+        errdefer events.removeTimer(win.calm.?);
         const cb = loop.SourceCallback.init(win, ready);
         events.watch(&win.watcher, waker.fd, .read, cb) catch return error.Unavailable;
         while (true) {
@@ -383,6 +402,7 @@ pub const Window = struct {
         win.live = false;
         win.events.unwatch(&win.watcher);
         if (win.timer) |t| win.events.removeTimer(t);
+        if (win.calm) |t| win.events.removeTimer(t);
         if (win.native) |native| ANativeWindow_release(native);
         if (win.hint) |h| h.close(h.session);
         const s = hold();
@@ -426,6 +446,7 @@ pub const Window = struct {
     }
 
     pub fn requestFrame(win: *Window, delay_ms: u64) void {
+        win.turning = false;
         if (win.hidden or win.native == null) return;
         const wait_ms = if (win.draw_now) 0 else delay_ms;
         const asks = win.frames.request(wait_ms) or (win.draw_now and win.frames.blank);
@@ -436,6 +457,27 @@ pub const Window = struct {
         const s = hold();
         defer unhold(s);
         return s.period_ns;
+    }
+
+    pub fn quicken(win: *Window) void {
+        win.quick_ns = win.events.now();
+        if (win.rate == win.fastest) return;
+        win.vote(win.fastest);
+        win.events.arm(win.calm.?, calm_ms);
+    }
+
+    fn calmed(win: *Window) void {
+        const spent_ms = (win.events.now() -| win.quick_ns) / std.time.ns_per_ms;
+        const left_ms = if (win.touched) calm_ms else calm_ms -| spent_ms;
+        if (left_ms > 0) return win.events.arm(win.calm.?, left_ms);
+        win.vote(0);
+    }
+
+    fn vote(win: *Window, rate: f32) void {
+        const native = win.native orelse return;
+        win.rate = rate;
+        const got = ANativeWindow_setFrameRate(native, rate, 0);
+        std.log.scoped(.window).info("display rate asked: {d} Hz, answer {d}", .{ rate, got });
     }
 
     pub fn presented(win: *Window, drawn: bool) void {
@@ -571,17 +613,19 @@ pub const Window = struct {
         unhold(s);
         if (due == null and !timed) return;
         const shown = !win.hidden and win.native != null;
-        const paced = shown and win.choreographer != null;
         const now = win.events.now();
+        const steady = win.frames.quiet(win.turning, now);
+        const paced = shown and win.choreographer != null and !steady;
         const posted = due == null and win.frames.pending;
         const step = win.frames.refresh(due == null, paced, win.draw_now, due orelse now, period);
         if (step == .idle) return;
         win.frames.cb_ns = shared.cb_ns.load(.acquire);
         win.frames.in_ns = shared.in_ns.load(.acquire);
         win.frames.cb_cpu_ns = shared.cb_cpu.load(.acquire);
-        win.draw_now = false;
+        win.draw_now, win.turning = .{ false, false };
         if (!shown) return;
-        const post = if (posted) null else win.choreographer;
+        if (win.hint) |*h| h.aim(period);
+        const post = if (posted or !win.frames.pending) null else win.choreographer;
         if (post) |known| AChoreographer_postFrameCallback64(known, &onRefresh, null);
         if (win.frames.pending) win.events.arm(win.timer.?, win.frames.wait(bound_ms));
         if (step == .draw) win.emit(.{ .frame = now });
@@ -653,6 +697,7 @@ pub const Window = struct {
         if (now.serial != win.serial) {
             win.serial = now.serial;
             win.frames = .{};
+            win.rate, win.touched = .{ 0, false };
             if (win.native) |old| {
                 win.native = null;
                 win.enter(.background);
@@ -674,6 +719,7 @@ pub const Window = struct {
         win.device = input.kindOf(now.device, now.hinge);
         win.rect = now.rect;
         win.resumed = now.resumed;
+        win.fastest = now.fastest;
         if (renewed) win.emit(.{ .surface = win.surface() });
         const shown = win.resumed and win.native != null;
         win.enter(if (shown) .foreground else .background);
@@ -716,12 +762,16 @@ pub const Window = struct {
     fn deliver(win: *Window, note: Note) void {
         const factor = win.scale();
         switch (note) {
-            .touch => |t| win.emit(.{ .touch = .{
-                .id = t.id,
-                .phase = t.phase,
-                .x = t.x / factor,
-                .y = t.y / factor,
-            } }),
+            .touch => |t| {
+                win.touched = t.phase == .down or t.phase == .move;
+                win.quicken();
+                win.emit(.{ .touch = .{
+                    .id = t.id,
+                    .phase = t.phase,
+                    .x = t.x / factor,
+                    .y = t.y / factor,
+                } });
+            },
             .motion => |at| win.emit(.{ .motion = .{ .x = at[0] / factor, .y = at[1] / factor } }),
             .press => |p| win.emit(.{ .press = pointerAt(p.at, factor, p.button, p.meta) }),
             .release => |p| win.emit(.{ .release = pointerAt(p.at, factor, p.button, p.meta) }),
@@ -759,6 +809,7 @@ fn openHint() ?Hint {
     const get = std.c.dlsym(lib, "APerformanceHint_getManager") orelse return null;
     const create = std.c.dlsym(lib, "APerformanceHint_createSession") orelse return null;
     const report = std.c.dlsym(lib, "APerformanceHint_reportActualWorkDuration") orelse return null;
+    const update = std.c.dlsym(lib, "APerformanceHint_updateTargetWorkDuration") orelse return null;
     const close = std.c.dlsym(lib, "APerformanceHint_closeSession") orelse return null;
     const Manager = *const fn () callconv(.c) ?*anyopaque;
     const Create = *const fn (*anyopaque, [*]const i32, usize, i64) callconv(.c) ?*HintSession;
@@ -768,6 +819,7 @@ fn openHint() ?Hint {
     return .{
         .session = make(manager, &tids, tids.len, hint_target_ns) orelse return null,
         .report = @ptrCast(@alignCast(report)),
+        .update = @ptrCast(@alignCast(update)),
         .close = @ptrCast(@alignCast(close)),
     };
 }
@@ -870,7 +922,6 @@ fn onFocus(_: *Activity, focused: i32) callconv(.c) void {
 }
 
 fn onWindowCreated(_: *Activity, window: *NativeWindow) callconv(.c) void {
-    _ = ANativeWindow_setFrameRate(window, 120, 0);
     const s = hold();
     s.state.window = window;
     s.state.serial +%= 1;
@@ -1100,6 +1151,7 @@ const natives = [_]Native{
     .{ .name = "keyboard", .signature = "(I)V", .function = @ptrCast(&onKeyboard) },
     .{ .name = "back", .signature = "()V", .function = @ptrCast(&onBack) },
     .{ .name = "density", .signature = "(I)V", .function = @ptrCast(&onDensity) },
+    .{ .name = "fastest", .signature = "(F)V", .function = @ptrCast(&onFastest) },
 };
 
 fn invoke(vm: Vm, comptime index: usize, comptime F: type) F {
@@ -1178,6 +1230,10 @@ fn onKeyboard(_: Env, _: ?*anyopaque, bottom: i32) callconv(.c) void {
 
 fn onDensity(_: Env, _: ?*anyopaque, dpi: i32) callconv(.c) void {
     change("density", dpi);
+}
+
+fn onFastest(_: Env, _: ?*anyopaque, hz: f32) callconv(.c) void {
+    change("fastest", hz);
 }
 
 fn setText(

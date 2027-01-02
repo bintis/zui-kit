@@ -251,6 +251,7 @@ pub const Window = struct {
     timer: ?loop.Timer = null,
     frames: units.FrameGate = .{},
     draw_now: bool = false,
+    turning: bool = false,
     link: Id = null,
     ticking: std.atomic.Value(bool) = .init(false),
     period_ns: std.atomic.Value(u64) = .init(std.time.ns_per_s / 60),
@@ -345,7 +346,7 @@ pub const Window = struct {
         const run_loop = send(Id, classOf("NSRunLoop"), "mainRunLoop", .{});
         send(void, w.link, "addToRunLoop:forMode:", .{ run_loop, s.modes });
         send(void, view, "setMultipleTouchEnabled:", .{@as(u8, 1)});
-        send(void, w.layer, "setOpaque:", .{@as(u8, 0)});
+        send(void, w.layer, "setOpaque:", .{@as(u8, 1)});
         send(void, controller, "setView:", .{view});
         send(void, window, "setRootViewController:", .{controller});
         w.current_appearance = w.detect();
@@ -400,6 +401,7 @@ pub const Window = struct {
     }
 
     pub fn requestFrame(w: *Window, delay_ms: u64) void {
+        w.turning = false;
         if (w.background) return;
         const wait_ms = if (w.draw_now) 0 else delay_ms;
         const asks = w.frames.request(wait_ms) or (w.draw_now and w.frames.blank);
@@ -669,7 +671,7 @@ pub const Window = struct {
 
     fn refresh(w: *Window, vsync_ns: ?u64) void {
         const now = w.events.now();
-        const paced = w.link != null and !w.background;
+        const paced = w.link != null and !w.background and !w.frames.quiet(w.turning, now);
         const timed = vsync_ns == null;
         const period = w.periodNs();
         const step = w.frames.refresh(timed, paced, w.draw_now, vsync_ns orelse now, period);
@@ -677,7 +679,7 @@ pub const Window = struct {
         w.frames.cb_ns = w.cb_ns.load(.acquire);
         w.frames.in_ns = w.in_ns.load(.acquire);
         w.frames.cb_cpu_ns = w.cb_cpu.load(.acquire);
-        w.draw_now = false;
+        w.draw_now, w.turning = .{ false, false };
         if (w.background) return;
         if (!w.shown) {
             w.shown = true;
@@ -686,7 +688,7 @@ pub const Window = struct {
         }
         const bound_ms = units.FrameGate.bound((std.time.ns_per_s + period / 2) / period);
         if (w.frames.pending) w.events.arm(w.timer.?, w.frames.wait(bound_ms));
-        if (w.link != null and !w.ticking.swap(true, .acq_rel)) resumeLink(w.link);
+        if (w.frames.pending and !w.ticking.swap(true, .acq_rel)) resumeLink(w.link);
         if (step == .draw) w.emit(.{ .frame = now });
     }
 

@@ -421,9 +421,7 @@ pub const Window = struct {
     }
 
     fn emitFrame(win: *Window) void {
-        const told_ns = win.frames.vsync_ns orelse 0;
-        const steady = win.turning and win.mapped;
-        const quiet = steady and win.events.now() -| told_ns < std.time.ns_per_s;
+        const quiet = win.mapped and win.frames.quiet(win.turning, win.events.now());
         win.turning = false;
         if (if (quiet) null else win.wl_surface) |s| if (win.frame_callback == null) {
             win.frame_callback = c.wl_surface_frame(s);
