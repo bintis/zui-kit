@@ -63,6 +63,12 @@ public class KitActivity extends NativeActivity {
         density(config.densityDpi);
     }
 
+    @Override
+    public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        onLowMemory();
+    }
+
     public void sync() {
         runOnUiThread(this::apply);
     }

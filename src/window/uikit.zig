@@ -595,10 +595,13 @@ pub const Window = struct {
                 .background => {
                     w.background = true;
                     w.frames = .{};
+                    w.sink.event(w.sink.context, event);
+                    return w.sink.event(w.sink.context, .{ .surface = null });
                 },
                 .foreground => {
                     if (!w.background) return;
                     w.background = false;
+                    w.sink.event(w.sink.context, .{ .surface = w.surface() });
                     w.sink.event(w.sink.context, event);
                     return w.requestFrame(0);
                 },

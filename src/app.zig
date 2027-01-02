@@ -322,6 +322,15 @@ pub const Driver = struct {
         d.requestFrame();
     }
 
+    fn releaseGpu(d: *Driver) void {
+        const canvas = d.painter.canvas;
+        const held = canvas.memory();
+        canvas.target.settle();
+        canvas.atlas.pictureTrim(0);
+        canvas.trim() catch |err| log.warn("GPU memory stays: {t}", .{err});
+        log.info("GPU memory released: {any}, then {any}", .{ held, canvas.memory() });
+    }
+
     pub fn shapeAhead(d: *Driver, list: []const types.Node) void {
         if (d.interact.nearsNext()) return;
         const composing = d.interact.scenes.len == 0;
@@ -828,6 +837,7 @@ pub const Driver = struct {
                     .background => {
                         log.info("window close, reason background", .{});
                         _ = d.hideWindow();
+                        d.releaseGpu();
                         d.rest();
                     },
                     .foreground => {
@@ -835,6 +845,7 @@ pub const Driver = struct {
                         d.requestFrame();
                     },
                     .memory_warning => {
+                        d.releaseGpu();
                         d.rest();
                         d.releasePages();
                     },

@@ -860,14 +860,11 @@ test "a lifecycle phase reaches the host; insets and keyboard reach the layout i
     var events: loop.Loop = try .init(std.testing.allocator, .{});
     defer events.deinit();
     var win = try fixtures.idleWindow(&events);
-    const Canvas = @typeInfo(@FieldType(paint.Painter, "canvas")).pointer.child;
-    const Target = @typeInfo(@FieldType(Canvas, "target")).pointer.child;
-    var target: Target = .{ .device = undefined, .width = 1, .height = 1, .whole = false };
-    var canvas: Canvas = undefined;
-    canvas.target = &target;
+    const canvas = try fixtures.canvas(a, .{ .width = 1, .height = 1, .scale = 1 });
+    const target = canvas.target;
     var painter: paint.Painter = .{
         .gpa = a,
-        .canvas = &canvas,
+        .canvas = canvas,
         .scene = undefined,
         .arena = .init(a),
         .scale = 1,
@@ -908,6 +905,13 @@ test "a lifecycle phase reaches the host; insets and keyboard reach the layout i
         d.onEvent(.{ .lifecycle = .foreground });
         try std.testing.expectEqual(window.Lifecycle.foreground, stub.phase.?);
         try std.testing.expect(!d.hidden and d.stale and target.fresh and !target.whole);
+        d.rest_timer = try d.events.addTimer(.init(&events, loop.Loop.stop));
+        touch.input_ns = 1;
+        target.canvas.width = 1;
+        try canvas.layers.append(a, .{});
+        d.onEvent(.{ .lifecycle = .background });
+        try std.testing.expect(d.hidden and canvas.layers.items.len == 0);
+        try std.testing.expectEqual(@as(u32, 0), target.canvas.width);
     }
 }
 
