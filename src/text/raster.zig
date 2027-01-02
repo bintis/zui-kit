@@ -17,10 +17,10 @@ const Box = outlines.Box;
 pub const capacity = 512;
 const batch = 4;
 pub const free: u32 = 0;
-const posted: u32 = 1;
+pub const posted: u32 = 1;
 pub const running: u32 = 2;
 const dropped: u32 = 3;
-const done: u32 = 4;
+pub const done: u32 = 4;
 const idle: u8 = 0;
 const serving: u8 = 1;
 const closing: u8 = 2;
@@ -224,6 +224,7 @@ pub const Ring = struct {
     data: ?loop.WakerRef = null,
     waits: std.StaticBitSet(capacity) = .empty,
     unread: ?*c.hb_font_t = null,
+    search: @import("fonts.zig").Search = .{},
 
     pub fn post(r: *Ring, gpa: Allocator, job: Job) ?u16 {
         const at = r.head % capacity;
@@ -401,6 +402,7 @@ pub const Ring = struct {
     }
 
     pub fn close(r: *Ring, gpa: Allocator) void {
+        r.search.cancel();
         r.rest(gpa);
         while (r.spare.load(.seq_cst)) : (std.atomic.spinLoopHint()) r.tidy(gpa);
         while (r.bench.cmpxchgWeak(idle, closing, .acquire, .monotonic) != null)
@@ -617,7 +619,7 @@ pub const Ring = struct {
     }
 };
 
-fn settle(state: *std.atomic.Value(u32)) void {
+pub fn settle(state: *std.atomic.Value(u32)) void {
     const io = std.Io.Threaded.global_single_threaded.io();
     while (state.load(.acquire) == running) io.futexWaitUncancelable(u32, &state.raw, running);
 }

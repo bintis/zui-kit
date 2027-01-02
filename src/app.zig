@@ -1285,6 +1285,7 @@ pub const Driver = struct {
             d.text.atlas.jobs = q;
             d.text.fonts.ring = &q.glyphs;
             q.glyphs.data = q.data;
+            q.glyphs.search.to = loop.WakerRef.from(d.wake);
         };
         d.layout = try layout_module.Layout.open(d.gpa, d.text);
         errdefer d.layout.close();
@@ -1372,6 +1373,7 @@ pub const Driver = struct {
 
     pub fn decodeStep(d: *Driver, _: loop.Readiness) void {
         _ = d.wake.drain();
+        if (d.ready and d.text.answered()) d.requestFrame();
         if (d.closing or !d.ready or d.hidden or d.detached) return;
         const q = d.decoder orelse return;
         var urls: [8][]const u8 = undefined;

@@ -89,6 +89,7 @@ pub const Text = struct {
             if (own.len == 0) &.{} else try a.dupe([]const u8, &.{own});
         const ui = try std.mem.concat(a, []const u8, &.{ head, stacks.ui });
         const jp = try std.mem.concat(a, []const u8, &.{ head, stacks.jp });
+        if (f.ring) |r| r.search.cancel();
         f.skin.deinit();
         f.skin = skin;
         f.family = own;
@@ -164,6 +165,19 @@ pub const Text = struct {
         t.fonts.readLetters();
         t.fonts.release();
         _ = t.scratch.reset(.free_all);
+    }
+
+    pub fn answered(t: *Text) bool {
+        if (!t.fonts.answered()) return false;
+        t.revision +%= 1;
+        for ([_]*Held{ &t.layouts, &t.shapes }) |map| {
+            var it = map.iterator();
+            while (it.next()) |entry| if (entry.value_ptr.*.early) {
+                entry.value_ptr.*.destroy(t.gpa);
+                map.removeByPtr(entry.key_ptr);
+            };
+        }
+        return true;
     }
 
     pub fn registerFontBytes(t: *Text, bytes: []const u8) !void {
@@ -271,11 +285,12 @@ pub const Text = struct {
             units.note("shapes");
             paint.Painter.work[1] += 1;
             if (!std.unicode.utf8ValidateSlice(bytes)) return null;
+            t.fonts.lost = false;
             const shaped = shape.shape(&t.fonts, t.buffer, arena, bytes, style) catch return null;
             shape_ns = units.clock(.MONOTONIC) -| from_ns;
             const paragraph = shaped orelse return null;
             const kept = lines.keep(t.gpa, &paragraph) catch return null;
-            kept.early = t.fonts.wanted_n != 0;
+            kept.early = t.fonts.wanted_n != 0 or t.fonts.lost;
             kept.seen = t.turn;
             t.shaped = @max(t.shaped, @min(t.shaped + 1, shaped_most));
             t.shapes.put(t.gpa, base, kept) catch {
