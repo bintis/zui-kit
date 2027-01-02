@@ -103,6 +103,7 @@ test {
     _ = @import("interact/selection.zig");
     _ = @import("interact/bars.zig");
     _ = @import("interact/wheel.zig");
+    _ = @import("interact/flow.zig");
     _ = @import("interact/damage.zig");
     if (comptime features.active.glass) _ = glass;
     if (comptime features.active.glass) _ = presets;

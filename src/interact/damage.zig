@@ -11,6 +11,7 @@ const layout = @import("../layout/layout.zig");
 const root = @import("interact.zig");
 const ptr = @import("pointer.zig");
 const pose = @import("pose.zig");
+const flow = @import("flow.zig");
 const decoder = @import("../paint/paint.zig").decoder;
 const stage = if (features.active.glass) @import("../glass/stage.zig") else struct {};
 
@@ -439,6 +440,7 @@ fn walk(i: *root.Interact, sc: root.Scene, lo: i32, end: i32) void {
             }
             reach(i, sc, &stack, n, box.frame);
             if (scrolls(node)) bars = .{ if (bars[1] == 0) n else bars[0], n + 1 };
+            if (flow.draws(i, sc, n)) continue;
             if (flat and bare(node, box)) {
                 const now: controls.State = if (any_state) i.stateOf(sc.id, node.id) else .{};
                 if (!now.pressed and !now.ring) continue;

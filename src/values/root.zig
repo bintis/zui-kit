@@ -136,6 +136,7 @@ pub const ScrollFollow = struct {
     @"resume": u64 = 0,
     @"align": f32 = 0.5,
     reach: bool = false,
+    flow: bool = false,
 };
 
 pub const Sticky = struct {

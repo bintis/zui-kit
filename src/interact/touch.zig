@@ -11,6 +11,7 @@ const motion = @import("../layout/motion.zig");
 const root = @import("interact.zig");
 const ptr = @import("pointer.zig");
 const kbd = @import("keys.zig");
+const flow = @import("flow.zig");
 const gesture = @import("values").gesture;
 
 const Interact = root.Interact;
@@ -154,7 +155,7 @@ fn claim(i: *Interact, arena: Allocator, c: Contact, now_ns: u64) bool {
     const h = (if (slides) null else scroller(i, c.start, s.axis)) orelse {
         if (s.mode == .caught) {
             s.mode = .spent;
-            return false;
+            return fling(i, now_ns);
         }
         s.mode = .drag;
         ptr.motion(i, arena, pointer(c.at, 1));
@@ -201,8 +202,9 @@ fn up(i: *Interact, arena: Allocator, id: u32, end: [2]f32, now_ns: u64) bool {
             i.redraw();
             return fling(i, now_ns);
         },
+        .caught => return fling(i, now_ns),
         .pull => return dropSheet(i, arena, c, end, now_ns),
-        .idle, .caught, .spent => {},
+        .idle, .spent => {},
     }
     return false;
 }
@@ -284,10 +286,10 @@ fn shutOf(i: *const Interact, h: Hit) ?Hit {
 fn fling(i: *Interact, now_ns: u64) bool {
     const s = &i.touch;
     const h = i.findRef(s.from) orelse return false;
-    if (now_ns -| s.moved_ns > still_ns) return false;
+    if (now_ns -| s.moved_ns > still_ns) s.speed = 0;
+    if (s.speed == 0 and !flow.flows(&i.scenes[h.s].list[h.n])) return false;
     var delta: [2]f32 = .{ 0, 0 };
     delta[s.axis] = s.speed * reach_ms;
-    if (delta[s.axis] == 0) return false;
     const moved = ptr.scrollFrom(i, h, delta, .{ 0, 0 });
     if (moved and !i.layout.reduced) i.glided_ns = i.input_ns;
     return moved;
@@ -302,7 +304,11 @@ fn cancel(i: *Interact) bool {
             i.layout.sheet.close();
             i.redraw();
         },
-        .idle, .caught, .scroll, .spent => {},
+        .caught, .scroll => {
+            s.speed = 0;
+            _ = fling(i, s.moved_ns);
+        },
+        .idle, .spent => {},
     }
     i.assign(&s.from, 0, null);
     const timer = s.timer;
@@ -335,6 +341,7 @@ fn stop(i: *Interact, from: Hit) bool {
                 if (e.glide[0].active or e.glide[1].active) {
                     layout.current(e, now);
                     i.layout.scrollTo(sc.id, node.id, e.scroll, now_ns);
+                    i.assign(&i.touch.from, sc.id, node.id);
                     stopped = true;
                 }
             }
@@ -579,6 +586,40 @@ test "a touch on a moving list stops it and presses nothing" {
     try std.testing.expectApproxEqAbs(end, r.entry().scroll[1], 1);
     try std.testing.expect(!r.entry().glide[1].active and r.i.press == null);
     _ = r.touch(1, .up, .{ 50, 30 }, 50);
+    try std.testing.expectEqualStrings("", r.probe.sent);
+}
+
+test "a Cover Flow row stops on a cell, and a tap beside the middle turns to that cover" {
+    var r: Rig = undefined;
+    try r.open();
+    defer r.close();
+    var painter: @import("../paint/paint.zig").Painter = .{
+        .gpa = std.testing.allocator,
+        .canvas = undefined,
+        .scene = undefined,
+        .arena = undefined,
+        .scale = 1,
+        .trace = false,
+    };
+    r.i.painter = &painter;
+    const row: types.Style = .{
+        .scroll_x = true,
+        .scroll_follow = .{ .identity = "row", .reach = true, .flow = true },
+    };
+    r.list[0].style = &row;
+    r.boxes[1].rect.w = 50;
+    const e = r.entry();
+    e.limit, e.scroll = .{ .{ 300, 0 }, .{ 25, 0 } };
+    _ = r.touch(1, .down, .{ 80, 30 }, 0);
+    try std.testing.expect(r.touch(1, .move, .{ 10, 30 }, 20));
+    try std.testing.expect(r.i.arrival and e.scroll[0] == 95);
+    try std.testing.expect(r.touch(1, .up, .{ 10, 30 }, 500));
+    try std.testing.expect(e.glide[0].active and e.glide[0].to == 75);
+    layout.current(e, @as(f64, @floatFromInt(units.clock(.MONOTONIC))) / 1e6 + 10_000);
+    try std.testing.expectEqual(75, e.scroll[0]);
+    _ = r.touch(2, .down, .{ 80, 30 }, 600);
+    _ = r.touch(2, .up, .{ 80, 30 }, 620);
+    try std.testing.expectEqual(175, e.glide[0].to);
     try std.testing.expectEqualStrings("", r.probe.sent);
 }
 

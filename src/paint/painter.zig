@@ -581,6 +581,13 @@ pub const Painter = struct {
         if (p.trace) level.view = seen(level.*, rect);
     }
 
+    pub fn lean(p: *Painter, matrix: [6]f32, sheet: ?Rect, tone: [2]f32) void {
+        p.settle();
+        const cut: ?zui.Clip = if (sheet) |rect| .{ .rect = rect } else null;
+        p.put(.{ .push = .{ .group = .{ .transform = matrix, .clip = cut, .tone = tone } } });
+        p.levels[p.top].pushed += 1;
+    }
+
     pub fn opacity(p: *Painter, alpha: f32) void {
         if (alpha >= 1) return;
         const level = &p.levels[p.top];

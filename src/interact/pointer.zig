@@ -8,6 +8,7 @@ const window = @import("../window/window.zig");
 const root = @import("interact.zig");
 const ted = @import("edit.zig");
 const kbd = @import("keys.zig");
+const flow = @import("flow.zig");
 const controls = @import("../layout/controls.zig");
 const layout = @import("../layout/layout.zig");
 const linear = @import("../layout/motion.zig").linear;
@@ -613,7 +614,9 @@ pub fn release(i: *Interact, arena: Allocator, p: window.Pointer) void {
         finishDrag(i, arena);
     } else if (landing) |end| {
         if (end.on) |h| _ = kbd.press(i, arena, h);
-    } else if (!i.used) if (pressed) |r| if (i.hit(i.point)) |h| if (i.target(h, &.{.press})) |t| {
+    } else if (i.used or flow.taps(i, arena)) {
+        i.used = true;
+    } else if (pressed) |r| if (i.hit(i.point)) |h| if (i.target(h, &.{.press})) |t| {
         const list = i.scenes[t.s].list;
         if (Interact.is(r, i.scenes[t.s].id, list[t.n].id)) {
             var up = list[t.n].parent;
@@ -940,7 +943,14 @@ pub fn scrollFrom(i: *Interact, from: Hit, delta: [2]f32, step: ?[2]f32) bool {
         const node = &sc.list[h.n];
         const sheet = h.n == 0 and sc.boxes[0].sheet;
         const scrolls = node.style.scroll_x or node.style.scroll_y or sheet;
-        if (scrolls and i.layout.scrollBy(sc.id, node.id, delta, step, units.clock(.MONOTONIC))) {
+        const rolls = flow.flows(node);
+        const by = if (!rolls) delta else if (step) |lines|
+            flow.settled(i, sc, h.n, delta[0], lines)
+        else
+            delta;
+        const turn = if (rolls and step != null) [2]f32{ 0, 0 } else step;
+        if (scrolls and i.layout.scrollBy(sc.id, node.id, by, turn, units.clock(.MONOTONIC))) {
+            i.arrival = i.arrival or rolls;
             i.follow();
             i.setHover(i.slotOf(h));
             return true;
