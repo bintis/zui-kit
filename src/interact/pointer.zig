@@ -774,13 +774,18 @@ fn follow(i: *Interact, arena: Allocator) bool {
 
 fn carry(i: *Interact, h: Hit, rests: bool) void {
     if (!swipeOf(i, h).follow or i.drag.swiping != .x) return;
+    nudge(i, h, .{ i.point[0] - i.drag.from[0], 0 }, if (rests) 0 else null);
+}
+
+pub fn nudge(i: *Interact, h: Hit, at: [2]f32, rest_ms: ?f32) void {
     const sc = i.scenes[h.s];
-    const at = [2]f32{ i.point[0] - i.drag.from[0], 0 };
+    const rests = rest_ms != null;
     i.layout.motions.append(i.layout.gpa, .{
         .tag = layout.tagOf(sc.id, sc.list[h.n].id, 0),
         .property = .translation,
         .from = at,
         .to = if (rests) .{ 0, 0 } else at,
+        .delay_ms = rest_ms orelse 0,
         .transition = if (rests and !i.layout.reduced) tokens.motion.layout else linear,
         .at_ns = units.clock(.MONOTONIC),
     }) catch return;

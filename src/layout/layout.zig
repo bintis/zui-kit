@@ -12,7 +12,6 @@ pub const grid = @import("grid.zig");
 const list = @import("list.zig");
 const motion = @import("motion.zig");
 const paint = @import("../paint/paint.zig");
-const Sheet = @import("../overlays/sheet.zig").Sheet;
 
 const Allocator = std.mem.Allocator;
 const Rect = units.Rect;
@@ -1435,7 +1434,8 @@ pub const Ctx = struct {
         const anchored = [6]f32{ 1, 0, 0, 1, across, if (up) y + h else y };
         const pivot = if (at_pointer) [6]f32{ 1, 0, 0, 1, x, y } else anchored;
         const p = tokens.pace(c.l.table, .close);
-        const fade = c.enter(.{ .tag = sink.tags[0], .parent = types.none, .node = i, .exit = p });
+        const under = if (docked) c.boxes[outer].own else types.none;
+        const fade = c.enter(.{ .tag = sink.tags[0], .parent = under, .node = i, .exit = p });
         const own = c.enter(.{ .tag = sink.tags[1], .parent = fade, .node = i, .pivot = pivot });
         c.boxes[i] = .{
             .rect = panel,
@@ -1488,7 +1488,7 @@ pub const Ctx = struct {
         const space = lim.h - c.l.insets[0] - c.l.insets[2];
         const h = @max(0, @min(extent, c.l.snap(sheet_share * space), bottom - top));
         const x = lim.x + e[3] + (lim.w - e[1] - e[3] - w) / 2;
-        return .{ .x = x, .y = bottom - h + c.l.sheet.shift, .w = w, .h = h };
+        return .{ .x = x, .y = bottom - h, .w = w, .h = h };
     }
 
     fn folded(c: *Ctx, outer: u32, kid: u32, w: f32) f32 {
@@ -1528,6 +1528,7 @@ pub const Ctx = struct {
         var hidden = pass.hidden;
         var frame = pass.frame;
         var local = pass.local;
+        var exit: ?types.Transition = null;
         if (s.motion) |m| {
             const e = c.moveOf(i);
             var spot = target;
@@ -1540,8 +1541,7 @@ pub const Ctx = struct {
             const pose = e.step(m, s, spot, when);
             const calm = pose.active == 0 and m.timeline == null;
             const goal = if (calm) pose else e.view(m, s, motion.far_ms, c.l.reduced);
-            const sink = c.sinkOf(n);
-            c.launch(e, m, .{ pose, goal }, sink);
+            c.launch(e, m, .{ pose, goal }, c.sinkOf(n));
             move = goal.translation;
             size = .{ pose.rect.w, pose.rect.h };
             layer = pass.layer + pose.z + tip;
@@ -1549,19 +1549,21 @@ pub const Ctx = struct {
             live = !(m.exiting and still_zero);
             if (still_zero and m.exit == null) hidden = true;
             if (m.exiting and pose.active != 0) c.l.due = @min(c.l.due, e.opacity.at);
+            exit = if (m.exit) |out| out.transition else null;
+        }
+        const pulls = s.drag_close and c.l.touch.popups == .sheet;
+        if (s.motion != null or pulls or (i == 0 and c.sheet != null)) {
             frame = c.enter(.{
-                .tag = sink.tags[0],
+                .tag = tagOf(c.scene, n.id, 0),
                 .parent = frame,
                 .node = i,
                 .clip = bounded(local),
                 .round = pass.round,
                 .motion = true,
-                .exit = if (m.exit) |out| out.transition else null,
+                .exit = exit,
             });
             local = unbounded;
         }
-        const pulled = s.drag_close or (i == 0 and c.sheet != null);
-        if (pulled and c.l.sheet.key == hash(0, n.id)) move[1] += c.l.sheet.shift;
         var shift = [2]f32{ pass.shift[0] + move[0], pass.shift[1] + move[1] };
         if (s.rotation != null) shift[0] = c.l.snap(target.x + shift[0]) - target.x;
         if (s.rotation != null) shift[1] = c.l.snap(target.y + shift[1]) - target.y;
@@ -1726,7 +1728,6 @@ pub const Layout = struct {
     keyboard: Rect = .{},
     touch: Touch = .{},
     zoom: f32 = 1,
-    sheet: Sheet = .{},
     scale: f32 = 1,
     grid: [2]f32 = tokens.look.dark.grid,
     table: tokens.MotionTable = .standard,

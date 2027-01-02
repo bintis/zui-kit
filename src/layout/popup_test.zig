@@ -365,7 +365,7 @@ test "a sheet taller than the space shows whole above the bottom inset and scrol
     try std.testing.expectApproxEqAbs(got.view.y + got.view.h, got.last.y + got.last.h, 0.01);
 }
 
-test "a phone scene at rest keeps its layout, only the scene of a pulled sheet gets a new one" {
+test "a phone scene at rest keeps its layout, its sheet and its dialog have a frame to pull" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const l = try layout.Layout.open(std.testing.allocator, undefined);
@@ -375,16 +375,10 @@ test "a phone scene at rest keeps its layout, only the scene of a pulled sheet g
     const frame: types.Style = .{ .width = 360, .height = 780, .drag_close = true };
     const pinned: types.Style = .{ .inset = .{ 0, 0, null, null } };
     const line: types.Style = .{ .full_width = true, .height = 34 };
-    const Case = struct { open: bool, key: []const u8, moved: ?usize };
-    const cases = [_]Case{
-        .{ .open = true, .key = "pop", .moved = 1 },
-        .{ .open = false, .key = "page", .moved = 0 },
-        .{ .open = false, .key = "other", .moved = null },
-    };
-    for (cases, 1..) |case, scene| {
+    for ([_]bool{ true, false }, [_][]const u8{ "pop", "page" }, 1..) |open, pulled, scene| {
         var all = [_]types.Node{
             fixtures.node("page", .container, &frame),
-            fixtures.node("pop", fixtures.popup(case.open), &pinned),
+            fixtures.node("pop", fixtures.popup(open), &pinned),
             fixtures.node("row", .container, &line),
         };
         for (&all, [_]u32{ types.none, 0, 1 }) |*n, up| n.end, n.parent = .{ 3, up };
@@ -395,19 +389,11 @@ test "a phone scene at rest keeps its layout, only the scene of a pulled sheet g
         const base = list.settled(l, id, &all, rest).base;
         try std.testing.expect(base != 0);
         try std.testing.expectEqual(base, list.settled(l, id, &all, rest).base);
-        l.sheet.open(100);
-        l.sheet.key = layout.hash(0, case.key);
-        l.sheet.drag(30);
-        const at = case.moved orelse {
-            try std.testing.expectEqual(base, list.settled(l, id, &all, rest).base);
-            continue;
-        };
-        try std.testing.expect(base != list.settled(l, id, &all, rest).base);
-        const down = l.arrange(arena.allocator(), task);
-        try std.testing.expectEqual(rest[at].rect.y + 30, down[at].rect.y);
-        const held = list.settled(l, id, &all, down).base;
-        try std.testing.expect(held != 0);
-        l.sheet.close();
-        try std.testing.expect(held != list.settled(l, id, &all, down).base);
+        const frames = l.frames(id);
+        var at = rest[if (open) 2 else 0].frame;
+        while (at != types.none and frames[at].tag != layout.tagOf(id, pulled, 0)) {
+            at = frames[at].parent;
+        }
+        try std.testing.expect(at != types.none);
     }
 }
