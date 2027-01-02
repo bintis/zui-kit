@@ -48,6 +48,42 @@ pub const Contacts = struct {
     }
 };
 
+pub const Finger = struct {
+    id: u32 = 0,
+    at: [2][2]f32 = @splat(@splat(0)),
+    ns: [2]u64 = @splat(0),
+    sent: [2]f32 = @splat(0),
+    held: bool = false,
+
+    pub fn press(f: *Finger, t: api.Touch) void {
+        const at: [2]f32 = .{ t.x, t.y };
+        f.* = .{ .id = t.id, .at = @splat(at), .ns = @splat(t.at_ns orelse 0), .sent = at };
+    }
+
+    pub fn put(f: *Finger, t: api.Touch) void {
+        f.at = .{ f.at[1], .{ t.x, t.y } };
+        f.ns = .{ f.ns[1], t.at_ns orelse f.ns[1] };
+        f.held = true;
+    }
+
+    pub fn take(f: *Finger, tick_ns: u64, period_ns: u64) ?api.Touch {
+        if (!f.held) return null;
+        const last: f64 = @floatFromInt(f.ns[1]);
+        const gap: f64 = @floatFromInt(f.ns[1] -| f.ns[0]);
+        const age = @as(f64, @floatFromInt(tick_ns -| period_ns / 2)) - last;
+        const most = @min(gap, @as(f64, @floatFromInt(period_ns))) / 2;
+        f.held = age < gap;
+        const ahead = if (f.held) @max(-gap, @min(age, most)) else 0;
+        const part: f32 = if (gap > 0) @floatCast(ahead / gap) else 0;
+        var at = f.at[1];
+        for (&at, f.at[0]) |*to, from| to.* += (to.* - from) * part;
+        if (std.meta.eql(at, f.sent)) return null;
+        f.sent = at;
+        const at_ns: u64 = @intFromFloat(last + ahead);
+        return .{ .id = f.id, .phase = .move, .x = at[0], .y = at[1], .at_ns = at_ns };
+    }
+};
+
 pub fn scaleOf(density: i32) f32 {
     if (density <= 0 or density >= 0xfffe) return 1;
     return @as(f32, @floatFromInt(density)) / base_density;
@@ -158,6 +194,32 @@ test "contacts refuse a finger past the limit" {
     var c: Contacts = .{};
     for (0..contact_limit) |i| _ = c.press(@intCast(i)).?;
     try std.testing.expectEqual(@as(?u32, null), c.press(contact_limit));
+}
+
+test "a finger with an even speed gives even steps at each refresh and ends at its last sample" {
+    const ms = std.time.ns_per_ms;
+    for ([_]u64{ 8, 4, 8 }, [_]u64{ 1, 3, 7 }) |gap, phase| {
+        var f: Finger = .{};
+        var next = 1000 + phase;
+        f.press(.{ .id = 1, .phase = .down, .x = 0, .y = 0, .at_ns = next * ms });
+        const start = next;
+        var tick: u64 = 1032;
+        while (tick < 1200) : (tick += 8) {
+            while (next + gap <= tick) {
+                next += gap;
+                const y: f32 = @floatFromInt(next - start);
+                f.put(.{ .id = 1, .phase = .move, .x = 0, .y = y, .at_ns = next * ms });
+            }
+            const got = f.take(tick * ms, 8 * ms).?;
+            const y: f32 = @floatFromInt(tick - 4 - start);
+            try std.testing.expectApproxEqAbs(y, got.y, 0.01);
+            try std.testing.expectEqual((tick - 4) * ms, got.at_ns.?);
+        }
+        while (f.held) : (tick += 8) _ = f.take(tick * ms, 8 * ms);
+        try std.testing.expectEqual(f.at[1], f.sent);
+        f.put(.{ .id = 1, .phase = .move, .x = 0, .y = f.sent[1], .at_ns = tick * ms });
+        try std.testing.expectEqual(null, f.take(std.math.maxInt(u64), 8 * ms));
+    }
 }
 
 test "density converts to a scale against 160 dpi" {

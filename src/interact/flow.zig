@@ -39,7 +39,7 @@ const Row = struct {
         if (n + 1 >= node.end or sc.boxes[n + 1].rect.w <= 0) return null;
         const cell = sc.boxes[n + 1].rect.w;
         const last = @max(0, @round(e.limit[0] / cell) - 1);
-        const now_ns = i.painter.begun_ns +| i.layout.lead_ns;
+        const now_ns = @min(i.painter.begun_ns, i.painter.tick_ns) +| i.layout.lead_ns;
         var glide = e.glide[0];
         const aimed: f32 = if (glide.active) @floatCast(glide.to) else e.scroll[0];
         const now = @as(f64, @floatFromInt(now_ns)) / std.time.ns_per_ms;

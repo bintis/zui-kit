@@ -116,6 +116,7 @@ pub const Painter = struct {
     icon_scale: f32 = 0,
     beyond: bool = false,
     begun_ns: u64 = 0,
+    tick_ns: u64 = std.math.maxInt(u64),
     lap_ns: u64 = 0,
     paint_cpu: u64 = 0,
     image: [3]u64 = @splat(0),
@@ -284,7 +285,7 @@ pub const Painter = struct {
         const was = units.meter.enter(.submit);
         defer _ = units.meter.enter(was);
         const sent_cpu = units.clock(.THREAD_CPUTIME_ID);
-        const now_ns = units.clock(.MONOTONIC);
+        const now_ns = @min(units.clock(.MONOTONIC), p.tick_ns);
         if (p.holds(now_ns)) {
             p.canvas.atlas.textures.running = false;
             p.shown = .{ .drawn = false, .more = false, .instances = 0, .draws = 0 };
@@ -1404,6 +1405,9 @@ test "a frame with no change does not reach the canvas" {
     painter.show();
     try std.testing.expect(painter.drawn() and !painter.moving() and !painter.shown.drawn);
     try std.testing.expect(painter.shown.step_ns != never and !painter.holds(never));
+    painter.tick_ns, painter.fade.?.until_ns = .{ 5, 9 };
+    painter.show();
+    try std.testing.expectEqual(4, painter.shown.step_ns);
     try std.testing.expectEqual(0, x.frame);
     painter.fade, painter.shown.step_ns = .{ null, never };
     x.running = true;

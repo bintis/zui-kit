@@ -621,7 +621,7 @@ pub const Interact = struct {
             .preedit => |p| ted.preedit(i, p),
             .delete_text => |d| ted.deleteAround(i, d),
             .resize => lost = true,
-            .touch => |t| lost = tch.event(i, arena, t, units.clock(.MONOTONIC)),
+            .touch => |t| lost = tch.event(i, arena, t, t.at_ns orelse units.clock(.MONOTONIC)),
             .frame, .close, .disconnected, .token, .appearance, .paste_image => {},
             .lifecycle, .surface, .insets, .keyboard, .picked, .refused => {},
         }

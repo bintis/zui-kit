@@ -66,6 +66,7 @@ pub const FrameGate = struct {
     go_cpu_ns: u64 = 0,
     begun_ns: u64 = 0,
     shown_ns: u64 = 0,
+    tick_ns: u64 = 0,
     seen_ns: u64 = 0,
     blank: bool = false,
 
@@ -94,6 +95,12 @@ pub const FrameGate = struct {
         g.begun_ns = slot;
         g.timed = timed;
         return .draw;
+    }
+
+    pub fn tick(g: *FrameGate, now_ns: u64, gap: u64) u64 {
+        const since = if (g.pending) now_ns -| (g.vsync_ns orelse now_ns) else 0;
+        g.tick_ns = @max(g.tick_ns, now_ns - since % @max(gap, 1));
+        return g.tick_ns;
     }
 
     pub fn quiet(g: FrameGate, turning: bool, now_ns: u64) bool {
@@ -708,6 +715,18 @@ test "FrameGate draws the first frame at once and at most one frame per display 
         try std.testing.expect(g.refresh(true, false, false, ns, refresh_ns) == .draw);
         try std.testing.expect(g.request(0));
     }
+}
+
+test "FrameGate gives the time of the present refresh to a paced frame and never steps back" {
+    var g: FrameGate = .{ .pending = true, .vsync_ns = 100 };
+    for ([_]u64{ 107, 111, 129 }, [_]u64{ 100, 110, 120 }) |now_ns, at| {
+        try std.testing.expectEqual(at, g.tick(now_ns, 10));
+    }
+    g.pending = false;
+    try std.testing.expectEqual(133, g.tick(133, 10));
+    g.pending = true;
+    try std.testing.expectEqual(133, g.tick(134, 10));
+    try std.testing.expectEqual(140, g.tick(141, 10));
 }
 
 test "FrameGate keeps frames coming at the bound when the display refresh is silent" {
