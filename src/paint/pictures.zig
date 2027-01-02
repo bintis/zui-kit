@@ -3,8 +3,7 @@
 const std = @import("std");
 const kit_options = @import("kit_options");
 const windows = @import("builtin").os.tag == .windows;
-const phone = @import("builtin").abi.isAndroid() or @import("builtin").os.tag == .ios;
-const direct = @import("builtin").os.tag == .linux and !phone;
+const direct = @import("builtin").os.tag == .linux and !blocks.phone;
 const map_flags: c_int = if (@import("builtin").os.tag == .linux) 0x8002 else 2;
 
 pub const formats = @import("formats.zig");
@@ -14,7 +13,7 @@ const Allocator = std.mem.Allocator;
 pub const pages = std.heap.page_allocator;
 
 pub const edge = 512;
-pub var compresses: std.atomic.Value(bool) = .init(!phone);
+pub var compresses: std.atomic.Value(bool) = .init(true);
 
 pub const Image = struct {
     width: u32,

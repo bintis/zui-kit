@@ -1,10 +1,15 @@
 // Copyright (c) 2026 Bintis@Xiryn
 // SPDX-License-Identifier: MIT
 const std = @import("std");
+const builtin = @import("builtin");
 
 pub const edge = 256;
 pub const head_bytes = 16;
-const mark = "BC7 ";
+pub const phone = builtin.abi.isAndroid() or builtin.os.tag == .ios;
+const Kind = enum { bc7, astc };
+const native: Kind = if (phone) .astc else .bc7;
+const mark = if (phone) "ASTC" else "BC7 ";
+const clear: u128 = if (phone) 0xffff_ffff_ffff_fdfc else 0;
 const small = 128;
 const Row = @Vector(16, f32);
 const Color = @Vector(4, f32);
@@ -65,9 +70,10 @@ pub const Coder = struct {
             return true;
         }
         for (0..across) |column| {
-            if (4 * column < c.size[0] and 4 * c.row < c.size[1]) {
-                c.out[c.to..][0..16].* = coded(texelsAt(c.pixels, c.size, column, c.row));
-            }
+            c.out[c.to..][0..16].* = if (4 * column < c.size[0] and 4 * c.row < c.size[1])
+                coded(native, texelsAt(c.pixels, c.size, column, c.row))
+            else
+                @bitCast(std.mem.nativeToLittle(u128, clear));
             c.to += 16;
         }
         c.row += 1;
@@ -103,7 +109,7 @@ fn texelsAt(pixels: []const u8, size: [2]u32, column: usize, row: usize) [4]Row 
     return .{ texels[0], texels[1], texels[2], texels[3] };
 }
 
-fn coded(texels: [4]Row) [16]u8 {
+fn coded(comptime kind: Kind, texels: [4]Row) [16]u8 {
     @setFloatMode(.optimized);
     var middle: [4]f32 = undefined;
     var away: [4]Row = undefined;
@@ -132,23 +138,30 @@ fn coded(texels: [4]Row) [16]u8 {
     const unit: f32 = if (long > 0) 1 / long else 0;
     var ends: [2]Color = undefined;
     for (&ends, [2]f32{ @reduce(.Min, along), @reduce(.Max, along) }) |*end, reach| {
-        end.* = rounded(@as(Color, middle) + way * @as(Color, @splat(reach * unit)));
+        end.* = rounded(kind, @as(Color, middle) + way * @as(Color, @splat(reach * unit)));
     }
     const span = ends[1] - ends[0];
     const square = @reduce(.Add, span * span);
-    const rate: f32 = if (square > 0) 15 / square else 0;
+    const last: u8 = if (kind == .bc7) 15 else 7;
+    const top: f32 = @floatFromInt(last);
+    const rate: f32 = if (square > 0) top / square else 0;
     const first: [4]f32 = ends[0];
     const step: [4]f32 = span;
     var place: Row = @splat(0);
     for (texels, first, step) |channel, from, reach| {
         place += (channel - @as(Row, @splat(from))) * @as(Row, @splat(reach * rate));
     }
-    const held = @min(@max(@round(place), @as(Row, @splat(0))), @as(Row, @splat(15)));
+    const held = @min(@max(@round(place), @as(Row, @splat(0))), @as(Row, @splat(top)));
     var steps: [16]u8 = @as(@Vector(16, u8), @intFromFloat(held));
-    if (steps[0] > 7) {
+    const turned = switch (kind) {
+        .bc7 => steps[0] > 7,
+        .astc => @reduce(.Add, span * Color{ 1, 1, 1, 0 }) < 0,
+    };
+    if (turned) {
         std.mem.swap(Color, &ends[0], &ends[1]);
-        for (&steps) |*value| value.* = 15 - value.*;
+        for (&steps) |*value| value.* = last - value.*;
     }
+    if (kind == .astc) return astcBits(ends, steps);
     var bits: u128 = 1 << 6;
     for (ends, 0..) |end, side| {
         const code: [4]u8 = @as(@Vector(4, u8), @intFromFloat(end));
@@ -164,11 +177,27 @@ fn coded(texels: [4]Row) [16]u8 {
     return @bitCast(std.mem.nativeToLittle(u128, bits));
 }
 
-fn rounded(value: Color) Color {
+fn astcBits(ends: [2]Color, steps: [16]u8) [16]u8 {
+    var bits: u128 = 0x53 | 8 << 13;
+    for (ends, 0..) |end, side| {
+        const code: [4]u8 = @as(@Vector(4, u8), @intFromFloat(end));
+        for (code[0..3], 0..) |value, k| {
+            bits |= @as(u128, value) << @intCast(17 + 16 * k + 8 * side);
+        }
+    }
+    for (steps, 0..) |value, n| {
+        const turned: u3 = @bitReverse(@as(u3, @intCast(value)));
+        bits |= @as(u128, turned) << @intCast(125 - 3 * n);
+    }
+    return @bitCast(std.mem.nativeToLittle(u128, bits));
+}
+
+fn rounded(comptime kind: Kind, value: Color) Color {
     @setFloatMode(.optimized);
     const none: Color = @splat(0);
     const two: Color = @splat(2);
     const held = @min(@max(value, none), @as(Color, @splat(255)));
+    if (kind == .astc) return @round(held);
     var best = held;
     var least: f32 = std.math.floatMax(f32);
     for ([2]Color{ @splat(0), @splat(1) }) |low| {
@@ -237,6 +266,52 @@ test "a gradient, a solid colour, an alpha edge and noise stay near their source
             sum += @floatFromInt(off * off);
         }
         try std.testing.expect(@sqrt(sum / source.len) <= mean);
+    }
+}
+
+test "an ASTC block of an opaque picture stays near its source and keeps the order of its ends" {
+    const Kinds = enum { gradient, solid, sides, noise };
+    var random: std.Random.DefaultPrng = .init(7);
+    for (
+        [_]Kinds{ .gradient, .solid, .sides, .noise },
+        [_]f64{ 1.5, 1, 1, 48 },
+        [_]u32{ 5, 1, 1, 255 },
+    ) |kind, mean, most| {
+        var sum: f64 = 0;
+        for (0..1024) |block| {
+            var source: [64]u8 = undefined;
+            for (0..16) |n| {
+                const x: u8 = @intCast(4 * (block % 32) + n % 4);
+                const y: u8 = @intCast(4 * (block / 32) + n / 4);
+                source[4 * n ..][0..4].* = switch (kind) {
+                    .gradient => .{ x * 2, y * 2, x + y, 255 },
+                    .solid => .{ 13, 200, 77, 255 },
+                    .sides => if (x + y < 61) .{ 180, 90, 30, 255 } else .{ 20, 40, 200, 255 },
+                    .noise => .{ random.random().int(u8), random.random().int(u8), x, 255 },
+                };
+            }
+            const code = coded(.astc, texelsAt(&source, .{ 4, 4 }, 0, 0));
+            const bits = std.mem.readInt(u128, &code, .little);
+            try std.testing.expectEqual(0x10053, bits & 0x1ffff);
+            var ends: [2][3]u32 = undefined;
+            var sums: [2]u32 = @splat(0);
+            for (&ends, &sums, 0..) |*end, *total, side| for (end, 0..) |*value, k| {
+                value.* = @as(u8, @truncate(bits >> @intCast(17 + 16 * k + 8 * side)));
+                total.* += value.*;
+            };
+            try std.testing.expect(sums[0] <= sums[1]);
+            for (0..16) |n| {
+                const step: u3 = @bitReverse(@as(u3, @truncate(bits >> @intCast(125 - 3 * n))));
+                const weight = [8]u32{ 0, 9, 18, 27, 37, 46, 55, 64 }[step];
+                for (ends[0], ends[1], source[4 * n ..][0..3]) |a, b, wanted| {
+                    const shown = (a * 257 * (64 - weight) + b * 257 * weight + 32) >> 14;
+                    const off = @as(i32, @intCast(shown)) - wanted;
+                    try std.testing.expect(@abs(off) <= most);
+                    sum += @floatFromInt(off * off);
+                }
+            }
+        }
+        try std.testing.expect(@sqrt(sum / (1024 * 64)) <= mean);
     }
 }
 
