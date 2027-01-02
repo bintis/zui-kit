@@ -234,11 +234,11 @@ fn decoded(code: [16]u8) [16][4]u8 {
 }
 
 test "a gradient, a solid colour, an alpha edge and noise stay near their source" {
-    const Kind = enum { gradient, solid, alpha, noise };
+    const Pattern = enum { gradient, solid, alpha, noise };
     const shape = Shape.of(small, small) orelse return error.TestUnexpectedResult;
     var random: std.Random.DefaultPrng = .init(7);
     for (
-        [_]Kind{ .gradient, .solid, .alpha, .noise },
+        [_]Pattern{ .gradient, .solid, .alpha, .noise },
         [_]f64{ 1.5, 1, 1, 48 },
         [_]u32{ 5, 1, 2, 255 },
     ) |kind, mean, most| {
@@ -302,7 +302,7 @@ test "an ASTC block of an opaque picture stays near its source and keeps the ord
             try std.testing.expect(sums[0] <= sums[1]);
             for (0..16) |n| {
                 const step: u3 = @bitReverse(@as(u3, @truncate(bits >> @intCast(125 - 3 * n))));
-                const weight = [8]u32{ 0, 9, 18, 27, 37, 46, 55, 64 }[step];
+                const weight = ([8]u32{ 0, 9, 18, 27, 37, 46, 55, 64 })[step];
                 for (ends[0], ends[1], source[4 * n ..][0..3]) |a, b, wanted| {
                     const shown = (a * 257 * (64 - weight) + b * 257 * weight + 32) >> 14;
                     const off = @as(i32, @intCast(shown)) - wanted;
