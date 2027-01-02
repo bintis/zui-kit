@@ -32,6 +32,7 @@ pub const State = struct {
     primary: ?u32 = null,
     mode: Mode = .idle,
     axis: u1 = 0,
+    slide: ?u1 = null,
     from: ?root.Ref = null,
     speed: f32 = 0,
     moved_ns: u64 = 0,
@@ -108,9 +109,15 @@ fn down(i: *Interact, arena: Allocator, id: u32, at: [2]f32, now_ns: u64) bool {
         }
     }
     s.mode = .tap;
-    ptr.press(i, arena, pointer(at, 1));
+    s.slide = if (i.hit(at)) |h| ptr.rangeAxis(i, h) else null;
+    if (s.slide == null) {
+        ptr.press(i, arena, pointer(at, 1));
+        arm(i);
+    } else {
+        i.point = at;
+        i.down = true;
+    }
     if (i.down) if (i.hit(at)) |h| ptr.seize(i, h);
-    arm(i);
     return false;
 }
 
@@ -136,8 +143,14 @@ fn claim(i: *Interact, arena: Allocator, c: Contact, now_ns: u64) bool {
     const axis = gesture.lock(d) orelse return false;
     disarm(i);
     s.axis = @intFromEnum(axis);
-    if (s.axis == 1 and d[1] > 0) if (sheetOf(i, c.start)) |sh| return grabSheet(i, sh, c, now_ns);
-    const h = scroller(i, c.start, s.axis) orelse {
+    const slides = s.mode == .tap and s.slide == s.axis;
+    if (slides) {
+        ptr.cancel(i);
+        ptr.press(i, arena, pointer(c.start, 1));
+    } else if (s.axis == 1 and d[1] > 0) {
+        if (sheetOf(i, c.start)) |sh| return grabSheet(i, sh, c, now_ns);
+    }
+    const h = (if (slides) null else scroller(i, c.start, s.axis)) orelse {
         if (s.mode == .caught) {
             s.mode = .spent;
             return false;
@@ -178,6 +191,7 @@ fn up(i: *Interact, arena: Allocator, id: u32, end: [2]f32, now_ns: u64) bool {
     defer i.assign(&s.from, 0, null);
     switch (mode) {
         .tap, .drag => {
+            if (mode == .tap and s.slide != null) ptr.press(i, arena, pointer(c.start, 1));
             ptr.release(i, arena, pointer(c.at, 1));
             i.setHover(null);
         },
@@ -575,6 +589,35 @@ test "a long touch sends the secondary action and a cancel drops the press" {
     hold(r.i);
     _ = r.touch(4, .up, .{ 50, 20 }, 720);
     try std.testing.expectEqualStrings("", r.probe.sent);
+}
+
+test "a touch on a slider scrolls across it, slides along it and sets it on a tap" {
+    var r: Rig = undefined;
+    try r.open();
+    defer r.close();
+    r.list[0].widget = .{ .gesture = .{ .pointer = true, .swipe = .{ .take = .x } } };
+    r.list[1].widget = fixtures.slider();
+    const value = &r.list[1].widget.range.value;
+    _ = r.touch(1, .down, .{ 50, 30 }, 0);
+    try std.testing.expect(r.i.touch.timer == null and r.i.press == null);
+    _ = r.touch(1, .move, .{ 50, 10 }, 20);
+    try std.testing.expectEqual(Mode.scroll, r.i.touch.mode);
+    _ = r.touch(1, .up, .{ 50, 10 }, 500);
+    try std.testing.expectEqual(20, r.entry().scroll[1]);
+    try std.testing.expectEqual(0, value.*);
+    try std.testing.expectEqualStrings("", r.probe.sent);
+    _ = r.touch(1, .down, .{ 20, 20 }, 1000);
+    _ = r.touch(1, .move, .{ 50, 22 }, 1020);
+    try std.testing.expectEqual(Mode.drag, r.i.touch.mode);
+    try std.testing.expectApproxEqAbs(0.5, value.*, 0.001);
+    try std.testing.expectEqualStrings("row", r.probe.sent);
+    _ = r.touch(1, .up, .{ 50, 22 }, 1040);
+    _ = r.touch(1, .down, .{ 7, 20 }, 2000);
+    try std.testing.expectApproxEqAbs(0.5, value.*, 0.001);
+    _ = r.touch(1, .up, .{ 7, 20 }, 2010);
+    try std.testing.expectApproxEqAbs(0, value.*, 0.001);
+    try std.testing.expectEqual(20, r.entry().scroll[1]);
+    try std.testing.expect(r.i.press == null and !r.i.down);
 }
 
 test "a second contact is tracked by its identifier and drops the press of the first" {
