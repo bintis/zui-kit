@@ -606,7 +606,8 @@ pub const Window = struct {
                     w.background = true;
                     w.frames = .{};
                     w.sink.event(w.sink.context, event);
-                    return w.sink.event(w.sink.context, .{ .surface = null });
+                    w.sink.event(w.sink.context, .{ .surface = null });
+                    return send(void, w.layer, "setDrawableSize:", .{Point{ .x = 1, .y = 1 }});
                 },
                 .foreground => {
                     if (!w.background) return;
