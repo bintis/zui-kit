@@ -428,7 +428,14 @@ pub const Window = struct {
     pub fn requestFrame(win: *Window, delay_ms: u64) void {
         if (win.hidden or win.native == null) return;
         const wait_ms = if (win.draw_now) 0 else delay_ms;
-        if (win.frames.request(wait_ms)) win.events.arm(win.timer.?, wait_ms);
+        const asks = win.frames.request(wait_ms) or (win.draw_now and win.frames.blank);
+        if (asks) win.events.arm(win.timer.?, wait_ms);
+    }
+
+    pub fn periodNs(_: *const Window) u64 {
+        const s = hold();
+        defer unhold(s);
+        return s.period_ns;
     }
 
     pub fn presented(win: *Window, drawn: bool) void {
@@ -566,6 +573,7 @@ pub const Window = struct {
         const shown = !win.hidden and win.native != null;
         const paced = shown and win.choreographer != null;
         const now = win.events.now();
+        const posted = due == null and win.frames.pending;
         const step = win.frames.refresh(due == null, paced, win.draw_now, due orelse now, period);
         if (step == .idle) return;
         win.frames.cb_ns = shared.cb_ns.load(.acquire);
@@ -573,7 +581,8 @@ pub const Window = struct {
         win.frames.cb_cpu_ns = shared.cb_cpu.load(.acquire);
         win.draw_now = false;
         if (!shown) return;
-        if (win.choreographer) |known| AChoreographer_postFrameCallback64(known, &onRefresh, null);
+        const post = if (posted) null else win.choreographer;
+        if (post) |known| AChoreographer_postFrameCallback64(known, &onRefresh, null);
         if (win.frames.pending) win.events.arm(win.timer.?, win.frames.wait(bound_ms));
         if (step == .draw) win.emit(.{ .frame = now });
     }
