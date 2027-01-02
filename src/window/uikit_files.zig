@@ -26,6 +26,7 @@ pub fn ask(what: api.Ask, text: []const u8) void {
     if (pthread_main_np() == 0) return uikit.onMain(ask, .{ what, text });
     const w = uikit.current() orelse return;
     if (what == .link) return openLink(w, text);
+    if (what == .local_network) return;
     _ = std.DynLib.open(type_library) catch return w.emit(.{ .refused = .file });
     if (save_name != null) send(void, save_name, "release", .{});
     save_name = if (what == .save) string(std.fs.path.basename(text)) else null;
