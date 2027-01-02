@@ -1096,6 +1096,7 @@ pub const Driver = struct {
             });
         }
         d.interact.setScenes(scenes.items);
+        d.interact.reveal();
         d.painter.theme = style.theme;
         d.painter.look = look;
         d.coverBelow();

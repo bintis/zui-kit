@@ -642,6 +642,7 @@ pub const Interact = struct {
     pub const readAhead = dmg.readAhead;
     pub const heldDown = dmg.heldDown;
     pub const keepAsks = dmg.keepAsks;
+    pub const reveal = ted.reveal;
     pub const shortcut = kbd.shortcut;
     pub const cycle = kbd.cycle;
 
@@ -738,7 +739,7 @@ pub const Interact = struct {
                 grows = list[up].style.focus_width != null;
             }
         }
-        if (grows) i.redraw() else i.repaint();
+        if (grows or i.ed.met.h > 0) i.redraw() else i.repaint();
         if (i.focus_ref) |r| i.gpa.free(r.id);
         i.focus_ref = next;
         ted.enter(i);
