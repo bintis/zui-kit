@@ -162,7 +162,7 @@ extern fn ASensorEventQueue_getEvents(
 ) isize;
 
 const event_key = 1;
-const key_back = 4;
+pub const key_back = 4;
 const event_motion = 2;
 const tool_mouse = 3;
 const axis_vscroll = 9;

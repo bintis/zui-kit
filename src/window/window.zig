@@ -83,6 +83,10 @@ pub const Modifiers = bitpack struct(u8) {
     shift: bool = false, ctrl: bool = false, alt: bool = false, super: bool = false, _: u4 = 0 };
 pub const Pointer = struct { x: f32, y: f32, button: u32 = 0, modifiers: Modifiers = .{} };
 pub const side_keys = [2]u32{ 0x1008ff26, 0x1008ff27 };
+pub const back_code: ?u32 = if (builtin.abi.isAndroid())
+    @import("android.zig").key_back
+else
+    null;
 pub const Scroll = struct {
     x: f32,
     y: f32,
