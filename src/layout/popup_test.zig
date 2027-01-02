@@ -4,6 +4,7 @@ const std = @import("std");
 const types = @import("../types.zig");
 const units = @import("../units.zig");
 const layout = @import("layout.zig");
+const list = @import("list.zig");
 const fixtures = @import("../fixtures.zig");
 
 test "a popup pinned to the right of a bar button opens above it, ends at its right edge, fits" {
@@ -362,4 +363,51 @@ test "a sheet taller than the space shows whole above the bottom inset and scrol
     try std.testing.expectEqual(got.panel, got.clip.overlap(got.panel));
     try fixtures.expectRect(.{ .x = 8, .y = 838 - h, .w = 386, .h = h - 12 }, got.view);
     try std.testing.expectApproxEqAbs(got.view.y + got.view.h, got.last.y + got.last.h, 0.01);
+}
+
+test "a phone scene at rest keeps its layout, only the scene of a pulled sheet gets a new one" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const l = try layout.Layout.open(std.testing.allocator, undefined);
+    defer l.close();
+    l.screen = .{ .w = 360, .h = 780 };
+    l.touch = .{ .popups = .sheet, .min_press_pt = 44, .hover = false };
+    const frame: types.Style = .{ .width = 360, .height = 780, .drag_close = true };
+    const pinned: types.Style = .{ .inset = .{ 0, 0, null, null } };
+    const line: types.Style = .{ .full_width = true, .height = 34 };
+    const Case = struct { open: bool, key: []const u8, moved: ?usize };
+    const cases = [_]Case{
+        .{ .open = true, .key = "pop", .moved = 1 },
+        .{ .open = false, .key = "page", .moved = 0 },
+        .{ .open = false, .key = "other", .moved = null },
+    };
+    for (cases, 1..) |case, scene| {
+        var all = [_]types.Node{
+            fixtures.node("page", .container, &frame),
+            fixtures.node("pop", fixtures.popup(case.open), &pinned),
+            fixtures.node("row", .container, &line),
+        };
+        for (&all, [_]u32{ types.none, 0, 1 }) |*n, up| n.end, n.parent = .{ 3, up };
+        const id: u32 = @intCast(scene);
+        const task: layout.Arrange =
+            .{ .scene = id, .list = &all, .area = l.screen, .now_ns = 0 };
+        const rest = l.arrange(arena.allocator(), task);
+        const base = list.settled(l, id, &all, rest).base;
+        try std.testing.expect(base != 0);
+        try std.testing.expectEqual(base, list.settled(l, id, &all, rest).base);
+        l.sheet.open(100);
+        l.sheet.key = layout.hash(0, case.key);
+        l.sheet.drag(30);
+        const at = case.moved orelse {
+            try std.testing.expectEqual(base, list.settled(l, id, &all, rest).base);
+            continue;
+        };
+        try std.testing.expect(base != list.settled(l, id, &all, rest).base);
+        const down = l.arrange(arena.allocator(), task);
+        try std.testing.expectEqual(rest[at].rect.y + 30, down[at].rect.y);
+        const held = list.settled(l, id, &all, down).base;
+        try std.testing.expect(held != 0);
+        l.sheet.close();
+        try std.testing.expect(held != list.settled(l, id, &all, down).base);
+    }
 }

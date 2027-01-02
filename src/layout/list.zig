@@ -810,8 +810,7 @@ pub fn settled(
     boxes: []const layout.Box,
 ) Settled {
     const sc = l.scenes.getPtr(scene) orelse return .{};
-    const pulled = l.touch.popups == .sheet or l.pointed.scene == scene;
-    if (pulled or nodes.len != boxes.len) return .{};
+    if (l.pointed.scene == scene or nodes.len != boxes.len) return .{};
     const now = @as(f64, @floatFromInt(units.clock(.MONOTONIC))) / 1e6;
     var rolls = false;
     var lit: u64 = 0;
@@ -841,11 +840,14 @@ pub fn settled(
         still = still and !enters and !s.hover.active;
     }
     var fonts: u32 = 0;
+    var pull: f32 = 0;
     var c: layout.Ctx = undefined;
     c.sc, c.all, c.hover = .{ sc, nodes, hoverOf(l, scene, nodes) };
     sc.hover = c.hover;
     for (nodes, boxes, 0..) |*node, *box, n| {
         if (node.widget == .custom and node.widget.custom.measure != null) return .{};
+        const held = node.style.drag_close and l.sheet.key == layout.hash(0, node.id);
+        if (held or (node.widget == .popup and node.widget.popup.open)) pull = l.sheet.shift;
         if (sideOpen(&c, @intCast(n))) |on| lit = layout.hash(lit, std.mem.asBytes(&on));
         if (node.style.motion) |m| if (m.hover) |*h| if (c.hovered(@intCast(n), h.ancestor)) {
             lit = layout.hash(lit, std.mem.asBytes(&n));
@@ -854,11 +856,12 @@ pub fn settled(
         fonts = l.texts.revision;
         l.texts.touch(box.text);
     }
-    const flags = [_]u32{ @intFromBool(l.reduced), @intFromBool(l.touch.hover) };
-    const marks = [_]u32{ sc.tick, sc.wide, fonts, @backingInt(l.table) } ++ flags;
+    const touch = [_]u32{ @backingInt(l.touch.popups), @intFromBool(l.touch.hover) };
+    const flags = [_]u32{ @backingInt(l.table), @intFromBool(l.reduced) } ++ touch;
+    const marks = [_]u32{ sc.tick, sc.wide, fonts } ++ flags;
     const r = l.screen;
     const sizes = l.safeInsets() ++ l.insets ++ l.grid ++
-        [_]f32{ r.x, r.y, r.w, r.h, l.zoom, l.scale, l.touch.min_press_pt };
+        [_]f32{ r.x, r.y, r.w, r.h, l.zoom, l.scale, l.touch.min_press_pt, pull };
     var sum = layout.hash(layout.hash(0, std.mem.asBytes(&marks)), std.mem.asBytes(&sizes));
     sum = layout.hash(sum, if (l.focus.scene == scene) l.focus.id else "");
     const base = sum | 1;
