@@ -7,6 +7,8 @@ const unicode = @import("unicode");
 const types = @import("../types.zig");
 const units = @import("../units.zig");
 const window = @import("../window/window.zig");
+const tokens = @import("../tokens.zig");
+const layout = @import("../layout/layout.zig");
 const controls = @import("../layout/controls.zig");
 pub const history = @import("history.zig");
 pub const History = history.History;
@@ -34,6 +36,8 @@ pub const Edit = struct {
     sent: [8]u64 = undefined,
     sent_len: u8 = 0,
     sprung: u64 = 0,
+    line: root.Rect = .{},
+    met: struct { id: u64 = 0, h: f32 = 0 } = .{},
     ctl: controls.Edit = undefined,
 
     pub fn deinit(e: *Edit, gpa: Allocator) void {
@@ -138,7 +142,8 @@ fn syncInput(i: *Interact) void {
         ed.scroll_y = controls.caretScrollY(ed.scroll_y, c.y, c.h, g.rect.h, ch);
     } else ed.scroll_y = 0;
     const zoom: @Vector(4, f32) = @splat(i.painter.zoom);
-    const box = zoom * @Vector(4, f32){ g.rect.x + c.x, g.rect.y + c.y - ed.scroll_y, c.w, c.h };
+    ed.line = .{ .x = g.rect.x + c.x, .y = g.rect.y + c.y - ed.scroll_y, .w = c.w, .h = c.h };
+    const box = zoom * @Vector(4, f32){ ed.line.x, ed.line.y, ed.line.w, ed.line.h };
     const caret: root.Rect = .{ .x = box[0], .y = box[1], .w = box[2], .h = box[3] };
     i.win.setTextInput(.{
         .text = text,
@@ -147,6 +152,38 @@ fn syncInput(i: *Interact) void {
         .caret = caret,
         .kind = kind,
     });
+}
+
+pub fn reveal(i: *Interact) void {
+    const last = i.ed.met;
+    i.ed.met = .{};
+    const h = current(i) orelse return;
+    const sc = i.scenes[h.s];
+    const l = i.layout;
+    const wide: u64 = @intFromFloat(l.screen.w);
+    i.ed.met = .{ .id = std.hash.Wyhash.hash(sc.id, sc.list[h.n].id) +% wide, .h = l.keyboard.h };
+    const met = i.ed.met;
+    if (met.h == 0 or (met.id == last.id and met.h <= last.h)) return;
+    const now_ns = units.clock(.MONOTONIC);
+    const gap = tokens.space.s2;
+    var n = h.n;
+    var slid: f32 = 0;
+    while (sc.list[n].parent != types.none and sc.list[n].widget != .popup) {
+        n = sc.list[n].parent;
+        const e = l.find(sc.id, sc.list[n].id) orelse continue;
+        const seen = sc.boxes[n].rect;
+        const tall = if (n == 0) @min(seen.h, l.keyboard.y - seen.y) else seen.h;
+        if (e.limit[1] <= 0 or tall <= 0) continue;
+        layout.current(e, @as(f64, @floatFromInt(now_ns)) / 1e6);
+        const field = sc.boxes[h.n].rect;
+        const spot = if (field.h + 2 * gap <= tall) field else i.ed.line;
+        const at = spot.y + slid - gap - seen.y + e.base[1];
+        const whole = tall + e.limit[1];
+        const to = controls.caretScrollY(e.scroll[1], at, spot.h + 2 * gap, tall, whole);
+        slid += e.base[1] - to;
+        if (to != e.scroll[1]) l.scrollTo(sc.id, sc.list[n].id, .{ e.scroll[0], to }, now_ns);
+    }
+    if (l.stale) i.redraw();
 }
 
 pub fn enter(i: *Interact) void {
@@ -808,6 +845,54 @@ test "an older answer keeps the newer letters and a text of the host wins" {
         try std.testing.expect(i.takeArrival());
         try std.testing.expectEqual(answered, i.stale);
         try std.testing.expectEqual(1, i.ed.caret);
+    }
+}
+
+test "the keyboard brings the focused field into view, a taller one again, a scroll stays" {
+    const gpa = std.testing.allocator;
+    var l: layout.Layout = .{ .gpa = gpa, .texts = undefined };
+    defer {
+        l.scenes.getPtr(1).?.map.deinit(gpa);
+        l.scenes.deinit(gpa);
+        l.motions.deinit(gpa);
+    }
+    try l.scenes.put(gpa, 1, .{});
+    try l.scenes.getPtr(1).?.map.put(gpa, std.hash.Wyhash.hash(0, "page"), .{
+        .limit = .{ 0, 200 },
+        .view = .{ 100, 100 },
+        .reach = .{ .{ 0, 0 }, .{ 0, 200 } },
+        .tags = .{ 1, 2 },
+    });
+    const page: types.Style = .{ .scroll_y = true };
+    var list = [_]Node{
+        fixtures.node("page", .container, &page),
+        fixtures.node("field", fixtures.input(""), &fixtures.plain),
+    };
+    list[0].end = 2;
+    list[1].parent, list[1].end = .{ 0, 2 };
+    var boxes = [_]root.Box{ fixtures.box(0, 0, 100, 100, 0), fixtures.box(0, 150, 100, 30, 0) };
+    const scenes = [_]root.Scene{.{ .id = 1, .list = &list, .boxes = &boxes }};
+    var i = fixtures.interact(gpa, .{ .layout = &l, .scenes = &scenes });
+    defer i.assign(&i.focus_ref, 0, null);
+    i.assign(&i.focus_ref, 1, "field");
+    i.ed.line = .{ .y = 200, .w = 1, .h = 20 };
+    const e = l.find(1, "page").?;
+    const steps = [_]struct { keyboard: f32, top: f32 = 100, tall: f32 = 30, want: f32 }{
+        .{ .keyboard = 0, .want = 0 },
+        .{ .keyboard = 40, .want = 88 },
+        .{ .keyboard = 40, .want = 0 },
+        .{ .keyboard = 30, .want = 0 },
+        .{ .keyboard = 50, .want = 88 },
+        .{ .keyboard = 0, .want = 0 },
+        .{ .keyboard = 50, .tall = 150, .want = 128 },
+        .{ .keyboard = 60, .top = 60, .want = 128 },
+    };
+    for (steps) |step| {
+        e.scroll[1] = 0;
+        l.keyboard = .{ .y = step.top, .w = 100, .h = step.keyboard };
+        boxes[1].rect.h = step.tall;
+        reveal(&i);
+        try std.testing.expectEqual(step.want, e.scroll[1]);
     }
 }
 
