@@ -11,12 +11,20 @@ const text_type = "Ljava/lang/String;";
 const show_type = "(" ++ text_type ++ text_type ++ text_type ++ text_type ++ "IJJJF)V";
 const natives = [_]android.Native{
     .{ .name = "command", .signature = "(JJ)V", .function = @ptrCast(&onCommand) },
+    .{ .name = "heard", .signature = "(I)V", .function = @ptrCast(&onHeard) },
 };
 
-const Target = struct { vm: android.Vm, class: *anyopaque, method: *anyopaque };
+const CallBoolean = *const fn (Env, ?*anyopaque, ?*anyopaque, [*]const Value) callconv(.c) u8;
+const Target = struct {
+    vm: android.Vm,
+    class: *anyopaque,
+    method: *anyopaque,
+    claim: *anyopaque,
+};
 
 var target: ?Target = null;
 pub var command: ?*const fn (i64, i64) void = null;
+pub var heard: ?*const fn (i32) void = null;
 
 pub fn adopt(env: Env, activity: *android.Activity, kit: *anyopaque) void {
     if (target != null) return;
@@ -25,24 +33,42 @@ pub fn adopt(env: Env, activity: *android.Activity, kit: *anyopaque) void {
     const give = find(env, kit, "media", "()Ljava/lang/Class;") orelse return;
     const object = activity.clazz orelse return;
     const local = jni(env, 36, android.Make)(env, object, give, &[_]Value{}) orelse return;
-    const method = jni(env, 113, android.Method)(env, local, "show", show_type) orelse return;
+    const named = jni(env, 113, android.Method);
+    const method = named(env, local, "show", show_type) orelse return;
+    const claim = named(env, local, "focus", "(Z)Z") orelse return;
     if (jni(env, 215, android.Register)(env, local, &natives, natives.len) != 0) return;
     const class = jni(env, 21, android.Object)(env, local) orelse return;
-    target = .{ .vm = vm, .class = class, .method = method };
+    target = .{ .vm = vm, .class = class, .method = method, .claim = claim };
+}
+
+fn enter(known: Target) ?Env {
+    var attached: ?Env = null;
+    const status = android.invoke(known.vm, 4, android.Attach)(known.vm, &attached, null);
+    return if (status == 0) attached else null;
+}
+
+fn leave(known: Target, env: Env) void {
+    if (jni(env, 228, android.Check)(env) != 0) {
+        jni(env, 16, android.Clear)(env);
+        jni(env, 17, android.Clear)(env);
+    }
+    _ = android.invoke(known.vm, 5, android.Detach)(known.vm);
+}
+
+pub fn focus(on: bool) bool {
+    const known = target orelse return true;
+    const env = enter(known) orelse return false;
+    defer leave(known, env);
+    const asked = [_]Value{.{ .i = @intFromBool(on) }};
+    return jni(env, 119, CallBoolean)(env, known.class, known.claim, &asked) != 0;
 }
 
 pub fn show(texts: [4][]const u8, state: i32, actions: i64, times: [2]i64, rate: f32) void {
     const known = target orelse return;
     var arena: std.heap.ArenaAllocator = .init(std.heap.c_allocator);
     defer arena.deinit();
-    var attached: ?Env = null;
-    if (android.invoke(known.vm, 4, android.Attach)(known.vm, &attached, null) != 0) return;
-    defer _ = android.invoke(known.vm, 5, android.Detach)(known.vm);
-    const env = attached orelse return;
-    defer if (jni(env, 228, android.Check)(env) != 0) {
-        jni(env, 16, android.Clear)(env);
-        jni(env, 17, android.Clear)(env);
-    };
+    const env = enter(known) orelse return;
+    defer leave(known, env);
     var values: [9]Value = undefined;
     for (texts, values[0..4]) |text, *value| {
         const units = std.unicode.utf8ToUtf16LeAlloc(arena.allocator(), text) catch return;
@@ -55,6 +81,10 @@ pub fn show(texts: [4][]const u8, state: i32, actions: i64, times: [2]i64, rate:
     values[7] = .{ .j = times[1] };
     values[8] = .{ .f = rate };
     jni(env, 143, android.CallVoid)(env, known.class, known.method, &values);
+}
+
+fn onHeard(_: Env, _: ?*anyopaque, change: i32) callconv(.c) void {
+    if (heard) |tell| tell(change);
 }
 
 fn onCommand(_: Env, _: ?*anyopaque, action: i64, position: i64) callconv(.c) void {
