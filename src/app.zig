@@ -256,6 +256,8 @@ pub const Driver = struct {
         shown.trace = options.trace;
         d.window = try window.Window.open(gpa, events, shown, sink);
         errdefer d.window.close();
+        const cpu = units.clock(.THREAD_CPUTIME_ID);
+        if (window.phone) d.show = .{ units.clock(.MONOTONIC), cpu, units.faults(.thread) };
         try events.watch(&d.wake_watcher, d.wake.fd, .read, .init(d, decodeStep));
     }
 
@@ -1034,6 +1036,7 @@ pub const Driver = struct {
             return d.settle(d.interact.paint(), begun, ns);
         }
         if (!d.arrange(style, ns)) return;
+        if (window.phone and !d.reported and i.scenes.len == 0) return d.window.presented(false);
         if (pointer.parks(i) and !d.arrange(style, ns)) return;
         const rested = composes and d.wide_ns == i.input_ns and i.hover_ns == 0;
         if (d.widened and rested and (i.stale or i.wanting)) {
@@ -1303,9 +1306,11 @@ pub const Driver = struct {
     }
 
     fn openModules(d: *Driver) paint.Error!void {
+        const from_ns = units.clock(.MONOTONIC);
         d.painter = try paint.Painter.open(d.gpa, d.trace, d.window);
         errdefer d.painter.close();
         d.painter.zoom = d.zoom;
+        const gpu_ns = units.clock(.MONOTONIC);
         d.text = try text_module.Text.open(d.gpa, d.painter);
         errdefer d.text.close();
         if (d.decoder) |q| if (q.events != null and q.data != null) {
@@ -1329,6 +1334,11 @@ pub const Driver = struct {
         d.rest();
         while (d.rest_step != 0) d.rest();
         d.interact.input_ns = units.clock(.MONOTONIC);
+        log.info("window modules open at {d} ns: GPU {d} us, text and layout {d} us", .{
+            from_ns,
+            (gpu_ns - from_ns) / std.time.ns_per_us,
+            (d.interact.input_ns - gpu_ns) / std.time.ns_per_us,
+        });
         if (d.host.ready) |f| f(d.host.context);
     }
 
