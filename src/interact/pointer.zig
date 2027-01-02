@@ -948,8 +948,8 @@ pub fn scrollFrom(i: *Interact, from: Hit, delta: [2]f32, step: ?[2]f32) bool {
             flow.settled(i, sc, h.n, delta[0], lines)
         else
             delta;
-        const turn = if (rolls and step != null) [2]f32{ 0, 0 } else step;
-        if (scrolls and i.layout.scrollBy(sc.id, node.id, by, turn, units.clock(.MONOTONIC))) {
+        const rest = if (rolls and step != null) [2]f32{ 0, 0 } else step;
+        if (scrolls and i.layout.scrollBy(sc.id, node.id, by, rest, units.clock(.MONOTONIC))) {
             i.arrival = i.arrival or rolls;
             i.follow();
             i.setHover(i.slotOf(h));
