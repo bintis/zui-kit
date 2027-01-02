@@ -642,7 +642,11 @@ pub const Ctx = struct {
             if (k[0] == aw or (w < k[0] and w <= aw and c.hugs(i))) return m.sizes[j];
         };
         const least = c.l.touch.min_press_pt / c.l.zoom;
-        const r = controls.pressFloor(&c.all[i], c.measure(i, aw, ah), least);
+        var r = controls.pressFloor(&c.all[i], c.measure(i, aw, ah), least);
+        const s = c.all[i].style;
+        if (s.row and s.height != null and r[1] < least) for (c.kids(i)) |kid| {
+            r[1] = @max(r[1], controls.pressFloor(&c.all[kid], .{ 0, 0 }, least)[1]);
+        };
         m.keys[m.n % 4] = .{ aw, bh };
         m.sizes[m.n % 4] = r;
         m.n +%= 1;
@@ -697,7 +701,10 @@ pub const Ctx = struct {
         const lead = if ((s.paint orelse &plain).symbol != null) tokens.size.lead_room else 0;
         const chrome: ?f32 = switch (n.widget) {
             .text => 0,
-            .button, .file_picker => tokens.size.button_chrome + if (draw) lead else 0,
+            .button, .file_picker => if (draw and lead > 0 and c.l.touch.min_press_pt > 0)
+                lead + tokens.space.s1
+            else
+                tokens.size.button_chrome + if (draw) lead else 0,
             .choice => tokens.size.button_chrome + lead,
             .toggle => tokens.size.toggle_chrome,
             else => null,

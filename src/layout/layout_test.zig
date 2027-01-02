@@ -1772,6 +1772,31 @@ test "a button keeps min_press_pt over zoom as its least width and height at eve
     }
 }
 
+test "a row with a lower fixed height takes min_press_pt from its controls and centres them" {
+    const bar: types.Style = .{ .row = true, .center = true, .width = 200, .height = 28 };
+    const mark: types.Style = .{ .width = 16, .height = 16 };
+    for ([_]f32{ 0, 44 }, [_]f32{ 28, 44 }) |floor, want| {
+        var l: Layout = .{ .gpa = std.testing.allocator, .texts = undefined };
+        defer dropScenes(&l);
+        l.touch = .{ .min_press_pt = floor };
+        var all = [_]Node{
+            fixtures.node("page", .container, &fixtures.plain),
+            fixtures.node("bar", .container, &bar),
+            fixtures.node("mark", .container, &mark),
+            fixtures.button("go"),
+        };
+        adopt(&all);
+        all[1].end = 4;
+        all[2].parent, all[3].parent = .{ 1, 1 };
+        var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+        defer arena.deinit();
+        const boxes = arranged(&l, arena.allocator(), &all);
+        try std.testing.expectEqual(want, boxes[1].rect.h);
+        try std.testing.expectEqual((want - 16) / 2, boxes[2].rect.y);
+        if (floor > 0) try std.testing.expectEqual(boxes[1].rect.y, boxes[3].rect.y);
+    }
+}
+
 test "a toggle keeps its painted size and gets min_press_pt as its press area" {
     const bar: types.Style = .{ .row = true };
     const off: types.Widget = .{ .toggle = .{ .label = "", .checked = false } };
