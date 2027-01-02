@@ -268,7 +268,7 @@ pub const Search = struct {
             if (c.FT_New_Face(s.library, path, index, &ft) != 0) return best;
             defer _ = c.FT_Done_Face(ft);
             count = ft.*.num_faces;
-            if (c.FT_Get_Char_Index(ft, s.scalar) == 0) continue;
+            if (c.FT_Get_Char_Index(ft, s.scalar) == 0 or bare(ft)) continue;
             const family = if (ft.*.family_name != null) std.mem.span(ft.*.family_name) else "";
             if (listed(s.wanted, family)) return 0;
             best = 1;
@@ -602,6 +602,8 @@ pub const Fonts = struct {
                 _ = c.FT_Done_Face(ft);
                 return err;
             };
+            const face = &f.faces.items[face_index];
+            if (face.han) face.outline = outlined(c.hb_font_get_face(font), 0);
             const is_italic = (ft.*.style_flags & 1) != 0;
             const is_bold = (ft.*.style_flags & 2) != 0;
             const take_owned = if (!stored.*) owned_bytes else null;
@@ -926,15 +928,19 @@ pub const Fonts = struct {
         const font = instanced(hb_face, entry.index);
         var glyph: c.hb_codepoint_t = 0;
         const han = c.hb_font_get_nominal_glyph(font, 0x4E00, &glyph) != 0;
-        const outline = if (han and drawable(hb_face)) instanced(hb_face, entry.index) else null;
-        if (outline) |drawn| c.hb_font_make_immutable(drawn);
+        const outline = if (han) outlined(hb_face, entry.index) else null;
         c.hb_face_destroy(hb_face);
         c.hb_blob_destroy(blob);
         if (units.meter.on) f.harfbuzz += units.heapInUse() - before;
         var ft: c.FT_Face = null;
         if (outline == null) {
             units.note("face_opens");
-            if (c.FT_New_Memory_Face(f.library, bytes, @intCast(length), entry.index, &ft) != 0) {
+            const size: c.FT_Long = @intCast(length);
+            const made = c.FT_New_Memory_Face(f.library, bytes, size, entry.index, &ft) == 0;
+            const blank = sweeps and made and bare(ft);
+            if (blank) std.log.scoped(.fonts).info("a font has no glyph to draw: {s}", .{path});
+            if (!made or blank) {
+                _ = c.FT_Done_Face(ft);
                 c.hb_font_destroy(font);
                 return null;
             }
@@ -973,14 +979,21 @@ fn instanced(face: ?*c.hb_face_t, index: c_int) *c.hb_font_t {
     return font;
 }
 
-fn drawable(face: ?*const c.hb_face_t) bool {
+fn bare(ft: c.FT_Face) bool {
+    return ft.*.face_flags & 1 == 0 and ft.*.num_fixed_sizes == 0;
+}
+
+fn outlined(face: ?*c.hb_face_t, index: c_int) ?*c.hb_font_t {
     var cff = false;
     for ([_]*const [4]u8{ "COLR", "SVG ", "CBDT", "sbix", "CFF ", "CFF2" }, 0..) |tag, at| {
         if (tableOf(face, tag).len == 0) continue;
-        if (at < 4) return false;
+        if (at < 4) return null;
         cff = true;
     }
-    return cff;
+    if (!cff) return null;
+    const font = instanced(face, index);
+    c.hb_font_make_immutable(font);
+    return font;
 }
 
 fn isCacheMap(line: []const u8) bool {
@@ -1116,6 +1129,7 @@ test "a sweep of a given CJK font folder shapes the 4 glyphs of the Chinese lang
     const index = f.sweep(chain, 0x7b80) orelse return error.TestUnexpectedResult;
     const face = f.faces.items[index];
     try std.testing.expect(listed(f.ui, std.mem.span(face.ft.*.family_name)));
+    try std.testing.expect(face.outline != null and face.job(1, 64) != null);
     const buffer = c.hb_buffer_create() orelse return error.SkipZigTest;
     defer c.hb_buffer_destroy(buffer);
     c.hb_buffer_add_utf8(buffer, name, @intCast(name.len), 0, @intCast(name.len));
