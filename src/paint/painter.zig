@@ -125,7 +125,7 @@ pub const Painter = struct {
     parked: u64 = 0,
     stage: Stage = .{},
 
-    pub threadlocal var work: [17]u64 = @splat(0);
+    pub threadlocal var work: [18]u64 = @splat(0);
 
     pub fn open(gpa: Allocator, trace: bool, win: *window.Window) paint.Error!*Painter {
         const surface = win.surface();
@@ -276,6 +276,7 @@ pub const Painter = struct {
         if (p.ahead) return;
         if (comptime @hasDecl(window.Window, "told")) if (p.spare) |win| if (win.told()) {
             win.draw_now, p.dirty = .{ true, true };
+            work[16] += units.clock(.THREAD_CPUTIME_ID) -| p.paint_cpu;
             return;
         };
         const color = p.ground();
@@ -346,7 +347,8 @@ pub const Painter = struct {
             "{d} for late ones of {d} pictures, {d} to end the scenes, pages in {d}, " ++
             "{d} nodes drawn, {d} out of view, {d} groups, {d} items, {d} eased, " ++
             "{d} icon parts; of the text layouts {d} us to shape, {d} pages in the " ++
-            "slow ones; {d} changed parts in {any}; {d} us in paints with no image before it";
+            "slow ones; {d} changed parts in {any}; {d} us in paints with no image before it; " ++
+            "{d} us to take read covers";
         std.log.scoped(.app).info(line, .{
             p.image[1],
             all_us,
@@ -376,6 +378,7 @@ pub const Painter = struct {
             p.changed[0],
             [4]f32{ p.changed[1].x, p.changed[1].y, p.changed[1].w, p.changed[1].h },
             use[16] / us,
+            use[17] / us,
         });
     }
 

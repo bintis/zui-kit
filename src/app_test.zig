@@ -308,6 +308,16 @@ test "a press, and a move in a motion, draws at once, frames wait, a press close
     touch.input_ns += 1;
     d.frame(drawn_ns + std.time.ns_per_min);
     try std.testing.expect(d.pacer.at_ns > drawn_ns);
+    const input_ns = touch.input_ns;
+    touch.drag.axis, lay.lead_ns = .{ 1, std.time.ns_per_s };
+    for ([_]bool{ true, false }) |arrival| {
+        touch.input_ns = units.clock(.MONOTONIC) - 2 * lay.lead_ns;
+        d.fed_ns, touch.arrival, d.stale = .{ touch.input_ns, arrival, false };
+        const at_ns = d.pacer.at_ns;
+        d.frame(at_ns + std.time.ns_per_min);
+        try std.testing.expectEqual(arrival, d.pacer.at_ns == at_ns);
+    }
+    touch.drag.axis, lay.lead_ns, touch.input_ns = .{ null, std.time.ns_per_hour, input_ns };
     const edge_ns = d.pacer.at_ns;
     d.fed_ns = touch.input_ns;
     touch.drag.local = true;

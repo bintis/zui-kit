@@ -56,6 +56,10 @@ pub fn urlsOf(node: *const Node) std.mem.SplitIterator(u8, .scalar) {
 }
 
 pub fn again(i: *root.Interact) void {
+    if (i.drag.axis != null) {
+        i.owed = true;
+        return i.win.requestFrame(0);
+    }
     const hidden = if (@hasField(@TypeOf(i.win.*), "hidden")) i.win.hidden else false;
     const was = .{ i.arrival or hidden or !decoder.enabled, i.owed };
     i.arrival, i.owed = .{ false, true };
@@ -747,6 +751,7 @@ test "an absent picture is asked once until a retry asks with no paint, a failed
     i.gpa = std.testing.allocator;
     i.asked = .empty;
     i.arrival, i.passing, i.hopped, i.owed, i.stale = .{ false, false, false, false, false };
+    i.drag = .{};
     var events: @import("loop").Loop = try .init(i.gpa, .{});
     defer events.deinit();
     var win = try fixtures.idleWindow(&events);
@@ -816,6 +821,12 @@ test "an absent picture is asked once until a retry asks with no paint, a failed
     count.into, win.frame_wanted = .{ &painter, false };
     i.retry();
     try std.testing.expect(i.arrival and !i.owed and win.frame_wanted);
+    const asked = count.asked;
+    i.arrival, i.drag.axis, win.frame_wanted = .{ false, 1, false };
+    try i.asked.put(i.gpa, try i.gpa.dupe(u8, "/images/gone.512"), true);
+    i.retry();
+    try std.testing.expect(i.owed and !i.arrival and win.frame_wanted);
+    try std.testing.expectEqual(asked, count.asked);
 }
 
 test "a small picture shows until the large one arrives, and the change damages only its box" {

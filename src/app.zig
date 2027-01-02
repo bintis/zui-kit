@@ -458,7 +458,9 @@ pub const Driver = struct {
         var held: [2]usize = @splat(0);
         for (uploads) |u| held = .{ held[0] + @intFromBool(!u.immediate), held[1] + u.bytes.len };
         q.tell(&d.uploading, held[1]);
-        return q.isFull(held[0], held[1]) or d.painter.spent(q.nextBytes(.from(d.wake)));
+        const drags = d.interact.drag.axis != null;
+        const kept: usize = if (drags) paint.decoder.ready_bytes / 4 * 3 else 0;
+        return q.isFull(held[0], held[1]) or d.painter.spent(q.nextBytes(.from(d.wake)) + kept);
     }
 
     pub fn openOptions(
@@ -951,8 +953,9 @@ pub const Driver = struct {
         const period_ns = d.layout.lead_ns;
         if (d.interact.drag.axis == null and d.interact.gap_ns > period_ns / 2 * 3) return null;
         const drags = d.interact.drag.axis != null and d.interact.lack_ns == 0;
-        const hold_ns = if (drags) period_ns / 2 * 3 else period_ns;
-        const left_ns = d.fed_ns +| hold_ns -| units.clock(.MONOTONIC);
+        const covers = (d.interact.arrival or d.interact.owed) and !d.stale and !d.interact.stale;
+        const halves: u64 = if (!drags) 2 else if (covers) 6 else 3;
+        const left_ns = d.fed_ns +| period_ns / 2 * halves -| units.clock(.MONOTONIC);
         return if (left_ns > 0) left_ns else null;
     }
 
@@ -1374,6 +1377,8 @@ pub const Driver = struct {
         _ = d.wake.drain();
         if (d.closing or !d.ready or d.hidden or d.detached) return;
         const q = d.decoder orelse return;
+        const begun_ns = units.clock(.THREAD_CPUTIME_ID);
+        defer paint.Painter.work[17] += units.clock(.THREAD_CPUTIME_ID) -| begun_ns;
         var urls: [8][]const u8 = undefined;
         var taken: usize = 0;
         var count: usize = 0;
