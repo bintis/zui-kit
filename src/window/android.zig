@@ -508,11 +508,12 @@ pub const Window = struct {
 
     pub fn setClipboard(_: *Window, _: []const u8) void {}
 
-    pub fn keyLeft(_: *Window, code: u32) void {
+    pub fn keyLeft(win: *Window, code: u32) void {
         if (code != key_back) return;
         const s = hold();
-        defer unhold(s);
-        if (s.activity) |activity| ANativeActivity_finish(activity);
+        const known = s.activity;
+        unhold(s);
+        win.call(known orelse return, "leave");
     }
 
     pub fn requestPaste(win: *Window) void {
@@ -530,15 +531,15 @@ pub const Window = struct {
         const known = s.activity;
         unhold(s);
         const activity = known orelse return;
-        if (changed) win.call(activity);
+        if (changed) win.call(activity, "sync");
     }
 
-    fn call(win: *Window, activity: *Activity) void {
+    fn call(win: *Window, activity: *Activity, name: [*:0]const u8) void {
         const env = win.attach(activity) orelse return;
         defer if (jni(env, 228, Check)(env) != 0) jni(env, 17, Clear)(env);
         const class = jni(env, 31, Object)(env, activity.clazz) orelse return;
         defer jni(env, 23, Drop)(env, class);
-        const method = jni(env, 33, Method)(env, class, "sync", "()V") orelse return;
+        const method = jni(env, 33, Method)(env, class, name, "()V") orelse return;
         jni(env, 63, CallVoid)(env, activity.clazz, method, &[_]Value{});
     }
 

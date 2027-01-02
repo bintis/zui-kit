@@ -104,6 +104,10 @@ public class KitActivity extends NativeActivity {
         runOnUiThread(this::apply);
     }
 
+    public void leave() {
+        runOnUiThread(() -> moveTaskToBack(true));
+    }
+
     private void apply() {
         pull();
         boolean want = shown != 0;
