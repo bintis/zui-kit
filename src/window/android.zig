@@ -1298,8 +1298,8 @@ fn onFastest(_: Env, _: ?*anyopaque, hz: f32) callconv(.c) void {
     change("fastest", hz);
 }
 
-fn onPower(_: Env, _: ?*anyopaque, signal: i32, on: u8) callconv(.c) void {
-    api.power.tell(@fromBackingInt(@intCast(signal)), on != 0);
+fn onPower(_: Env, _: ?*anyopaque, which: i32, on: u8) callconv(.c) void {
+    api.power.tell(@fromBackingInt(@intCast(which)), on != 0);
 }
 
 fn setText(
