@@ -95,6 +95,11 @@ public class KitActivity extends NativeActivity {
         onLowMemory();
     }
 
+    Class<?> media() {
+        KitMedia.app = getApplicationContext();
+        return KitMedia.class;
+    }
+
     public void sync() {
         runOnUiThread(this::apply);
     }

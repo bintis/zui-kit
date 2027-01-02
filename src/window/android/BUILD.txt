@@ -1,4 +1,4 @@
-zui-kit Android check program with the KitActivity Java part (input method and keyboard frame).
+zui-kit Android check program with the Java part (KitActivity: input method and keyboard frame; KitMedia: media service).
 No Gradle. Run as user bintis. Rules: nice -n 19, at most 8 threads. Close Android windows when the check ends.
 Steps 2 and 3 (javac, d8) were tested on 2026-12-11. The other steps follow android-env/COMMANDS.txt and are not tested.
 
@@ -12,7 +12,7 @@ ZIG=/nix/store/iml5knbr6gh5fy9bdcfcrv81480ip45z-zig-0.18.0-dev.1452+1261d08ff/bi
 ADB=/usr/bin/adb
 K=$(git rev-parse --show-toplevel)
 O=$K/zig-out/android
-JAVA=$K/src/window/android/KitActivity.java
+JAVA=$K/src/window/android
 
 # 1. Native library (arm64-v8a and x86_64). Output: $O/lib/<abi>/libzui-kit-check.so
 cd $K
@@ -21,7 +21,7 @@ ZUI_ANDROID_LIBC=$E/probe/libc-aarch64-30.txt ZUI_ANDROID_X86_64_LIBC=$E/probe/l
 # 2. Java class (javac against android.jar)
 rm -rf $O/classes $O/dex
 mkdir -p $O/classes $O/dex
-nice -n 19 $JDK/bin/javac --release 11 -Xlint:all -classpath $JAR -d $O/classes $JAVA
+nice -n 19 $JDK/bin/javac --release 11 -Xlint:all -classpath $JAR -d $O/classes $JAVA/*.java
 
 # 3. Dex (d8 to classes.dex)
 JAVA_HOME=$JDK PATH=$JDK/bin:$PATH nice -n 19 $BT/d8 --release --min-api 30 --lib $JAR --output $O/dex $O/classes/org/zui/kit/*.class
