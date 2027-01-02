@@ -7,12 +7,17 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
+import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.ServiceInfo;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.drawable.Icon;
+import android.media.AudioAttributes;
+import android.media.AudioFocusRequest;
+import android.media.AudioManager;
 import android.media.MediaMetadata;
 import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
@@ -29,17 +34,50 @@ public final class KitMedia extends Service {
     private static final int PAUSE_MS = 600_000;
     private static final int STOP_MS = 5_000;
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
+    private static final AudioFocusRequest SOUND =
+        new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+            .setAudioAttributes(new AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                .build())
+            .setOnAudioFocusChangeListener(KitMedia::heard, MAIN)
+            .build();
+    private static final BroadcastReceiver UNPLUGGED = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            heard(AudioManager.AUDIOFOCUS_NONE);
+        }
+    };
     static Context app;
     private static String covered = "";
     private static Bitmap cover;
     private static MediaMetadata song;
     private static PlaybackState play;
     private static KitMedia live;
+    private static boolean sounds;
     private final Runnable rest = this::end;
     private MediaSession session;
     private int started;
 
     static native void command(long action, long position);
+
+    static native void heard(int change);
+
+    static boolean focus(boolean on) {
+        AudioManager audio = app.getSystemService(AudioManager.class);
+        if (on && !sounds) {
+            app.registerReceiver(UNPLUGGED,
+                new IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY));
+        } else if (!on && sounds) {
+            app.unregisterReceiver(UNPLUGGED);
+            audio.abandonAudioFocusRequest(SOUND);
+        }
+        sounds = on;
+        if (!on) return true;
+        int answer = audio.requestAudioFocus(SOUND);
+        Log.i(TAG, "audio focus: answer " + answer);
+        return answer == AudioManager.AUDIOFOCUS_REQUEST_GRANTED;
+    }
 
     static void show(String title, String artist, String album, String art, int state,
             long actions, long position, long duration, float rate) {
