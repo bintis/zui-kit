@@ -20,6 +20,8 @@ const Target = struct {
     class: *anyopaque,
     method: *anyopaque,
     claim: *anyopaque,
+    output: *anyopaque,
+    exact: *anyopaque,
 };
 
 var target: ?Target = null;
@@ -36,9 +38,18 @@ pub fn adopt(env: Env, activity: *android.Activity, kit: *anyopaque) void {
     const named = jni(env, 113, android.Method);
     const method = named(env, local, "show", show_type) orelse return;
     const claim = named(env, local, "focus", "(Z)Z") orelse return;
+    const heads = named(env, local, "output", "()[B") orelse return;
+    const fits = named(env, local, "exact", "(III)Z") orelse return;
     if (jni(env, 215, android.Register)(env, local, &natives, natives.len) != 0) return;
     const class = jni(env, 21, android.Object)(env, local) orelse return;
-    target = .{ .vm = vm, .class = class, .method = method, .claim = claim };
+    target = .{
+        .vm = vm,
+        .class = class,
+        .method = method,
+        .claim = claim,
+        .output = heads,
+        .exact = fits,
+    };
 }
 
 fn enter(known: Target) ?Env {
@@ -55,12 +66,34 @@ fn leave(known: Target, env: Env) void {
     _ = android.invoke(known.vm, 5, android.Detach)(known.vm);
 }
 
-pub fn focus(on: bool) bool {
-    const known = target orelse return true;
+fn asks(known: Target, method: *anyopaque, asked: []const Value) bool {
     const env = enter(known) orelse return false;
     defer leave(known, env);
-    const asked = [_]Value{.{ .i = @intFromBool(on) }};
-    return jni(env, 119, CallBoolean)(env, known.class, known.claim, &asked) != 0;
+    return jni(env, 119, CallBoolean)(env, known.class, method, asked.ptr) != 0;
+}
+
+pub fn focus(on: bool) bool {
+    const known = target orelse return true;
+    return asks(known, known.claim, &.{.{ .i = @intFromBool(on) }});
+}
+
+pub fn exact(form: [3]u32) bool {
+    const known = target orelse return false;
+    var asked: [form.len]Value = undefined;
+    for (form, &asked) |number, *value| value.* = .{ .i = @intCast(number) };
+    return asks(known, known.exact, &asked);
+}
+
+pub fn output(room: []u8) []const u8 {
+    const known = target orelse return "";
+    const env = enter(known) orelse return "";
+    defer leave(known, env);
+    const call = jni(env, 116, android.Make);
+    const text = call(env, known.class, known.output, &[_]Value{}) orelse return "";
+    const length = jni(env, 171, android.Length)(env, text);
+    if (length < 0 or length > room.len) return "";
+    jni(env, 200, android.Bytes)(env, text, 0, length, room.ptr);
+    return room[0..@intCast(length)];
 }
 
 pub fn show(texts: [4][]const u8, state: i32, actions: i64, times: [2]i64, rate: f32) void {

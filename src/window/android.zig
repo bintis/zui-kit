@@ -1172,7 +1172,7 @@ fn unicodeOf(code: i32, meta: i32) u21 {
 
 pub const Object = *const fn (Env, ?*anyopaque) callconv(.c) ?*anyopaque;
 pub const CallVoid = *const fn (Env, ?*anyopaque, ?*anyopaque, [*]const Value) callconv(.c) void;
-const Length = *const fn (Env, ?*anyopaque) callconv(.c) i32;
+pub const Length = *const fn (Env, ?*anyopaque) callconv(.c) i32;
 const Region = *const fn (Env, ?*anyopaque, i32, i32, [*]u16) callconv(.c) void;
 pub const NewString = *const fn (Env, [*]const u16, i32) callconv(.c) ?*anyopaque;
 const SetObject = *const fn (Env, *anyopaque, *anyopaque, ?*anyopaque) callconv(.c) void;
@@ -1187,7 +1187,7 @@ pub const Vm = *const *const [8]?*const anyopaque;
 pub const Attach = *const fn (Vm, *?Env, ?*anyopaque) callconv(.c) c_int;
 pub const Detach = *const fn (Vm) callconv(.c) c_int;
 const Current = *const fn (Vm, *?Env, i32) callconv(.c) c_int;
-const Bytes = *const fn (Env, ?*anyopaque, i32, i32, [*]u8) callconv(.c) void;
+pub const Bytes = *const fn (Env, ?*anyopaque, i32, i32, [*]u8) callconv(.c) void;
 const jni_version = 0x00010006;
 
 const natives = [_]Native{
