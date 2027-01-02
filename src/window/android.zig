@@ -126,6 +126,7 @@ extern fn AInputQueue_preDispatchEvent(queue: *InputQueue, event: *InputEvent) i
 extern fn AInputQueue_finishEvent(queue: *InputQueue, event: *InputEvent, handled: c_int) void;
 extern fn AInputEvent_getType(event: *const InputEvent) i32;
 extern fn AMotionEvent_getAction(event: *const InputEvent) i32;
+extern fn AMotionEvent_getEventTime(event: *const InputEvent) i64;
 extern fn AMotionEvent_getPointerCount(event: *const InputEvent) usize;
 extern fn AMotionEvent_getPointerId(event: *const InputEvent, index: usize) i32;
 extern fn AMotionEvent_getToolType(event: *const InputEvent, index: usize) i32;
@@ -190,7 +191,7 @@ const Key = struct {
 };
 
 const Note = union(enum) {
-    touch: struct { id: u32, phase: api.TouchPhase, x: f32, y: f32 },
+    touch: api.Touch,
     motion: [2]f32,
     press: struct { at: [2]f32, button: u32, meta: i32 },
     release: struct { at: [2]f32, button: u32, meta: i32 },
@@ -358,6 +359,7 @@ pub const Window = struct {
     draw_now: bool = false,
     turning: bool = false,
     touched: bool = false,
+    finger: input.Finger = .{},
     calm: ?loop.Timer = null,
     quick_ns: u64 = 0,
     fastest: f32 = 120,
@@ -633,7 +635,14 @@ pub const Window = struct {
 
     fn frameReady(win: *Window) void {
         win.frames.go_cpu_ns = units.clock(.THREAD_CPUTIME_ID);
+        win.inside = true;
         win.refresh(true);
+        win.inside = false;
+        if (!win.live) win.close();
+    }
+
+    fn slide(win: *Window, tick_ns: u64, period: u64) void {
+        if (win.finger.take(tick_ns, period)) |t| win.emit(.{ .touch = t });
     }
 
     fn refresh(win: *Window, timed: bool) void {
@@ -643,9 +652,12 @@ pub const Window = struct {
         const period = s.period_ns;
         s.state.refreshed = null;
         unhold(s);
+        const now = win.events.now();
+        const waits = win.frames.pending;
+        const silent = timed and waits and !win.frames.blank;
+        if (due != null or silent or !(timed or waits)) win.slide(due orelse now, period);
         if (due == null and !timed) return;
         const shown = !win.hidden and win.native != null;
-        const now = win.events.now();
         const steady = win.frames.quiet(win.turning, now);
         const paced = shown and win.choreographer != null and !steady;
         const posted = due == null and win.frames.pending;
@@ -794,15 +806,23 @@ pub const Window = struct {
     fn deliver(win: *Window, note: Note) void {
         const factor = win.scale();
         switch (note) {
-            .touch => |t| {
+            .touch => |given| {
+                var t = given;
+                t.x /= factor;
+                t.y /= factor;
                 win.touched = t.phase == .down or t.phase == .move;
                 win.quicken();
-                win.emit(.{ .touch = .{
-                    .id = t.id,
-                    .phase = t.phase,
-                    .x = t.x / factor,
-                    .y = t.y / factor,
-                } });
+                const f = &win.finger;
+                if (f.id == 0 and t.phase == .down) f.press(t);
+                if (f.id == t.id) switch (t.phase) {
+                    .down => {},
+                    .move => return f.put(t),
+                    .up, .cancel => {
+                        if (t.phase == .up) win.slide(std.math.maxInt(u64), 0);
+                        f.* = .{};
+                    },
+                };
+                win.emit(.{ .touch = t });
             },
             .motion => |at| win.emit(.{ .motion = .{ .x = at[0] / factor, .y = at[1] / factor } }),
             .press => |p| win.emit(.{ .press = pointerAt(p.at, factor, p.button, p.meta) }),
@@ -1068,7 +1088,8 @@ fn motion(event: *const InputEvent) bool {
 fn pushTouch(event: *const InputEvent, index: usize, id: u32, phase: api.TouchPhase) void {
     const x = AMotionEvent_getX(event, index);
     const y = AMotionEvent_getY(event, index);
-    push(.{ .touch = .{ .id = id, .phase = phase, .x = x, .y = y } });
+    const at_ns: u64 = @intCast(@max(AMotionEvent_getEventTime(event), 0));
+    push(.{ .touch = .{ .id = id, .phase = phase, .x = x, .y = y, .at_ns = at_ns } });
 }
 
 fn mouse(event: *const InputEvent, kind: i32) bool {

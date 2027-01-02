@@ -1014,6 +1014,12 @@ pub const Driver = struct {
             return d.window.requestFrame(loop.ceilMs(wait_ns));
         }
         d.due_ns = never;
+        const lead_ns = d.layout.lead_ns;
+        const at_ns = if (window.phone)
+            @max(d.window.frames.tick(ns, lead_ns), i.input_ns -| lead_ns)
+        else
+            ns;
+        if (window.phone) d.painter.tick_ns = at_ns;
         const told = d.tap_ns != i.input_ns or d.fed_ns == d.tap_ns;
         const hovers = @max(i.hover_ns, d.trail.lit_ns) != 0;
         if (told and !hovers and d.moves.from_ns == 0) units.parts.due_ns = 0;
@@ -1035,9 +1041,9 @@ pub const Driver = struct {
             defer d.painter.spare = null;
             return d.settle(d.interact.paint(), begun, ns);
         }
-        if (!d.arrange(style, ns)) return;
+        if (!d.arrange(style, at_ns)) return;
         if (window.phone and !d.reported and i.scenes.len == 0) return d.window.presented(false);
-        if (pointer.parks(i) and !d.arrange(style, ns)) return;
+        if (pointer.parks(i) and !d.arrange(style, at_ns)) return;
         const rested = composes and d.wide_ns == i.input_ns and i.hover_ns == 0;
         if (d.widened and rested and (i.stale or i.wanting)) {
             d.widened, i.arrival = .{ false, true };
@@ -1235,7 +1241,7 @@ pub const Driver = struct {
         const again = d.stale or asked or d.painter.moving();
         const paced_ns = d.pacer.turnNs(ns, d.callbackNs(), d.layout.lead_ns);
         const turn_ns = if (d.painter.turns) paced_ns else never;
-        const step_ns = @min(d.painter.shown.step_ns +| ns, turn_ns);
+        const step_ns = @min(d.painter.shown.step_ns +| @min(ns, d.painter.tick_ns), turn_ns);
         if (!d.painter.moving()) d.due_ns = @min(d.due_ns, step_ns);
         if (d.images.next != .motion) d.next_ns = ns;
         const soon_ns = @min(d.due_ns, d.painter.due_ns);
