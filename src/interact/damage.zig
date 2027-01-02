@@ -383,6 +383,15 @@ fn frameEdge(
     if (first and panel) i.painter.outline(rim, round, border, 1);
 }
 
+fn bleed(i: *root.Interact, sc: root.Scene) void {
+    const r, const ink = .{ sc.boxes[0].rect, sc.list[0].style.background };
+    const right, const bottom, const left = sc.shape.bleed;
+    const under: Rect = .{ .x = r.x - left, .y = r.y + r.h, .w = left + r.w + right, .h = bottom };
+    i.painter.fill(.{ .x = r.x + r.w, .y = r.y, .w = right, .h = r.h }, @splat(0), ink);
+    i.painter.fill(.{ .x = r.x - left, .y = r.y, .w = left, .h = r.h }, @splat(0), ink);
+    i.painter.fill(under, @splat(0), ink);
+}
+
 fn walk(i: *root.Interact, sc: root.Scene, lo: i32, end: i32) void {
     const low = lo < tiers[2][0];
     const posed = low and if (sc.shape.pose) |p| !p.rests(i.painter.begun_ns) else false;
@@ -401,6 +410,7 @@ fn walk(i: *root.Interact, sc: root.Scene, lo: i32, end: i32) void {
     const rim = if (framed) sc.boxes[0].rect else Rect{};
     const round: @Vector(4, f32) = @splat(sc.shape.round);
     const first = framed and lo == std.math.minInt(i32);
+    if (lo == std.math.minInt(i32)) bleed(i, sc);
     if (first and sc.shape.lifted) i.painter.shadow(rim, round, i.painter.look.shadows.float);
     const poured = if (comptime features.active.glass)
         first and stage.panel(i.painter, &sc.list[0], rim, round)
