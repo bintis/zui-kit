@@ -936,7 +936,7 @@ pub const Painter = struct {
         defer _ = units.meter.enter(was);
         const coded = image.block_levels != 0;
         try p.canvas.atlas.picture(key, .{
-            .format = if (coded) .bc7 else .rgba8,
+            .format = if (coded) .block else .rgba8,
             .width = image.width,
             .height = image.height,
             .levels = @max(1, image.block_levels),
