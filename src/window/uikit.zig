@@ -9,6 +9,7 @@ const units = @import("../units.zig");
 const apple_text = @import("apple_text.zig");
 const input = @import("uikit_input.zig");
 const handover = @import("handover.zig");
+const files = @import("uikit_files.zig");
 const log = std.log.scoped(.uikit);
 
 const Id = objc.Id;
@@ -103,6 +104,8 @@ const view_methods = .{
     .{ "closestPositionToPoint:", &closest, "@@:" ++ point_sig },
     .{ "closestPositionToPoint:withinRange:", &closestWithin, "@@:" ++ point_sig ++ "@" },
     .{ "characterRangeAtPoint:", &rangeAtPoint, "@@:" ++ point_sig },
+    .{ "documentPicker:didPickDocumentsAtURLs:", &files.picked, "v@:@@" },
+    .{ "documentPickerWasCancelled:", &files.cancelled, "v@:@" },
 };
 
 const range_methods = .{
@@ -134,7 +137,8 @@ fn load() error{Unavailable}!*Shared {
     const range_offset = try objc.subclass("UITextRange", "ZuiTextRange", range_methods);
     _ = try objc.subclass("UIResponder", "ZuiAppDelegate", delegate_methods);
     _ = try objc.subclass("UIResponder", "ZuiSceneDelegate", scene_methods);
-    objc.adopt("ZuiView", &.{ "UIKeyInput", "UITextInput", "UITextInputTraits" });
+    const picks = "UIDocumentPickerDelegate";
+    objc.adopt("ZuiView", &.{ "UIKeyInput", "UITextInput", "UITextInputTraits", picks });
     objc.adopt("ZuiAppDelegate", &.{"UIApplicationDelegate"});
     objc.adopt("ZuiSceneDelegate", &.{ "UIWindowSceneDelegate", "UISceneDelegate" });
     const layer_sel = rt.sel_registerName("layerClass");
@@ -178,7 +182,7 @@ fn owner(view: Id) ?*Window {
     return objc.slot(Window, view, s.view_offset).*;
 }
 
-fn current() ?*Window {
+pub fn current() ?*Window {
     const s = shared orelse return null;
     return s.window;
 }
@@ -1121,6 +1125,7 @@ fn disconnected(_: Id, _: Sel, _: Id) callconv(.c) void {
 fn started(_: Id, _: Sel) callconv(.c) void {
     const given = start orelse return;
     start = null;
+    files.restore();
     const thread = std.Thread.spawn(.{}, finish, .{given}) catch |err| {
         log.err("start thread failed: {s}", .{@errorName(err)});
         return finish(given);
@@ -1134,7 +1139,7 @@ fn finish(given: Start) void {
 
 fn textOf(event: *api.Event) ?*[]const u8 {
     return switch (event.*) {
-        .text, .paste => |*text| text,
+        .text, .paste, .picked => |*text| text,
         .preedit => |*edit| &edit.text,
         .key => |*key| &key.text,
         else => null,
@@ -1150,7 +1155,7 @@ fn failed(step: []const u8) error{Unavailable} {
     return error.Unavailable;
 }
 
-fn onMain(
+pub fn onMain(
     comptime function: anytype,
     args: std.meta.ArgsTuple(@TypeOf(function)),
 ) @typeInfo(@TypeOf(function)).@"fn".return_type.? {

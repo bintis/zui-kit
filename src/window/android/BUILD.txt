@@ -1,4 +1,4 @@
-zui-kit Android check program with the Java part (KitActivity: input method and keyboard frame; KitMedia: media service).
+zui-kit Android check program with the Java part (KitActivity: input method and keyboard frame, KitMedia: media service, KitPower: power signals, KitFiles: file pickers and links).
 No Gradle. Run as user bintis. Rules: nice -n 19, at most 8 threads. Close Android windows when the check ends.
 Steps 2 and 3 (javac, d8) were tested on 2026-12-11. The other steps follow android-env/COMMANDS.txt and are not tested.
 

@@ -111,6 +111,8 @@ pub const TextInput = struct {
 pub const TouchPhase = enum(u8) { down, move, up, cancel };
 pub const Touch = struct { id: u32, phase: TouchPhase, x: f32, y: f32 };
 pub const Lifecycle = enum(u8) { background, foreground, memory_warning };
+pub const Ask = enum(u16) { file, files, directory, save, link };
+pub const Refusal = enum(u8) { none, file, link };
 pub const Event = union(enum) {
     frame: u64,
     resize: Size,
@@ -136,6 +138,8 @@ pub const Event = union(enum) {
     surface: ?Surface,
     insets: [4]f32,
     keyboard: units.Rect,
+    picked: []const u8,
+    refused: Refusal,
 };
 pub const Sink = struct { context: *anyopaque, event: *const fn (*anyopaque, Event) void };
 pub const Error = error{Unavailable} || std.mem.Allocator.Error;
@@ -158,6 +162,11 @@ pub const app_buttons = !phone;
 pub const launch = switch (builtin.os.tag) {
     .ios => @import("uikit.zig").launch,
     else => void,
+};
+
+pub const ask = switch (builtin.os.tag) {
+    .ios => @import("uikit_files.zig").ask,
+    else => if (builtin.abi.isAndroid()) @import("android.zig").ask else void,
 };
 
 pub const dataPath = if (builtin.abi.isAndroid()) @import("android.zig").dataPath else void;
