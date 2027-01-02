@@ -8,6 +8,7 @@ pub const Font = struct {
     weight: u16 = 400,
     italic: bool = false,
     index: u32 = 0,
+    axis: u16 = 0,
 };
 pub const Family = struct { name: []const u8, lang: []const u8, first: u32, count: u32 = 0 };
 pub const Alias = struct { name: []const u8, to: []const u8, weight: ?u16 };
@@ -66,6 +67,10 @@ pub const Catalog = struct {
                     .index = number(u32, attr(tag, "index")) orelse 0,
                 });
                 c.families.items[family].count += 1;
+            } else if (named(tag, "axis") and c.fonts.items.len > 0) {
+                if (!std.mem.eql(u8, attr(tag, "tag") orelse "", "wght")) continue;
+                const weight = number(u16, attr(tag, "stylevalue")) orelse continue;
+                c.fonts.items[c.fonts.items.len - 1].axis = weight;
             } else if (named(tag, "alias")) {
                 const name = attr(tag, "name") orelse continue;
                 const to = attr(tag, "to") orelse continue;
@@ -205,6 +210,7 @@ test "fonts.xml gives families, fonts, aliases and collection indexes" {
     const sans = c.find("sans-serif").?;
     const regular = c.pick(sans.family, 400, false).?;
     try std.testing.expectEqualStrings("Roboto-Regular.ttf", regular.file);
+    try std.testing.expectEqual(@as(u16, 400), regular.axis);
     try std.testing.expectEqualStrings("Roboto-Bold.ttf", c.pick(sans.family, 650, false).?.file);
     try std.testing.expectEqualStrings("Roboto-Italic.ttf", c.pick(sans.family, 400, true).?.file);
     const medium = c.find("sans-serif-medium").?;

@@ -4,6 +4,7 @@ const std = @import("std");
 const c = @import("text_c");
 const fonts = @import("fonts.zig");
 const objc = @import("objc");
+const xml = @import("fonts_xml.zig");
 
 const Allocator = std.mem.Allocator;
 const Ref = *const anyopaque;
@@ -14,6 +15,7 @@ const italic_trait: u32 = 1 << 0;
 const bold: u32 = 1 << 1;
 const color_glyphs: u32 = 1 << 13;
 const default_family = "Helvetica Neue";
+const ios = @import("builtin").os.tag == .ios;
 const framework = "/System/Library/Frameworks/CoreText.framework/CoreText";
 const graphics_fw = "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics";
 const foundation_fw = "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation";
@@ -26,7 +28,7 @@ const Api = struct {
     CFURLGetFileSystemRepresentation: *const fn (Ref, u8, [*]u8, isize) callconv(.c) u8,
     CFCharacterSetIsLongCharacterMember: *const fn (Ref, u32) callconv(.c) u8,
     CTFontCreateWithName: *const fn (Ref, f64, Matrix) callconv(.c) ?Ref,
-    CTFontCreateForString: *const fn (Ref, Ref, Range) callconv(.c) ?Ref,
+    CTFontCreateForStringWithLanguage: *const fn (Ref, Ref, Range, ?Ref) callconv(.c) ?Ref,
     CTFontCreateCopyWithSymbolicTraits: *const fn (Ref, f64, Matrix, u32, u32) callconv(.c) ?Ref,
     CTFontCopyAttribute: *const fn (Ref, Ref) callconv(.c) ?Ref,
     CTFontCopyFamilyName: *const fn (Ref) callconv(.c) ?Ref,
@@ -63,7 +65,7 @@ var url_fn: ?UrlFn = null;
 var reg_tried = false;
 
 pub const Cover = Ref;
-pub const Set = struct { weight: u16, italic: bool };
+pub const Set = struct { weight: u16, italic: bool, language: []const u8 };
 
 fn ensureReg() void {
     if (reg_tried) return;
@@ -138,10 +140,15 @@ pub const System = struct {
         families: []const []const u8,
         weight: u16,
         italic: bool,
-        _: []const u8,
+        locale: []const u8,
     ) ?fonts.Found {
         const w: u16 = if (weight == 0) 400 else weight;
-        var found: fonts.Found = .{ .set = .{ .weight = w, .italic = italic }, .entries = .empty };
+        const tag = xml.preferredTag(locale);
+        const language = for ([_][]const u8{ "ja", "ko", "zh-Hant" }) |known| {
+            if (std.mem.eql(u8, known, tag)) break known;
+        } else "zh-Hans";
+        const set: Set = .{ .weight = w, .italic = italic, .language = language };
+        var found: fonts.Found = .{ .set = set, .entries = .empty };
         for (families) |raw| {
             const name = generic(std.mem.trim(u8, raw, " \t\"'"));
             if (name.len > 0) add(gpa, &found, name);
@@ -159,7 +166,13 @@ pub const System = struct {
         const text = string(bytes[0..size]) orelse return null;
         defer api.CFRelease(text);
         const range: Range = .{ .location = 0, .length = if (scalar > 0xffff) 2 else 1 };
-        const chosen = api.CTFontCreateForString(s.base, text, range) orelse return null;
+        const styled: ?Ref = if (ios) named(default_family, found.set.weight, false) else null;
+        defer if (styled) |base| api.CFRelease(base);
+        const language: ?Ref = if (ios) string(found.set.language) else null;
+        defer if (language) |tag| api.CFRelease(tag);
+        const from = styled orelse s.base;
+        const chosen = api.CTFontCreateForStringWithLanguage(from, text, range, language) orelse
+            return null;
         defer api.CFRelease(chosen);
         const name = api.CTFontCopyPostScriptName(chosen) orelse return null;
         defer api.CFRelease(name);

@@ -4,6 +4,7 @@ const std = @import("std");
 const c = @import("text_c");
 const fonts = @import("fonts.zig");
 const loop = @import("loop");
+const packTag = @import("shape.zig").packTag;
 const xml = @import("fonts_xml.zig");
 
 const Allocator = std.mem.Allocator;
@@ -15,7 +16,7 @@ pub var font_list: [:0]const u8 = "/system/etc/fonts.xml";
 pub var font_dir: []const u8 = "/system/fonts/";
 pub const config: enum { off, live, freed } = .off;
 pub const Cover = c.FT_Face;
-pub const Set = struct { tag: [8]u8 = @splat(0), len: u8 = 0 };
+pub const Set = struct { tag: [8]u8 = @splat(0), len: u8 = 0, weight: u16 = 0 };
 
 pub fn covers(cover: Cover, scalar: u21) bool {
     return c.FT_Get_Char_Index(cover, scalar) != 0;
@@ -78,7 +79,7 @@ pub const System = struct {
         language: []const u8,
     ) ?fonts.Found {
         s.load();
-        var found: fonts.Found = .{ .set = .{}, .entries = .empty };
+        var found: fonts.Found = .{ .set = .{ .weight = weight }, .entries = .empty };
         const tag = xml.preferredTag(language);
         const len = @min(tag.len, found.set.tag.len);
         for (found.set.tag[0..len], tag[0..len]) |*to, from| to.* = from;
@@ -88,12 +89,12 @@ pub const System = struct {
             const named = s.catalog.find(name) orelse continue;
             const font = s.catalog.pick(named.family, named.weight orelse weight, italic) orelse
                 continue;
-            _ = keep(gpa, &found, s.hold(font));
+            _ = keep(gpa, &found, s.hold(font, null));
         }
         if (found.entries.items.len == 0) {
             if (s.catalog.find("sans-serif")) |named| {
                 const font = s.catalog.pick(named.family, weight, italic);
-                if (font) |picked| _ = keep(gpa, &found, s.hold(picked));
+                if (font) |picked| _ = keep(gpa, &found, s.hold(picked, null));
             }
         }
         if (found.entries.items.len > 0) return found;
@@ -130,7 +131,9 @@ pub const System = struct {
                 if (covers(held.face, scalar)) break family;
             } else null;
         }
-        return s.pool[seen.value_ptr.* orelse return null];
+        const found = seen.value_ptr.* orelse return null;
+        const font = s.catalog.pick(found, set.weight, false) orelse return null;
+        return s.hold(font, s.pool[found]);
     }
 
     pub fn holdNext(s: *System) bool {
@@ -142,7 +145,7 @@ pub const System = struct {
         if (s.spare == null) _ = c.FT_Init_FreeType(&s.spare);
         const named = s.catalog.families.items[at].name.len != 0;
         const font = if (named) null else s.catalog.pick(at, 400, false);
-        s.pool[at] = if (font) |picked| open(s.spare, picked) else null;
+        s.pool[at] = if (font) |picked| open(s.spare, picked, null) else null;
         return at + 1 < s.pool.len;
     }
 
@@ -170,12 +173,12 @@ pub const System = struct {
         return found.entries.items.len - 1;
     }
 
-    fn hold(s: *System, font: xml.Font) ?Held {
-        const held = for (s.held.items) |kept| {
+    fn hold(s: *System, font: xml.Font, like: ?Held) ?Held {
+        var held = for (s.held.items) |kept| {
             if (kept.index != font.index) continue;
             if (std.mem.eql(u8, kept.path[font_dir.len..], font.file)) break kept;
         } else add: {
-            const made = open(s.library, font) orelse return null;
+            const made = open(s.library, font, like) orelse return null;
             s.held.append(heap, made) catch {
                 _ = c.FT_Done_Face(made.face);
                 heap.free(made.path);
@@ -183,14 +186,40 @@ pub const System = struct {
             };
             break :add made;
         };
-        return if (held.face == null) null else held;
+        if (held.face == null) return null;
+        held.index |= instance(held.face, font.axis);
+        return held;
     }
 
-    fn open(library: c.FT_Library, font: xml.Font) ?Held {
+    fn instance(face: c.FT_Face, weight: u16) u32 {
+        var made: [*c]c.FT_MM_Var = null;
+        if (weight == 0 or c.FT_Get_MM_Var(face, &made) != 0) return 0;
+        defer _ = c.FT_Done_MM_Var(face.*.glyph.*.library, made);
+        const axes = made.*.axis[0..made.*.num_axis];
+        var best: usize = 0;
+        var least: c_ulong = std.math.maxInt(c_ulong);
+        for (made.*.namedstyle[0..made.*.num_namedstyles], 1..) |style, at| {
+            var away: c_ulong = 0;
+            for (axes, style.coords[0..axes.len]) |axis, coord| {
+                const heavy = axis.tag == packTag("wght".*);
+                const wanted = if (heavy) @as(c_long, weight) << 16 else axis.def;
+                const apart = @abs(coord - wanted);
+                away += if (heavy or apart == 0) apart else 1 << 27;
+            }
+            if (away < least) best, least = .{ at, away };
+        }
+        return @intCast(best << 16);
+    }
+
+    fn open(library: c.FT_Library, font: xml.Font, like: ?Held) ?Held {
         const path = heap.allocSentinel(u8, font_dir.len + font.file.len, 0) catch return null;
         _ = std.fmt.bufPrint(path, "{s}{s}", .{ font_dir, font.file }) catch unreachable;
         var face: c.FT_Face = null;
-        if (c.FT_New_Face(library, path.ptr, @intCast(font.index), &face) != 0) face = null;
+        if (like) |held| if (font.axis == 0 or std.mem.eql(u8, held.path, path)) {
+            face = held.face;
+        };
+        if (c.FT_Reference_Face(face) != 0 and
+            c.FT_New_Face(library, path.ptr, @intCast(font.index), &face) != 0) face = null;
         const color = face != null and face.*.face_flags & c.FT_FACE_FLAG_COLOR != 0;
         return .{ .path = path, .index = font.index, .face = face, .color = color };
     }
@@ -223,9 +252,11 @@ test "the data thread opens the fallback fonts and the render thread opens no fi
     const name = std.fs.path.basename(entry.path);
     const folder = try std.fmt.allocPrint(gpa, "{s}/", .{std.fs.path.dirname(entry.path).?});
     defer gpa.free(folder);
-    const sample = "<familyset><family lang=\"und-Zsym\"><font index=\"{d}\">{s}</font></family>" ++
+    const sample = "<familyset><family lang=\"und-Zsym\"><font index=\"{0d}\">{1s}</font>" ++
+        "<font weight=\"700\" index=\"{0d}\">{1s}<axis tag=\"wght\" stylevalue=\"700\"/></font>" ++
+        "</family>" ++
         "<family lang=\"und-Zsym\"><font>missing.ttf</font></family></familyset>";
-    const listed = try std.fmt.allocPrint(gpa, sample, .{ entry.index, name });
+    const listed = try std.fmt.allocPrint(gpa, sample, .{ entry.index & 0xffff, name });
     defer gpa.free(listed);
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -264,6 +295,10 @@ test "the data thread opens the fallback fonts and the render thread opens no fi
     defer stop.store(true, .release);
     const held = s.covering(.{}, 'A') orelse return error.TestUnexpectedResult;
     try std.testing.expect(std.mem.endsWith(u8, held.path, name));
+    const bold = s.covering(.{ .weight = 700 }, 'A') orelse return error.TestUnexpectedResult;
+    const variable = held.face.*.face_flags & c.FT_FACE_FLAG_MULTIPLE_MASTERS != 0;
+    try std.testing.expectEqual(held.face, bold.face);
+    try std.testing.expectEqual(variable, held.index != bold.index);
     try std.testing.expect(s.covering(.{}, 0x10fffd) == null);
     try std.testing.expectEqual(@as(u32, 2), s.pooled.load(.acquire));
     try std.testing.expect(s.covering(.{}, 'A') != null);
