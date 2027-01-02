@@ -10,6 +10,8 @@ const ted = @import("edit.zig");
 const kbd = @import("keys.zig");
 const controls = @import("../layout/controls.zig");
 const layout = @import("../layout/layout.zig");
+const linear = @import("../layout/motion.zig").linear;
+const tokens = @import("../tokens.zig");
 const units = @import("../units.zig");
 const dmg = @import("damage.zig");
 const wheels = @import("wheel.zig");
@@ -47,6 +49,8 @@ pub const Drag = struct {
     speed: [2]f32 = .{ 0, 0 },
     tapped_at: [2]f32 = .{ 0, 0 },
     tapped_ms: u64 = 0,
+    tapped: ?root.Ref = null,
+    tap: ?loop.Timer = null,
 };
 pub const rows_ns = 1700 * std.time.ns_per_us;
 pub const covers_ns = 2 * std.time.ns_per_ms;
@@ -674,6 +678,7 @@ pub fn cancel(i: *Interact) void {
     var state = std.heap.ArenaAllocator.init(i.gpa);
     defer state.deinit();
     if (i.drag.swiping != null) if (i.findRef(i.drag.gesture)) |h| {
+        carry(i, h, true);
         report(i, state.allocator(), h, .cancel);
     };
     if (i.drag.local) if (i.findRef(i.press)) |h| {
@@ -687,8 +692,8 @@ pub fn cancel(i: *Interact) void {
     i.assign(&i.press, 0, null);
     i.assign(&i.drag.source, 0, null);
     i.assign(&i.drag.drop, 0, null);
-    const hold = i.drag.hold;
-    i.drag = .{ .hold = hold };
+    const was = i.drag;
+    i.drag = .{ .hold = was.hold, .tap = was.tap, .tapped = was.tapped };
     i.setHover(null);
 }
 
@@ -759,8 +764,24 @@ fn follow(i: *Interact, arena: Allocator) bool {
         report(i, arena, t, .start);
         break :blk t;
     };
+    carry(i, h, false);
     report(i, arena, h, .{ .move = shift });
     return true;
+}
+
+fn carry(i: *Interact, h: Hit, rests: bool) void {
+    if (!swipeOf(i, h).follow or i.drag.swiping != .x) return;
+    const sc = i.scenes[h.s];
+    const at = [2]f32{ i.point[0] - i.drag.from[0], 0 };
+    i.layout.motions.append(i.layout.gpa, .{
+        .tag = layout.tagOf(sc.id, sc.list[h.n].id, 0),
+        .property = .translation,
+        .from = at,
+        .to = if (rests) .{ 0, 0 } else at,
+        .transition = if (rests and !i.layout.reduced) tokens.motion.layout else linear,
+        .at_ns = units.clock(.MONOTONIC),
+    }) catch return;
+    i.follow();
 }
 
 fn settle(i: *Interact, arena: Allocator) void {
@@ -768,6 +789,7 @@ fn settle(i: *Interact, arena: Allocator) void {
     defer i.assign(&i.drag.gesture, 0, null);
     const spec = swipeOf(i, h);
     const axis = i.drag.swiping orelse return tapped(i, arena, h, spec.double_ms);
+    carry(i, h, true);
     i.drag.swiping = null;
     const shift: [2]f32 = .{ i.point[0] - i.drag.from[0], i.point[1] - i.drag.from[1] };
     const still = nowMs() -| i.drag.paced_ms > gesture.sample_ms;
@@ -783,10 +805,24 @@ fn tapped(i: *Interact, arena: Allocator, h: Hit, window_ms: u32) void {
     const near = i.drag.tapped_ms != 0 and !far(i.point, i.drag.tapped_at, 6);
     if (gesture.double(if (near) now - i.drag.tapped_ms else null, window_ms)) {
         i.drag.tapped_ms = 0;
+        i.assign(&i.drag.tapped, 0, null);
         return report(i, arena, h, .double);
     }
     i.drag.tapped_ms = now;
     i.drag.tapped_at = i.point;
+    const sc = i.scenes[h.s];
+    i.assign(&i.drag.tapped, sc.id, sc.list[h.n].id);
+    const timer = i.drag.tap orelse (i.win.events.addTimer(.init(i, single)) catch return);
+    i.drag.tap = timer;
+    i.win.events.arm(timer, window_ms);
+}
+
+pub fn single(i: *Interact) void {
+    const h = i.findRef(i.drag.tapped) orelse return;
+    i.assign(&i.drag.tapped, 0, null);
+    var state = std.heap.ArenaAllocator.init(i.gpa);
+    defer state.deinit();
+    report(i, state.allocator(), h, .tap);
 }
 
 fn dragMove(i: *Interact, arena: Allocator) void {

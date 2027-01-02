@@ -14,6 +14,7 @@ pub const Swipe = struct {
     distance: f32 = 0,
     edge: f32 = 0,
     double_ms: u32 = 0,
+    follow: bool = false,
 };
 
 pub const Report = union(enum) {
@@ -22,6 +23,7 @@ pub const Report = union(enum) {
     end: Release,
     cancel,
     swipe: Direction,
+    tap,
     double,
 };
 
@@ -164,14 +166,12 @@ pub fn pull(shift: f32) f32 {
 
 pub fn format(buf: []u8, report: Report) []const u8 {
     const out = switch (report) {
-        .start => std.fmt.bufPrint(buf, "start", .{}),
+        .start, .cancel, .tap, .double => std.fmt.bufPrint(buf, "{s}", .{@tagName(report)}),
         .move => |d| std.fmt.bufPrint(buf, "move {d} {d}", .{ d[0], d[1] }),
         .end => |r| std.fmt.bufPrint(buf, "end {d} {d} {d} {d}", .{
             r.shift[0], r.shift[1], r.speed[0], r.speed[1],
         }),
-        .cancel => std.fmt.bufPrint(buf, "cancel", .{}),
         .swipe => |d| std.fmt.bufPrint(buf, "swipe {s}", .{@tagName(d)}),
-        .double => std.fmt.bufPrint(buf, "double", .{}),
     };
     return out catch "";
 }
@@ -191,6 +191,7 @@ pub fn parse(text: []const u8) ?Report {
     }
     if (std.mem.eql(u8, head, "start") and got == 0) return .start;
     if (std.mem.eql(u8, head, "cancel") and got == 0) return .cancel;
+    if (std.mem.eql(u8, head, "tap") and got == 0) return .tap;
     if (std.mem.eql(u8, head, "double") and got == 0) return .double;
     if (std.mem.eql(u8, head, "move") and got == 2) return .{ .move = .{ nums[0], nums[1] } };
     if (std.mem.eql(u8, head, "end") and got == 4) return .{ .end = .{
@@ -263,6 +264,7 @@ test "a report survives its text form" {
         .{ .end = .{ .shift = .{ 90, -2 }, .speed = .{ 0.75, 0 } } },
         .cancel,
         .{ .swipe = .up },
+        .tap,
         .double,
     };
     for (reports) |report| {
